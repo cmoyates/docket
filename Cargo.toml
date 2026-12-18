@@ -7,4 +7,88 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 publish = false
+
+# Shared dependency versions. Member crates opt in with `foo.workspace = true`.
+[workspace.dependencies]
+insta = "=1.49.0"
+proptest = "=1.12.0"
+
+# Lint levels are mostly "warn" so in-progress code still compiles during TDD;
+# `just lint` and CI run clippy with `-D warnings`, so every warning is a gate.
+[workspace.lints.rust]
+# Escape hatch for future FFI: `#[expect(unsafe_code, reason = "...")]` on the
+# narrowest module, plus a `// SAFETY:` comment on every block (see clippy below).
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+# Stale lint names after a toolchain bump should fail, not silently no-op.
+renamed_and_removed_lints = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# Pedantic exceptions: noise without a maintainability payoff.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+# Nursery, cherry-picked (the group as a whole has false positives).
+use_self = "warn"
+redundant_clone = "warn"
+needless_collect = "warn"
+or_fun_call = "warn"
+trait_duplication_in_bounds = "warn"
+type_repetition_in_bounds = "warn"
+debug_assert_with_mut_call = "warn"
+
+# Cargo, cherry-picked (metadata lints don't apply to unpublished crates).
+wildcard_dependencies = "warn"
+negative_feature_names = "warn"
+redundant_feature_names = "warn"
+
+# Restriction, cherry-picked. Panicking/debug/unfinished code is banned outside
+# tests; clippy.toml relaxes the panic-family lints inside #[cfg(test)].
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+panic_in_result_fn = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+exit = "warn"
+mem_forget = "warn"
+get_unwrap = "warn"
+# Suppressions must be `#[expect(lint, reason = "...")]` so stale ones surface.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Unsafe hygiene for the eventual FFI exceptions.
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+# Correctness / clarity.
+clone_on_ref_ptr = "warn"
+rc_mutex = "warn"
+lossy_float_literal = "warn"
+try_err = "warn"
+verbose_file_reads = "warn"
+infinite_loop = "warn"
+empty_drop = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+fn_to_numeric_cast_any = "warn"
+
+# Snapshot diffing is much faster with these optimized, even in dev builds.
+[profile.dev.package.insta]
+opt-level = 3
+
+[profile.dev.package.similar]
+opt-level = 3
