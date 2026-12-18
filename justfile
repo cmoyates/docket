@@ -1,0 +1,119 @@
+# Docket developer commands. `just` lists them.
+# Tiers: `check` = every offline gate (fast enough for agents to run often);
+#        `ci`    = check + build + coverage; `audit` needs the network.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+export PATH := justfile_directory() / ".tools/bin" + ":" + env("PATH")
+
+nextest_unit := "(kind(lib) | kind(bin)) and not test(/(^|::)prop_/)"
+
+[private]
+default:
+    @just --list --unsorted
+
+# Install dependencies, pinned tools (into ./.tools) and git hooks.
+setup:
+    bun install --frozen-lockfile
+    scripts/bootstrap-tools.sh
+    rustup show active-toolchain >/dev/null || rustup toolchain install
+    bun run hooks:install
+
+# Report tool versions; fails if anything required is missing.
+doctor:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    status=0
+    report() { local label="$1"; shift; if out="$("$@" 2>/dev/null | head -n1)" && [[ -n "$out" ]]; then printf '  %-15s %s\n' "$label" "$out"; else printf '  %-15s MISSING (run: just setup)\n' "$label"; status=1; fi; }
+    report bun bun --version
+    report node node --version
+    report rustc rustc --version
+    report just just --version
+    for subcommand in nextest deny audit machete llvm-cov insta; do
+      report "cargo-$subcommand" cargo "$subcommand" --version
+    done
+    report gitleaks gitleaks version
+    [[ -d node_modules ]] || { echo "  node_modules    MISSING (run: just setup)"; status=1; }
+    exit "$status"
+
+# Format everything in place.
+fmt:
+    bun run fmt
+    cargo fmt --all
+
+# Verify formatting without writing.
+fmt-check:
+    bun run fmt:check
+    cargo fmt --all --check
+
+# Lint TypeScript (type-aware oxlint) and Rust (clippy, warnings denied).
+lint: lint-ts lint-rust
+
+lint-ts:
+    bun run lint
+
+lint-rust:
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Type-check TypeScript (Effect-aware tsgo) and Rust.
+typecheck:
+    bun run typecheck
+    cargo check --workspace --all-targets --locked
+
+# All test tiers in both languages.
+test: test-ts test-rust
+
+# Unit tests only: the inner TDD loop.
+test-fast:
+    bun run test:unit
+    cargo nextest run --workspace --locked -E '{{ nextest_unit }}'
+
+test-ts:
+    bun run test
+
+test-rust:
+    cargo nextest run --workspace --locked
+    cargo test --workspace --doc --locked
+
+# Property-based tests; raise iterations with DOCKET_PROPERTY_RUNS / PROPTEST_CASES.
+test-property:
+    bun run test:property
+    cargo nextest run --workspace --locked -E 'test(/(^|::)prop_/)'
+
+test-integration:
+    bun run test:integration
+    cargo nextest run --workspace --locked -E 'kind(test)'
+
+# Coverage reports in ./coverage (no thresholds yet).
+coverage:
+    bun run coverage
+    cargo llvm-cov nextest --workspace --locked --html --output-dir coverage/rust
+
+# Unused code/dependencies, duplication, complexity (TS: fallow; Rust: machete).
+dead-code:
+    bun run dead-code
+    cargo machete
+
+# Scan git history for committed secrets (offline).
+secrets:
+    gitleaks git --no-banner --redact
+
+# Dependency advisories, licenses and sources. Needs network.
+audit:
+    bun audit
+    cargo deny --locked check
+    cargo audit
+
+# Every offline quality gate. Run before handing work back.
+check: fmt-check lint typecheck test dead-code secrets
+
+build:
+    cargo build --workspace --locked
+
+# Local superset of CI: every offline gate plus build and coverage.
+ci: check build coverage
+
+# Remove build, coverage and tool caches (keeps node_modules and ./.tools).
+clean:
+    cargo clean
+    rm -rf coverage .fallow

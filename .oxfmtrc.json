@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "sortImports": {},
+  "sortPackageJson": true,
+  "ignorePatterns": [
+    "**/target/**",
+    "**/dist/**",
+    "**/coverage/**",
+    ".agents/**",
+    ".claude/skills/**",
+    "skills-lock.json",
+    "**/*.rs"
+  ]
+}

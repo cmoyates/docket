@@ -1,0 +1,8 @@
+msrv = "1.100"
+
+# Testing ergonomics: panicking assertions are idiomatic inside #[cfg(test)].
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true

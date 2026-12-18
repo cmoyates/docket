@@ -1,0 +1,11 @@
+* text=auto eol=lf
+
+# Lockfiles: no textual merges, collapsed in diffs.
+bun.lock -diff linguist-generated merge=binary
+Cargo.lock -diff linguist-generated merge=binary
+
+# Snapshot files are reviewed, but generated.
+*.snap linguist-generated
+
+# Vendored agent skills.
+.agents/** linguist-vendored

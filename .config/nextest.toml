@@ -1,0 +1,12 @@
+# Test taxonomy (filtersets used by the justfile):
+#   unit        — #[cfg(test)] modules in src/            kind(lib) | kind(bin)
+#   property    — proptest functions named `prop_*`        test(/(^|::)prop_/)
+#   integration — files in a crate's tests/ directory      kind(test)
+
+[profile.default]
+fail-fast = true
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci]
+fail-fast = false
+failure-output = "immediate-final"
