@@ -131,6 +131,7 @@ dependencies = [
  "insta",
  "proptest",
  "rune",
+ "rune-embed",
 ]
 
 [[package]]
@@ -527,6 +528,16 @@ dependencies = [
  "rune-text-types",
  "rune-transfer",
  "rune-vector",
+]
+
+[[package]]
+name = "rune-embed"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=5ddf09951a2c828fb33f9e4dab145f8a708a73ad#5ddf09951a2c828fb33f9e4dab145f8a708a73ad"
+dependencies = [
+ "rune",
+ "rune-core",
+ "rune-json",
 ]
 
 [[package]]

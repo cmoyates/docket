@@ -10,6 +10,7 @@ publish = false
 
 # Shared dependency versions. Member crates opt in with `foo.workspace = true`.
 [workspace.dependencies]
+rune-embed = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "5ddf09951a2c828fb33f9e4dab145f8a708a73ad" }
 # Rune is unpublished and moves fast: every Rune crate must share this one git rev.
 rune = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "5ddf09951a2c828fb33f9e4dab145f8a708a73ad", default-features = false, features = [
   "embedded-fonts",

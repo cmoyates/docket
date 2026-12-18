@@ -12,5 +12,6 @@ workspace = true
 rune.workspace = true
 
 [dev-dependencies]
+rune-embed.workspace = true
 insta.workspace = true
 proptest.workspace = true
