@@ -4,5 +4,38 @@
   "workspaces": [
     "apps/*",
     "packages/*"
-  ]
+  ],
+  "type": "module",
+  "scripts": {
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "typecheck": "effect-tsgo tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:property": "vitest run --project property",
+    "test:integration": "vitest run --project integration",
+    "coverage": "vitest run --coverage",
+    "dead-code": "fallow --fail-on-issues",
+    "hooks:install": "lefthook install"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.78.0",
+    "@types/bun": "1.4.5",
+    "@vitest/coverage-v8": "5.1.2",
+    "fallow": "3.59.0",
+    "lefthook": "2.3.3",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "bun": ">=1.4.5",
+    "node": ">=24"
+  },
+  "packageManager": "bun@1.4.5"
 }

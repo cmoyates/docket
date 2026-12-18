@@ -1,0 +1,11 @@
+{
+  "$schema": "./node_modules/fallow/schema.json",
+  "minimumVersion": "3.59.0",
+  "ignorePatterns": [".agents/**", ".claude/**", "coverage/**", "target/**"],
+  "rules": {
+    "unused-dev-dependencies": "error",
+    "unused-optional-dependencies": "error",
+    "unused-namespace-members": "error",
+    "require-suppression-reason": "error"
+  }
+}

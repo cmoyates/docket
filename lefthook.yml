@@ -1,0 +1,23 @@
+# Pre-commit stays sub-second: staged files only, check-only (never rewrites
+# what you staged), no builds, tests or network. Full gates live in `just check`.
+pre-commit:
+  parallel: true
+  jobs:
+    - name: format (oxfmt)
+      glob: "*.{ts,tsx,js,mjs,cjs,json,jsonc,md,yml,yaml,toml}"
+      run: bunx oxfmt --check --no-error-on-unmatched-pattern {staged_files}
+      fail_text: "Run `just fmt`."
+
+    - name: lint (oxlint)
+      glob: "*.{ts,tsx,js,mjs,cjs}"
+      run: bunx oxlint {staged_files}
+
+    - name: format (rustfmt)
+      glob: "*.rs"
+      run: rustfmt --check --edition 2024 {staged_files}
+      fail_text: "Run `just fmt`."
+
+    - name: secrets (gitleaks)
+      run: |
+        if [ ! -x .tools/bin/gitleaks ]; then echo "gitleaks missing: run \`just setup\`" >&2; exit 1; fi
+        .tools/bin/gitleaks git --pre-commit --staged --no-banner --redact

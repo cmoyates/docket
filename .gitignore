@@ -12,6 +12,14 @@ dist/
 .turbo/
 coverage/
 
+# Repo-local tool binaries (scripts/bootstrap-tools.sh) and analysis caches
+.tools/
+.fallow/
+
+# Pending insta snapshots
+*.snap.new
+*.pending-snap
+
 # Environment
 .env
 .env.*
