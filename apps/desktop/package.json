@@ -13,7 +13,6 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
-    "@effect/vitest": "4.2.1",
-    "fast-check": "5.0.1"
+    "@effect/vitest": "4.2.1"
   }
 }
