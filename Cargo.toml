@@ -10,6 +10,15 @@ publish = false
 
 # Shared dependency versions. Member crates opt in with `foo.workspace = true`.
 [workspace.dependencies]
+# Rune is unpublished and moves fast: every Rune crate must share this one git rev.
+rune = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "5ddf09951a2c828fb33f9e4dab145f8a708a73ad", default-features = false, features = [
+  "embedded-fonts",
+  "metal-backend",
+  "text-edit",
+  "text-full",
+  "tooling",
+  "cpu-boot",
+] }
 insta = "=1.49.0"
 proptest = "=1.12.0"
 

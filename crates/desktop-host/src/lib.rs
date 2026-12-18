@@ -1,4 +1,6 @@
-//! Native desktop host for Docket. Placeholder until the host is designed.
+//! Native desktop host for Docket.
+
+pub mod hello;
 
 /// Human-readable build identity, e.g. `docket-desktop-host 0.1.0`.
 #[must_use]

@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rune.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
