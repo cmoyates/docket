@@ -19,6 +19,8 @@ allow = [
   "Zlib",
 ]
 confidence-threshold = 0.8
+# The allow list is a pre-approved policy, not an inventory of current deps.
+unused-allowed-license = "allow"
 
 [licenses.private]
 ignore = true
