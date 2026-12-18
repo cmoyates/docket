@@ -110,7 +110,7 @@ check: fmt-check lint typecheck test dead-code secrets
 build:
     cargo build --workspace --locked
 
-# What CI runs, minus the network-only audit job.
+# Local superset of CI: every offline gate plus build and coverage.
 ci: check build coverage
 
 # Remove build, coverage and tool caches (keeps node_modules and ./.tools).

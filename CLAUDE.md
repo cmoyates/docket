@@ -29,7 +29,7 @@ Native desktop app. Intended stack: Rust (stable, edition 2024), Rune + Rune Kit
 - **TDD.** Write a failing test first, make it pass, refactor. Every behaviour change ships with tests.
 - **Test tiers** are encoded in names so each runs alone (`just test-property`, `just test-integration`):
   - TS: `*.test.ts` unit, `*.property.test.ts` property (fast-check, `@effect/vitest`), `*.integration.test.ts` integration, co-located in `src/` or in a package `test/` dir.
-  - Rust: `#[cfg(test)] mod tests` unit, `prop_*` proptest functions, `tests/*.rs` integration; `insta` for snapshots (`cargo insta review`).
+  - Rust: `#[cfg(test)] mod tests` unit, `prop_*` proptest functions, `tests/*.rs` integration; `insta` for snapshots (`cargo insta review`). `unwrap`/`expect` are allowed in `#[test]` fns and `#[cfg(test)]` modules only, so put integration-test helpers in a `#[cfg(test)] mod support`.
   - Property iterations: `DOCKET_PROPERTY_RUNS` (TS), `PROPTEST_CASES` (Rust).
   - Future tiers (headless UI, native rendering, benchmarks, fuzz, mutation): `docs/testing.md`.
 - **Formatting** is owned by oxfmt (TS/JSON/MD/YAML/TOML) and rustfmt. Never hand-format.
