@@ -1,0 +1,8 @@
+{
+  "name": "docket",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ]
+}
