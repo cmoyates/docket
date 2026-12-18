@@ -12,6 +12,7 @@ CARGO_TOOLS=(
   "cargo-machete@0.10.1"
   "cargo-llvm-cov@0.9.4"
   "cargo-insta@1.49.0"
+  "just@1.58.0"
 )
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -102,7 +103,7 @@ for tool in "${CARGO_TOOLS[@]}"; do
 done
 if ((${#missing_cargo_tools[@]} > 0)); then
   echo "bootstrap-tools: installing ${missing_cargo_tools[*]}"
-  cargo binstall --root "$tools_root" --no-confirm --locked --disable-telemetry \
+  "$tools_bin/cargo-binstall" --root "$tools_root" --no-confirm --locked --disable-telemetry \
     "${missing_cargo_tools[@]}"
   for tool in "${missing_cargo_tools[@]}"; do
     touch "$stamp_dir/${tool%@*}-${tool#*@}"
