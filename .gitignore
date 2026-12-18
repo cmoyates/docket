@@ -1,1 +1,21 @@
+# macOS
+.DS_Store
+
+# Rust
+target/
+
+# Bun
+node_modules/
+
+# Build outputs
+dist/
+.turbo/
+coverage/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Claude Code
 .claude/settings.local.json
