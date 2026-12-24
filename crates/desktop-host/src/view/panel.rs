@@ -236,11 +236,10 @@ fn matrix(columns: &[String], rows: &[MatrixRowView], path: &str, kit: &Kit) -> 
                         };
                         let content = cell(text(word).font(kit.ty.small_medium).color(color));
                         match target {
-                            Some(target) => content.child(link(
-                                target,
-                                &format!("{path}/{row_position}-{position}"),
-                                kit,
-                            )),
+                            Some(target) => content.child(
+                                link(target, &format!("{path}/{row_position}-{position}"), kit)
+                                    .w_full(),
+                            ),
                             None => content,
                         }
                     }),

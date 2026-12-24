@@ -63,7 +63,10 @@ fn every_scene_draws_its_own_content() {
             ],
         );
         assert!(output.status.success(), "{scene}: {output:?}");
-        assert!(has_key(&tree(folder.path()), key), "{scene} shows {key}");
+        let tree = tree(folder.path());
+        assert!(has_key(&tree, key), "{scene} shows {key}");
+        // Rune warns about content that sticks out of its parent.
+        assert_eq!(tree["warnings"], Value::Array(Vec::new()), "{scene}");
         let image = std::fs::read(folder.path().join("scene.png")).expect("an image was written");
         assert!(image.starts_with(b"\x89PNG"), "{scene}");
     }
@@ -84,6 +87,24 @@ fn a_script_reviews_the_demo() {
     let tree = tree(folder.path());
     assert!(has_key(&tree, "panel/accepted"));
     let text = tree.to_string();
+    assert!(text.contains("cites code · accepted"));
+    assert!(text.contains("cites code · needs investigation"));
+}
+
+/// Two processes, one after the other, that share nothing but the data folder.
+#[test]
+fn decisions_survive_a_restart_of_the_program() {
+    const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/scripts/");
+    let folder = tempfile::tempdir().expect("temporary directory");
+    for (script, end) in [("demo-review.json", "7"), ("open-first-review.json", "1")] {
+        let script = format!("{SCRIPTS}{script}");
+        let output = docket(
+            folder.path(),
+            &["--script", &script, "--tree", "tree.json", "--at", end],
+        );
+        assert!(output.status.success(), "{output:?}");
+    }
+    let text = tree(folder.path()).to_string();
     assert!(text.contains("cites code · accepted"));
     assert!(text.contains("cites code · needs investigation"));
 }

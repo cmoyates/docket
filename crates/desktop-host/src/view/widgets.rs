@@ -147,7 +147,9 @@ pub(crate) fn evidence_link(
             text(words)
                 .font(kit.ty.small_medium)
                 .color(kit.c.text_accent)
-                .wrap(),
+                .wrap()
+                .shrink()
+                .min_w(0.0),
         )
 }
 
