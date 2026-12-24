@@ -33,7 +33,6 @@
       {
         "name": "@effect/language-service",
         "allowedUnstableApis": ["@effect/vitest"],
-        "allowedExperimentalApis": ["@effect/ui"],
         "overrides": [
           {
             "include": ["apps/*/src/**/*.ts", "packages/*/src/**/*.ts"],

@@ -1,6 +1,6 @@
 # 3. Effect UI ↔ Rune bridge architecture
 
-Status: proposed (2026-12-18). The `rune-embed` choice is blocked by an upstream bug; see "Open issue" below. This is a proof-of-concept decision; revisit it before production UI work. Research is in `docs/research/rune-effect-ui.md`.
+Status: superseded by [ADR 0004](0004-rust-and-rune-native-frontend.md) (2026-12-24). Kept as the record of what the proof of concept found; the original text follows. The research is in `docs/research/rune-effect-ui.md`.
 
 ## Context
 

@@ -1,0 +1,15 @@
+# 9. Code leaves the machine only on request; Blood stays in a laboratory
+
+Status: accepted (2026-12-24)
+
+## Decision: model data
+
+- The default provider is local and deterministic. Docket makes no network request in this version.
+- A remote provider will need a per-repository consent that names the provider and shows what is sent, before anything is sent. That consent is not built, and neither is any remote provider.
+- Before dispatch, context is limited to what the review needs and scanned for secrets. A match blocks the request.
+- Logs and diagnostics carry IDs, counts, durations and error categories. They never carry source, diffs, paths, repository names, titles, notes or prompts.
+
+## Decision: Blood
+
+- Blood is a public pre-alpha with ownership-checker gaps it documents itself. It may only appear under `experiments/blood`, offline, on synthetic data, with no dependency from any Docket crate or package.
+- It has not been started. The gate in section 13 of the master plan applies before any adoption.
