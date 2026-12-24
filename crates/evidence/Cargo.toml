@@ -1,0 +1,18 @@
+[package]
+name = "docket-evidence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+docket-domain.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+docket-fixtures.workspace = true
+docket-git.workspace = true
+tempfile.workspace = true

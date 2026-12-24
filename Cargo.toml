@@ -1,6 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/desktop-host", "crates/domain", "crates/fixtures", "crates/git"]
+members = [
+  "crates/analysis",
+  "crates/desktop-host",
+  "crates/domain",
+  "crates/evidence",
+  "crates/fixtures",
+  "crates/git",
+  "crates/store",
+  "crates/surfaces",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,11 +28,16 @@ rune = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "5
   "tooling",
   "cpu-boot",
 ] }
+docket-analysis = { version = "=0.1.0", path = "crates/analysis" }
 docket-domain = { version = "=0.1.0", path = "crates/domain" }
+docket-evidence = { version = "=0.1.0", path = "crates/evidence" }
 docket-fixtures = { version = "=0.1.0", path = "crates/fixtures" }
 docket-git = { version = "=0.1.0", path = "crates/git" }
+docket-store = { version = "=0.1.0", path = "crates/store" }
+docket-surfaces = { version = "=0.1.0", path = "crates/surfaces" }
 insta = "=1.49.0"
 proptest = "=1.12.0"
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 schemars = "=1.2.3"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"

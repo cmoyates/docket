@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::anchor::{AnchorPrecision, CodeAnchor};
 use crate::digest::ContentDigest;
 use crate::evidence::Evidence;
-use crate::id::{EvidenceId, FindingId, InvalidIdentifier, ReviewId, RunId};
+use crate::id::{EvidenceId, FindingId, ReviewId, RunId};
 use crate::text::{Prose, Title};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -178,7 +178,7 @@ pub struct FindingFingerprint<'a> {
 }
 
 impl FindingFingerprint<'_> {
-    pub fn finding_id(&self) -> Result<FindingId, InvalidIdentifier> {
+    pub fn finding_id(&self) -> FindingId {
         let ordinal = self.ordinal.to_string();
         let mut fields = vec![self.review_id.as_str(), self.category.as_str(), &ordinal];
         match self.primary {
@@ -190,10 +190,7 @@ impl FindingFingerprint<'_> {
             ]),
             None => fields.extend(["unanchored", self.title.as_str()]),
         }
-        FindingId::new(format!(
-            "finding_{}",
-            ContentDigest::of_fields(fields).prefix(24)
-        ))
+        FindingId::from_digest("finding", &ContentDigest::of_fields(fields))
     }
 }
 
@@ -233,7 +230,6 @@ mod tests {
                 ordinal,
             }
             .finding_id()
-            .expect("valid")
         };
         let original = id("Missing guard", &anchor(3), &code, 0);
         assert_eq!(original, id("Guard is missing", &anchor(3), &code, 0));

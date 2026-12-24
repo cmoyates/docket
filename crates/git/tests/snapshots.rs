@@ -14,6 +14,7 @@ const NOW: UnixMillis = UnixMillis(1);
 mod support {
     use super::{
         ChangedFile, LoadedSnapshot, NOW, Repository, RepositoryBuilder, TempDir, TreeFile,
+        auth_regression,
     };
 
     /// A snapshot between two trees.
@@ -47,36 +48,36 @@ mod support {
         (directory, loaded)
     }
 
+    pub(super) fn auth_regression() -> (TempDir, Repository, LoadedSnapshot) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        auth_regression::build(directory.path()).expect("builds");
+        let repository = Repository::open(directory.path()).expect("opens");
+        let loaded = repository
+            .snapshot(
+                auth_regression::BASE_BRANCH,
+                auth_regression::HEAD_BRANCH,
+                NOW,
+            )
+            .expect("snapshots");
+        (directory, repository, loaded)
+    }
+
     pub(super) fn only(loaded: &LoadedSnapshot) -> &ChangedFile {
         assert_eq!(loaded.snapshot.files.len(), 1);
         &loaded.snapshot.files[0]
     }
 }
 
-fn auth_regression() -> (TempDir, Repository, LoadedSnapshot) {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    auth_regression::build(directory.path()).expect("builds");
-    let repository = Repository::open(directory.path()).expect("opens");
-    let loaded = repository
-        .snapshot(
-            auth_regression::BASE_BRANCH,
-            auth_regression::HEAD_BRANCH,
-            NOW,
-        )
-        .expect("snapshots");
-    (directory, repository, loaded)
-}
-
 #[test]
 fn reads_every_kind_of_change_in_the_fixture() {
-    let (_directory, _, loaded) = auth_regression();
-    let summary: String = loaded
+    let (_directory, _, loaded) = support::auth_regression();
+    let summary: Vec<String> = loaded
         .snapshot
         .files
         .iter()
         .map(|file| {
             format!(
-                "{:?} {} +{} -{}{}{}\n",
+                "{:?} {} +{} -{}{}{}",
                 file.status,
                 file.display_path(),
                 file.additions,
@@ -91,14 +92,14 @@ fn reads_every_kind_of_change_in_the_fixture() {
         })
         .collect();
     assert_eq!(
-        summary,
+        summary.join("\n"),
         "Modified assets/logo.bin +0 -0 binary\n\
          Renamed docs/projects-api.md +1 -1\n\
          Deleted src/api/legacy.ts +0 -4\n\
          Modified src/api/projects.ts +14 -3\n\
          Modified src/auth/session.ts +6 -6 whitespace\n\
          Modified src/util/format.ts +1 -5\n\
-         Modified test/projects.test.ts +5 -4\n"
+         Modified test/projects.test.ts +5 -4"
     );
     assert_eq!(loaded.snapshot.head.as_str(), auth_regression::HEAD_SHA);
     assert_eq!(loaded.snapshot.base.as_str(), auth_regression::BASE_SHA);
@@ -106,7 +107,7 @@ fn reads_every_kind_of_change_in_the_fixture() {
 
 #[test]
 fn a_line_number_names_the_same_text_as_git_does() {
-    let (_directory, _, loaded) = auth_regression();
+    let (_directory, _, loaded) = support::auth_regression();
     let path = RepoPath::new("src/api/projects.ts").expect("valid");
     let file = loaded.snapshot.file(Side::New, &path).expect("changed");
     let line = LineRange::new(28, 28).expect("valid");
@@ -125,7 +126,7 @@ fn a_line_number_names_the_same_text_as_git_does() {
 
 #[test]
 fn a_force_push_changes_only_the_rewritten_file() {
-    let (_directory, repository, before) = auth_regression();
+    let (_directory, repository, before) = support::auth_regression();
     let after = repository
         .snapshot(
             auth_regression::BASE_BRANCH,
@@ -185,7 +186,7 @@ fn an_added_file_has_no_old_side() {
 
 #[test]
 fn errors_name_the_problem() {
-    let (_directory, repository, _) = auth_regression();
+    let (_directory, repository, _) = support::auth_regression();
     assert!(matches!(
         repository.resolve_commit("no-such-branch"),
         Err(GitError::UnknownRevision)
@@ -204,6 +205,7 @@ fn errors_name_the_problem() {
     ));
 }
 
+#[cfg(test)]
 mod properties {
     use docket_domain::anchor::{LineRange, Side};
     use docket_domain::source::SourceText;

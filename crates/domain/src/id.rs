@@ -5,6 +5,8 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::digest::ContentDigest;
+
 /// The longest identifier Docket accepts, in bytes.
 pub const MAX_IDENTIFIER_LENGTH: usize = 128;
 
@@ -48,6 +50,12 @@ macro_rules! identifiers {
                 let text = text.into();
                 validate(&text)?;
                 Ok(Self(text))
+            }
+
+            /// `prefix_` and the start of a digest: the same content gets the same identifier.
+            /// `prefix` is a short constant that is itself a valid identifier.
+            pub fn from_digest(prefix: &'static str, digest: &ContentDigest) -> Self {
+                Self(format!("{prefix}_{}", digest.prefix(24)))
             }
 
             pub fn as_str(&self) -> &str {
