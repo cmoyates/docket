@@ -20,12 +20,14 @@ use docket_store::{
 };
 use docket_surfaces::SurfaceError;
 
-use crate::open_review::{ActiveRun, NewReview, OpenReview, Sources};
+use crate::open_review::{ActiveRun, Ending, NewReview, OpenReview, Sources};
 
 /// How long a provider may stay silent, in milliseconds.
 const SILENCE_LIMIT: i64 = 30_000;
 /// How long a run may take, in milliseconds.
 const RUN_LIMIT: i64 = 10 * 60_000;
+/// How long to wait before saving the end of a run again, in milliseconds.
+const SAVE_RETRY_PAUSE: i64 = 5_000;
 
 /// Something the reviewer asked for didn't happen. The messages are safe to log: they hold no
 /// path, title or source text.
@@ -249,13 +251,18 @@ impl Workspace {
         else {
             return Ok(());
         };
-        let record = open.runs.remove(position);
+        let Some(record) = open.runs.get(position).cloned() else {
+            return Ok(());
+        };
         let status = RunStatus::Failed {
             category: FailureCategory::Interrupted,
             message: message("Docket closed while this analysis was running.")?,
             retryable: true,
         };
-        self.finish(record, status, AuditKind::AnalysisInterrupted, now)
+        self.finish(&record, status, AuditKind::AnalysisInterrupted, now)?;
+        // The finished record is at the end now.
+        self.opened()?.runs.remove(position);
+        Ok(())
     }
 
     fn notice_moved_head(&mut self, repository: &Repository, now: UnixMillis) -> Result<()> {
@@ -365,6 +372,7 @@ impl Workspace {
             session,
             progress: None,
             heard_at: now,
+            ending: None,
         });
         open.review.status = status;
         open.audit.push(audit);
@@ -373,17 +381,10 @@ impl Workspace {
 
     /// Stops the run at once, whether or not the provider reacts.
     pub fn cancel_analysis(&mut self, now: UnixMillis) -> Result<()> {
-        let open = self.opened()?;
-        if let Some(mut active) = open.active.take() {
-            active.session.cancel();
-            self.finish(
-                active.record,
-                RunStatus::Cancelled,
-                AuditKind::AnalysisCancelled,
-                now,
-            )?;
+        match self.opened()?.active.take() {
+            Some(active) => self.end(active, RunStatus::Cancelled, now),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Takes in what the provider has sent. Returns whether anything changed.
@@ -394,50 +395,94 @@ impl Workspace {
         let Some(mut active) = open.active.take() else {
             return Ok(false);
         };
+        if let Some(ending) = active.ending.clone() {
+            if now < ending.retry_at {
+                open.active = Some(active);
+                return Ok(false);
+            }
+            self.end(active, ending.status, now)?;
+            return Ok(true);
+        }
+        match self.listen(&mut active, now) {
+            Ok((changed, None)) => {
+                self.opened()?.active = Some(active);
+                Ok(changed)
+            }
+            Ok((_, Some(status))) => {
+                self.end(active, status, now)?;
+                Ok(true)
+            }
+            // A message was taken in but not saved, so the rest of the run would have a hole.
+            Err(error) => {
+                let status = failure(
+                    FailureCategory::Internal,
+                    "Docket could not save what the provider sent.",
+                )?;
+                self.end(active, status, now)?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Takes in the messages that have arrived. Returns whether there were any, and how the run
+    /// ended if it did.
+    fn listen(
+        &mut self,
+        active: &mut ActiveRun,
+        now: UnixMillis,
+    ) -> Result<(bool, Option<RunStatus>)> {
         let events = active.session.poll(now);
-        let mut changed = !events.is_empty();
+        let changed = !events.is_empty();
         if changed {
             active.heard_at = now;
         }
-        let mut ending = None;
         for event in events {
-            ending = match event {
-                SessionEvent::Message(bytes) => self.take_in(&mut active, &bytes, now)?,
+            let ending = match event {
+                SessionEvent::Message(bytes) => self.take_in(active, &bytes, now)?,
                 SessionEvent::Closed(category) => Some(failure(
                     category,
                     "The provider stopped before it finished.",
                 )?),
             };
             if ending.is_some() {
-                break;
+                return Ok((true, ending));
             }
         }
-        if ending.is_none() && now.0 - active.heard_at.0 >= SILENCE_LIMIT {
-            ending = Some(failure(
-                FailureCategory::Timeout,
-                "The provider stopped answering.",
-            )?);
+        let too_late = if now.0 - active.heard_at.0 >= SILENCE_LIMIT {
+            Some("The provider stopped answering.")
+        } else if now.0 - active.record.run.started_at.0 >= RUN_LIMIT {
+            Some("The analysis took too long.")
+        } else {
+            None
+        };
+        let ending = too_late
+            .map(|text| failure(FailureCategory::Timeout, text))
+            .transpose()?;
+        Ok((changed, ending))
+    }
+
+    /// Stops the provider and ends the run. If that can't be saved, the run stays, so that
+    /// [`Self::poll`] tries again.
+    fn end(&mut self, mut active: ActiveRun, status: RunStatus, now: UnixMillis) -> Result<()> {
+        active.session.cancel();
+        let kind = match status {
+            RunStatus::Completed { .. } => AuditKind::AnalysisCompleted,
+            RunStatus::Cancelled => AuditKind::AnalysisCancelled,
+            RunStatus::Failed { .. } | RunStatus::Running => AuditKind::AnalysisFailed,
+        };
+        let saved = self.finish(&active.record, status.clone(), kind, now);
+        if saved.is_err()
+            && let Some(open) = &mut self.open
+        {
+            // What the run itself came to counts, and not a later attempt to cancel it.
+            let status = active.ending.take().map_or(status, |ending| ending.status);
+            active.ending = Some(Ending {
+                status,
+                retry_at: UnixMillis(now.0.saturating_add(SAVE_RETRY_PAUSE)),
+            });
+            open.active = Some(active);
         }
-        if ending.is_none() && now.0 - active.record.run.started_at.0 >= RUN_LIMIT {
-            ending = Some(failure(
-                FailureCategory::Timeout,
-                "The analysis took too long.",
-            )?);
-        }
-        match ending {
-            Some(status) => {
-                active.session.cancel();
-                let kind = match status {
-                    RunStatus::Completed { .. } => AuditKind::AnalysisCompleted,
-                    RunStatus::Cancelled => AuditKind::AnalysisCancelled,
-                    RunStatus::Failed { .. } | RunStatus::Running => AuditKind::AnalysisFailed,
-                };
-                self.finish(active.record, status, kind, now)?;
-                changed = true;
-            }
-            None => self.opened()?.active = Some(active),
-        }
-        Ok(changed)
+        saved
     }
 
     /// Whether a run is in progress, so that [`Self::poll`] is worth calling.
@@ -517,7 +562,7 @@ impl Workspace {
     /// Ends a run and moves the review on accordingly.
     fn finish(
         &mut self,
-        mut record: RunRecord,
+        record: &RunRecord,
         status: RunStatus,
         kind: AuditKind,
         now: UnixMillis,
@@ -533,6 +578,7 @@ impl Workspace {
             status @ (ReviewStatus::Stale | ReviewStatus::NeedsRebase) => status,
             status => status.after(event)?,
         };
+        let mut record = record.clone();
         record.run.status = status;
         record.run.finished_at = Some(now);
         let audit = entry_about(kind, &record.run.id, now);

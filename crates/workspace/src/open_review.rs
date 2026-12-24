@@ -46,6 +46,16 @@ pub(crate) struct ActiveRun {
     pub(crate) progress: Option<Progress>,
     /// When the provider last said something.
     pub(crate) heard_at: UnixMillis,
+    /// How the run ended, until the store has it.
+    pub(crate) ending: Option<Ending>,
+}
+
+/// The end of a run that could not be saved yet.
+#[derive(Clone, Debug)]
+pub(crate) struct Ending {
+    pub(crate) status: RunStatus,
+    /// When to try to save it again.
+    pub(crate) retry_at: UnixMillis,
 }
 
 /// An open review.

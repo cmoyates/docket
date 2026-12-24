@@ -6,6 +6,32 @@ use docket_domain::time::UnixMillis;
 use docket_fixtures::{RepositoryBuilder, TreeFile, auth_regression};
 use docket_git::Repository;
 
+#[cfg(test)]
+mod support {
+    use docket_analysis::ProviderContext;
+
+    use super::*;
+
+    /// What is shared of a change to one file.
+    pub(super) fn context_for(path: &str, before: &str, after: &str) -> ProviderContext {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut repository = RepositoryBuilder::create(directory.path()).expect("creates");
+        let mut commit = |parent: Option<&str>, text: &str| {
+            let content = text.as_bytes();
+            repository
+                .commit("change", parent, &[TreeFile { path, content }])
+                .expect("commits")
+        };
+        let base = commit(None, before);
+        let head = commit(Some(&base), after);
+        let change = Repository::open(directory.path())
+            .expect("opens")
+            .snapshot(&base, &head, UnixMillis(0))
+            .expect("snapshots");
+        select(&change)
+    }
+}
+
 #[test]
 fn only_changed_regions_are_shared() {
     let directory = tempfile::tempdir().expect("temporary directory");
@@ -81,4 +107,47 @@ fn secrets_never_reach_a_provider() {
     assert!(text.contains(REDACTED));
     assert_eq!(context.redacted_lines, 5);
     assert_eq!(context.files[0].withheld, Some(Withheld::Credentials));
+}
+
+#[test]
+fn a_change_inside_a_private_key_shares_none_of_it() {
+    let body: Vec<String> = (0..20).map(|line| format!("MIIkeybody{line:02}")).collect();
+    let file = |body: &[String]| {
+        let key = body.join("\n");
+        let (begin, end) = ("BEGIN", "END");
+        format!("-----{begin} PRIVATE KEY-----\n{key}\n-----{end} PRIVATE KEY-----\nafter\n")
+    };
+    let mut changed = body.clone();
+    changed[10] = "MIIkeybodyXX".to_owned();
+    let context = support::context_for("notes.md", &file(&body), &file(&changed));
+    assert_eq!(context.files[0].hunks.len(), 1);
+    assert!(!format!("{context:?}").contains("MIIkeybody"));
+    // Seven lines on each side: the changed one and its context.
+    assert_eq!(context.redacted_lines, 14);
+}
+
+#[test]
+fn a_key_that_never_ends_does_not_hide_the_rest_of_the_file() {
+    let file = |last: &str| {
+        let filler = "ordinary\n".repeat(1_000);
+        format!("-----{} PRIVATE KEY-----\n{filler}{last}\n", "BEGIN")
+    };
+    let context = support::context_for("notes.md", &file("one"), &file("two"));
+    assert_eq!(context.redacted_lines, 0);
+}
+
+#[test]
+fn indentation_is_shared_where_it_means_something() {
+    let before = "def pay(user):\n    if user.admin:\n        audit(user)\n        refund(user)\n";
+    let after = "def pay(user):\n    if user.admin:\n        audit(user)\n    refund(user)\n";
+    for (path, withheld) in [
+        ("pay.py", None),
+        ("deploy.yaml", None),
+        ("Makefile", None),
+        ("unknown.xyz", None),
+        ("pay.ts", Some(Withheld::WhitespaceOnly)),
+    ] {
+        let context = support::context_for(path, before, after);
+        assert_eq!(context.files[0].withheld, withheld, "{path}");
+    }
 }

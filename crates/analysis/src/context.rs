@@ -1,8 +1,11 @@
 //! Chooses what a provider gets to see: the changed regions and nothing else, without anything
 //! that looks like a secret.
 
+use std::collections::BTreeSet;
+
 use docket_domain::anchor::{LineRange, Side};
 use docket_domain::orchestrator::{FileContext, HunkContext, Withheld};
+use docket_domain::path::RepoPath;
 use docket_domain::snapshot::{ChangedFile, HunkRange};
 use docket_domain::source::SourceText;
 use docket_git::LoadedSnapshot;
@@ -58,7 +61,10 @@ fn reason_to_withhold(file: &ChangedFile) -> Option<Withheld> {
     if file.binary {
         return Some(Withheld::Binary);
     }
-    if file.whitespace_only {
+    let mut paths = [Side::Old, Side::New]
+        .into_iter()
+        .filter_map(|side| file.path(side));
+    if file.whitespace_only && paths.all(ignores_layout) {
         return Some(Withheld::WhitespaceOnly);
     }
     [Side::Old, Side::New]
@@ -66,6 +72,37 @@ fn reason_to_withhold(file: &ChangedFile) -> Option<Withheld> {
         .filter_map(|side| file.path(side))
         .any(|path| holds_credentials(path.file_name()))
         .then_some(Withheld::Credentials)
+}
+
+/// Whether a file is in a language where indentation says nothing. Any other file might be like
+/// Python or YAML, where moving a line changes what it does.
+fn ignores_layout(path: &RepoPath) -> bool {
+    path.extension().is_some_and(|extension| {
+        matches!(
+            extension,
+            "ts" | "mts"
+                | "cts"
+                | "tsx"
+                | "jsx"
+                | "js"
+                | "mjs"
+                | "cjs"
+                | "json"
+                | "css"
+                | "rs"
+                | "go"
+                | "java"
+                | "kt"
+                | "swift"
+                | "c"
+                | "h"
+                | "cc"
+                | "cpp"
+                | "hpp"
+                | "cs"
+                | "php"
+        )
+    })
 }
 
 fn holds_credentials(file_name: &str) -> bool {
@@ -92,11 +129,21 @@ fn hunks(
 ) -> Option<(Vec<HunkContext>, usize)> {
     let mut redacted = 0;
     let mut remaining = *budget;
+    let key_lines = |side| {
+        change
+            .source(file, side)
+            .map_or_else(BTreeSet::new, private_key_lines)
+    };
+    let (old_keys, new_keys) = (key_lines(Side::Old), key_lines(Side::New));
     let mut lines = |side, start: u32, count: u32| -> Option<Vec<String>> {
         let Some(source) = change.source(file, side) else {
             return Some(Vec::new());
         };
-        let lines = safe_lines(source, start, count, &mut redacted);
+        let keys = match side {
+            Side::Old => &old_keys,
+            Side::New => &new_keys,
+        };
+        let lines = safe_lines(source, start, count, keys, &mut redacted);
         let size: usize = lines.iter().map(|line| line.len() + 1).sum();
         remaining = remaining.checked_sub(size)?;
         Some(lines)
@@ -122,19 +169,40 @@ fn hunks(
     Some((hunks, redacted))
 }
 
-fn safe_lines(source: &SourceText, start: u32, count: u32, redacted: &mut usize) -> Vec<String> {
-    // A private key has no telling words after its first line, so everything up to the end goes.
-    let mut in_private_key = false;
+/// The most lines a private key takes. It keeps a key without an end, or a mention of one, from
+/// hiding the rest of the file.
+const MAX_KEY_LINES: u32 = 400;
+
+/// The lines of every private key in the file. A key has no telling words after its first line,
+/// and a hunk can start below that, so this reads the whole file.
+fn private_key_lines(source: &SourceText) -> BTreeSet<u32> {
+    let mut found = BTreeSet::new();
+    let mut hidden_until = 0;
+    for (line, text) in (1..).zip(source.to_text().split('\n')) {
+        if text.contains("-----BEGIN") && text.contains("PRIVATE KEY") {
+            hidden_until = line + MAX_KEY_LINES;
+        }
+        if line < hidden_until {
+            found.insert(line);
+        }
+        if text.contains("-----END") {
+            hidden_until = 0;
+        }
+    }
+    found
+}
+
+fn safe_lines(
+    source: &SourceText,
+    start: u32,
+    count: u32,
+    private_keys: &BTreeSet<u32>,
+    redacted: &mut usize,
+) -> Vec<String> {
     (start..start.saturating_add(count))
-        .filter_map(|line| source.excerpt(LineRange::new(line, line).ok()?))
-        .map(|line| {
-            let starts_key = line.contains("-----BEGIN") && line.contains("PRIVATE KEY");
-            in_private_key |= starts_key;
-            let hide = in_private_key || looks_secret(&line);
-            if line.contains("-----END") {
-                in_private_key = false;
-            }
-            if hide {
+        .filter_map(|line| Some((line, source.excerpt(LineRange::new(line, line).ok()?)?)))
+        .map(|(number, line)| {
+            if private_keys.contains(&number) || looks_secret(&line) {
                 *redacted += 1;
                 REDACTED.to_owned()
             } else {

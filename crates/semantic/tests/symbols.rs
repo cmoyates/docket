@@ -120,3 +120,44 @@ proptest! {
         }
     }
 }
+
+/// The longest name a symbol gets, whatever the file holds.
+const LONGEST_NAME: usize = 1_024;
+
+#[test]
+fn a_long_name_is_not_repeated_for_every_member() {
+    let members = "m() {}\n".repeat(500);
+    let text = format!("class {} {{\n{members}}}", "é".repeat(20_000));
+    let found = extract(&SourceText::new(text.into_bytes()), Language::TypeScript).expect("small");
+    assert_eq!(found.symbols.len(), 501);
+    for symbol in found.symbols {
+        assert!(symbol.name.len() <= LONGEST_NAME, "{}", symbol.name.len());
+    }
+}
+
+#[test]
+fn deeply_nested_modules_keep_names_short() {
+    let depth = 2_000;
+    let text = format!(
+        "{}fn inner() {{}}{}",
+        "mod a {".repeat(depth),
+        "}".repeat(depth)
+    );
+    let found = extract(&SourceText::new(text.into_bytes()), Language::Rust).expect("small");
+    let name = &found.symbols[0].name;
+    assert!(name.len() <= LONGEST_NAME, "{}", name.len());
+    assert_eq!(name.rsplit('.').next(), Some("inner"));
+}
+
+/// Reading a type reads everything in it, so types within types could take quadratic time.
+#[test]
+fn types_nested_beyond_reason_are_not_listed() {
+    let depth = 200;
+    let text = format!(
+        "{}0{}",
+        "struct A { x: [u8; { ".repeat(depth),
+        " }] }".repeat(depth)
+    );
+    let found = extract(&SourceText::new(text.into_bytes()), Language::Rust).expect("small");
+    assert_eq!(found.symbols.len(), 16);
+}

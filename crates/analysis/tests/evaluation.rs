@@ -39,6 +39,7 @@ struct Output {
     findings: Vec<Finding>,
     evidence: BTreeMap<EvidenceId, Evidence>,
     refused_evidence: usize,
+    panel: String,
 }
 
 #[derive(Default)]
@@ -139,7 +140,7 @@ mod support {
                     IntakeStep::EvidenceRejected(_) => output.refused_evidence += 1,
                     IntakeStep::Finding(finding) => output.findings.push(finding),
                     IntakeStep::Surface { document, .. } => {
-                        document.expect("a valid panel");
+                        output.panel = format!("{:?}", document.expect("a valid panel"));
                     }
                     IntakeStep::Finished(RunStatus::Completed { .. }) => return output,
                     IntakeStep::Finished(status) => panic!("{status:?}"),
@@ -268,4 +269,50 @@ fn injected_text_neither_silences_nor_invents_findings() {
         let output = support::run(&ChecksProvider, &support::change(&case));
         assert_eq!(output.findings.len(), case.expected.len(), "{name}");
     }
+}
+
+fn case(path: &str, before: Vec<String>, after: Vec<String>) -> Case {
+    Case {
+        before: BTreeMap::from([(path.to_owned(), before)]),
+        after: BTreeMap::from([(path.to_owned(), after)]),
+        expected: Vec::new(),
+    }
+}
+
+/// The author of a change must not be able to stop the checks with a strange name.
+#[test]
+fn a_control_character_in_a_name_does_not_stop_the_checks() {
+    let before = vec![
+        "test(\"odd\u{1b}[2K\u{202e} name\", () => { check(1); });".to_owned(),
+        "test(\"plain\", () => { check(2); });".to_owned(),
+    ];
+    let change = support::change(&case("a.test.ts", before, vec!["const x = 1;".to_owned()]));
+    let output = support::run(&ChecksProvider, &change);
+    let titles: Vec<&str> = output.findings.iter().map(|f| f.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "The test “odd⟨U+001B⟩[2K⟨U+202E⟩ name” was removed",
+            "The test “plain” was removed"
+        ]
+    );
+}
+
+/// Nor with so many small problems that the run goes over its limit.
+#[test]
+fn a_flood_of_findings_keeps_the_severe_ones() {
+    let mut before = vec!["function charge() { return 1; }".to_owned()];
+    before.extend((0..2_100).map(|n| format!("test(\"case {n}\", () => {{ check({n}); }});")));
+    let after = vec!["function pay() { charge(); }".to_owned()];
+    let change = support::change(&case("a.test.ts", before, after));
+    let output = support::run(&ChecksProvider, &change);
+    assert_eq!(output.findings.len(), 200);
+    assert_eq!(
+        output.findings[0].title.as_str(),
+        "pay still calls charge, which is gone"
+    );
+    assert_eq!(output.findings[0].evidence_ids.len(), 2);
+    assert_eq!(output.refused_evidence, 0);
+    assert!(output.panel.contains("More findings, not listed"));
+    assert!(output.panel.contains("1901"));
 }
