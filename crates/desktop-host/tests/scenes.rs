@@ -123,3 +123,23 @@ fn a_wrong_option_is_explained() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown option --demmo"));
 }
+
+#[test]
+fn diagnostics_say_what_happened_but_nothing_private() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    docket(
+        folder.path(),
+        &["--scene", "comment", "--tree", "tree.json"],
+    );
+    let output = docket(folder.path(), &["--diagnostics"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(report["database"]["reviews"]["Ready for review"], 1);
+    let log = report["log"].as_array().expect("the end of the log");
+    assert!(log.iter().any(|line| line["event"] == "analysis.complete"));
+    let text = report.to_string();
+    let data = folder.path().to_string_lossy();
+    for private in ["projects.ts", "updateProject", "project-atlas", &data] {
+        assert!(!text.contains(private), "{private}");
+    }
+}

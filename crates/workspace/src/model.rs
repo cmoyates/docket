@@ -25,6 +25,11 @@ pub enum Command {
     /// Open the review that is selected in the inbox.
     OpenSelected,
     CloseReview,
+    /// Ask whether to delete the review that is selected in the inbox.
+    AskToDelete,
+    /// Delete the review that was asked about, with its decisions and history.
+    ConfirmDelete,
+    KeepReview,
     /// Move the selection: reviews in the inbox, findings in a review.
     SelectNext,
     SelectPrevious,
@@ -97,6 +102,8 @@ pub struct Model {
     pub(crate) target_revision: u64,
     pub(crate) comment_open: bool,
     pub(crate) notice: Option<Notice>,
+    /// The review that the reviewer was asked about.
+    pub(crate) deleting: Option<ReviewId>,
     problems: u32,
     now: UnixMillis,
 }
@@ -118,6 +125,7 @@ impl Model {
             target_revision: 0,
             comment_open: false,
             notice: None,
+            deleting: None,
             problems: 0,
             now,
         };
@@ -180,6 +188,7 @@ impl Model {
     }
 
     fn enter_review(&mut self) {
+        self.deleting = None;
         self.tab = ReviewTab::default();
         self.selected_finding = None;
         self.target = None;
@@ -222,6 +231,8 @@ impl Model {
             }
         };
         if self.workspace.current().is_none() {
+            // The question was about the review that was selected.
+            self.deleting = None;
             self.inbox_selection = step(self.inbox_selection, self.reviews.len());
             return;
         }
@@ -305,6 +316,19 @@ impl Model {
                 self.notice = None;
                 self.reload_inbox()?;
             }
+            Command::AskToDelete => {
+                self.deleting = self
+                    .reviews
+                    .get(self.inbox_selection)
+                    .map(|summary| summary.review.id.clone());
+            }
+            Command::ConfirmDelete => {
+                if let Some(id) = self.deleting.take() {
+                    self.workspace.delete_review(&id)?;
+                    self.reload_inbox()?;
+                }
+            }
+            Command::KeepReview => self.deleting = None,
             Command::SelectNext => self.move_selection(true),
             Command::SelectPrevious => self.move_selection(false),
             Command::ShowTab(tab) => self.tab = tab,

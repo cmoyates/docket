@@ -36,6 +36,8 @@ pub struct InboxScreen {
     pub reviews: Vec<InboxRow>,
     /// Reviews that can't be read.
     pub damaged: usize,
+    /// The title of the review that is about to be deleted, if the reviewer confirms.
+    pub deleting: Option<String>,
     pub notice: Option<Notice>,
 }
 
@@ -287,6 +289,11 @@ impl Model {
         InboxScreen {
             reviews: self.reviews.iter().enumerate().map(row).collect(),
             damaged: self.damaged_reviews,
+            deleting: self
+                .reviews
+                .iter()
+                .find(|summary| Some(&summary.review.id) == self.deleting.as_ref())
+                .map(|summary| shown(summary.review.title.as_str())),
             notice: self.notice.clone(),
         }
     }

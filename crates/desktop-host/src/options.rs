@@ -19,6 +19,8 @@ pub struct Options {
     pub mock: MockBehavior,
     /// The orchestrator to use instead of the built-in mock provider.
     pub orchestrator: Option<PathBuf>,
+    /// Print a report about this installation instead of opening a window.
+    pub diagnostics: bool,
 }
 
 /// What to open first.
@@ -51,6 +53,7 @@ Usage: docket-desktop-host [options]
     --head REF             the branch or commit with the change
     --target REF           the branch it is meant for (default: main)
   --data-folder FOLDER   where Docket keeps reviews and logs (default: ~/.docket)
+  --diagnostics          print a report without private data, to read and then share
   --theme light|dark     instead of the system's
   --mock BEHAVIOR        how the demo's analysis goes: normal, fail, stall,
                          crash, nonsense, flood, repeat or bad-panel
@@ -61,13 +64,14 @@ impl Options {
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, InvalidOptions> {
         let mut arguments = arguments.into_iter();
         let (mut data_folder, mut dark, mut mock) = (None, None, MockBehavior::Normal);
-        let mut orchestrator = None;
+        let (mut orchestrator, mut diagnostics) = (None, false);
         let (mut demo, mut repository, mut head) = (false, None, None);
         let mut target = "main".to_owned();
         while let Some(argument) = arguments.next() {
             let mut value = |option| arguments.next().ok_or(InvalidOptions::MissingValue(option));
             match argument.as_str() {
                 "--demo" => demo = true,
+                "--diagnostics" => diagnostics = true,
                 "--repository" => repository = Some(PathBuf::from(value("--repository")?)),
                 "--head" => head = Some(value("--head")?),
                 "--target" => target = value("--target")?,
@@ -104,6 +108,7 @@ impl Options {
             dark,
             mock,
             orchestrator,
+            diagnostics,
         })
     }
 }

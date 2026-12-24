@@ -341,3 +341,24 @@ fn a_review_can_be_completed_by_hand_and_reopened() {
     model.dispatch(Command::ReopenReview);
     assert_eq!(support::review(&model).status, "Reviewing");
 }
+
+#[test]
+fn deleting_a_review_takes_a_question_and_removes_everything() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut model = support::analyzed(folder.path(), MockBehavior::Normal);
+    model.dispatch(Command::CloseReview);
+    let inbox = |model: &Model| match model.screen() {
+        Screen::Inbox(inbox) => inbox,
+        Screen::Review(_) => panic!("the inbox is open"),
+    };
+    model.dispatch(Command::ConfirmDelete);
+    assert_eq!(inbox(&model).reviews.len(), 1, "nothing was asked yet");
+    model.dispatch(Command::AskToDelete);
+    assert!(inbox(&model).deleting.is_some());
+    model.dispatch(Command::KeepReview);
+    model.dispatch(Command::ConfirmDelete);
+    assert_eq!(inbox(&model).reviews.len(), 1);
+    model.dispatch(Command::AskToDelete);
+    model.dispatch(Command::ConfirmDelete);
+    assert_eq!(inbox(&model).reviews, []);
+}

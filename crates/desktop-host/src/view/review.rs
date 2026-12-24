@@ -323,6 +323,7 @@ fn findings(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
 
 fn labelled(label: &str, words: &str, kit: &Kit) -> El {
     col()
+        .key(format!("finding-card/{label}"))
         .w_full()
         .gap(2.0)
         .child(detail(label, kit))
@@ -396,6 +397,7 @@ fn finding_card(state: &HostState, review: &ReviewScreen, card: &FindingCard, ki
                 format!("{} · {} · {}", card.category, card.confidence, card.source),
                 kit,
             )
+            .key("finding-card/source")
             .wrap()
             .w_full(),
         );
@@ -478,6 +480,7 @@ fn judgement(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
 
 fn evidence_card(evidence: &EvidenceCard, kit: &Kit) -> El {
     let mut card = col()
+        .key(format!("evidence-card/{}", evidence.id))
         .role("group")
         .label(evidence.location.clone())
         .w_full()

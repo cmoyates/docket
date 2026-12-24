@@ -4,7 +4,7 @@ use docket_workspace::{Command, InboxRow, InboxScreen};
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit_core::{ButtonVariant, Kit};
 
-use super::widgets::{centered, command_button, detail, heading, key_hints, notice};
+use super::widgets::{centered, command_button, detail, heading, key_hints, notice, prose};
 use crate::app::HostState;
 
 pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
@@ -26,6 +26,9 @@ pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
     let mut screen = col().w_full().h_full().child(header);
     if let Some(problem) = &inbox.notice {
         screen = screen.child(notice(problem, kit));
+    }
+    if let Some(title) = &inbox.deleting {
+        screen = screen.child(confirm_delete(title, kit));
     }
     if inbox.damaged > 0 {
         screen = screen.child(
@@ -59,9 +62,40 @@ pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
             .children(inbox.reviews.iter().map(|review| review_row(review, kit)))
             .scroll(ScrollSpec::default())
     };
-    screen
-        .child(content)
-        .child(key_hints("j/k select · Return open · d demo", kit))
+    screen.child(content).child(key_hints(
+        "j/k select · Return open · d demo · x delete",
+        kit,
+    ))
+}
+
+fn confirm_delete(title: &str, kit: &Kit) -> El {
+    let question =
+        format!("Delete “{title}” with its findings, decisions and history from this machine?");
+    row()
+        .key("inbox/confirm-delete")
+        .role("alert")
+        .label(question.clone())
+        .w_full()
+        .px(20.0)
+        .py(10.0)
+        .gap(8.0)
+        .items_center()
+        .fill(kit.c.warning.bg)
+        .child(prose(question, kit).grow(1.0).min_w(0.0))
+        .child(command_button(
+            "delete/keep",
+            "Keep",
+            Command::KeepReview,
+            ButtonVariant::Neutral,
+            kit,
+        ))
+        .child(command_button(
+            "delete/confirm",
+            "Delete",
+            Command::ConfirmDelete,
+            ButtonVariant::Danger,
+            kit,
+        ))
 }
 
 fn review_row(review: &InboxRow, kit: &Kit) -> El {

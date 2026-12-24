@@ -2,6 +2,7 @@
 //! screen is never ahead of what a restart would bring back.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use docket_analysis::{AnalysisProvider, AnalysisRequest, IntakeStep, RunIntake, SessionEvent};
 use docket_domain::decision::{DecisionAction, ReviewDecision};
@@ -88,6 +89,15 @@ fn log(review_id: &ReviewId, audit: &AuditEntry) {
     );
 }
 
+/// Runs a read of the repository and logs how long it took.
+fn timed<T>(event: &'static str, read: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = read();
+    let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    tracing::info!(event, duration_ms);
+    result
+}
+
 impl Workspace {
     /// Opens the data in `folder`, which holds one database.
     pub fn open(folder: &Path, provider: Box<dyn AnalysisProvider>) -> Result<Self> {
@@ -144,8 +154,9 @@ impl Workspace {
             Err(WorkspaceError::Store(StoreError::UnknownReview)) => {}
             opened => return opened,
         }
-        let LoadedSnapshot { snapshot, sources } =
-            repository.snapshot(&new.target, &new.head, now)?;
+        let LoadedSnapshot { snapshot, sources } = timed("git.snapshot", || {
+            repository.snapshot(&new.target, &new.head, now)
+        })?;
         let review = ReviewRecord {
             id,
             title: new.title.clone(),
@@ -183,9 +194,10 @@ impl Workspace {
             .ok()
             .and_then(|repository| {
                 let (base, head) = (&stored.snapshot.base, &stored.snapshot.head);
-                repository
-                    .snapshot_between(base.clone(), head.clone(), now)
-                    .ok()
+                timed("git.snapshot", || {
+                    repository.snapshot_between(base.clone(), head.clone(), now)
+                })
+                .ok()
             })
             // The commits' content can't differ, but the manifest could if Git's rename
             // detection did, and anchors are checked against the manifest.
@@ -280,8 +292,10 @@ impl Workspace {
         self.cancel_analysis(now)?;
         let open = self.open.as_mut().ok_or(WorkspaceError::NothingOpen)?;
         let status = open.review.status.after(ReviewEvent::InputsLocked)?;
-        let LoadedSnapshot { snapshot, sources } = Repository::open(&open.review.repository_path)?
-            .snapshot(&open.review.target_ref, &open.review.head_ref, now)?;
+        let repository = Repository::open(&open.review.repository_path)?;
+        let LoadedSnapshot { snapshot, sources } = timed("git.snapshot", || {
+            repository.snapshot(&open.review.target_ref, &open.review.head_ref, now)
+        })?;
         let audit = entry_about(AuditKind::InputsLocked, &snapshot.head, now);
         self.store
             .replace_snapshot(&open.review.id, &snapshot, status, &audit)?;
@@ -530,6 +544,14 @@ impl Workspace {
             &audit,
         )?;
         log(&open.review.id, &audit);
+        tracing::info!(
+            event = "analysis.summary",
+            run_id = record.run.id.as_str(),
+            duration_ms = now.0 - record.run.started_at.0,
+            evidence = record.evidence.len(),
+            findings = record.findings.len(),
+            panels = record.surfaces.len(),
+        );
         open.review.status = review_status;
         open.runs.push(record);
         open.audit.push(audit);

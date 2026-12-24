@@ -146,6 +146,10 @@ snapshot-ui:
 build-orchestrator:
     bun build packages/orchestrator/src/main.ts --compile --outfile target/docket-orchestrator
 
+# Time a large review without a window. Prints JSON; compare runs on one machine only.
+bench-review:
+    cargo run --release -p docket-desktop-host --example bench_review
+
 # Score Docket's checks on the labelled changes in fixtures/evaluation.
 evaluate:
     cargo nextest run -p docket-analysis --test evaluation docket_checks --no-capture

@@ -115,6 +115,13 @@ impl HostState {
         self.diff.marked()
     }
 
+    #[must_use]
+    pub fn is_analyzing(&self) -> bool {
+        self.docket
+            .as_ref()
+            .is_ok_and(|model| model.workspace().is_analyzing())
+    }
+
     fn follow_model(&mut self) -> bool {
         self.docket
             .as_ref()
@@ -188,6 +195,7 @@ fn command_for(key: &Key, in_review: bool, comment_open: bool) -> Option<Command
             ("j", _) => Command::SelectNext,
             ("k", _) => Command::SelectPrevious,
             ("d", false) => Command::OpenDemo,
+            ("x", false) => Command::AskToDelete,
             ("a", true) => Command::Decide(Disposition::Accepted),
             ("r", true) => Command::Decide(Disposition::Rejected),
             ("i", true) => Command::Decide(Disposition::NeedsInvestigation),
@@ -205,8 +213,9 @@ fn command_for(key: &Key, in_review: bool, comment_open: bool) -> Option<Command
         Key::Up if !in_review => Command::SelectPrevious,
         Key::Enter if in_review => Command::GoToFirstEvidence,
         Key::Enter => Command::OpenSelected,
+        Key::Escape if !in_review => Command::KeepReview,
         Key::Escape if comment_open => Command::CloseComment,
-        Key::Escape if in_review => Command::CloseReview,
+        Key::Escape => Command::CloseReview,
         _ => return None,
     };
     Some(command)
