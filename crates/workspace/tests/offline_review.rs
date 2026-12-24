@@ -7,7 +7,8 @@ use docket_domain::finding::Support;
 use docket_domain::time::UnixMillis;
 use docket_fixtures::auth_regression;
 use docket_workspace::{
-    Command, FindingRow, Model, PanelView, ReviewScreen, ReviewTab, Screen, SurfaceView,
+    Command, FindingRow, Model, PaletteAction, PaletteResults, PanelView, ReviewScreen, ReviewTab,
+    Screen, SurfaceView,
 };
 
 #[cfg(test)]
@@ -361,4 +362,48 @@ fn deleting_a_review_takes_a_question_and_removes_everything() {
     model.dispatch(Command::AskToDelete);
     model.dispatch(Command::ConfirmDelete);
     assert_eq!(inbox(&model).reviews, []);
+}
+
+#[test]
+fn the_palette_offers_what_the_review_allows_now() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut model = support::model(folder.path(), MockBehavior::Normal, 0);
+    let titles = |model: &Model, query: &str| -> Vec<String> {
+        PaletteResults::search(&model.screen(), query)
+            .items
+            .into_iter()
+            .map(|item| item.title)
+            .collect()
+    };
+    model.dispatch(Command::OpenDemo);
+    assert_eq!(titles(&model, "analy"), ["Analyze"]);
+    assert_eq!(titles(&model, "accept"), [""; 0]);
+    model.dispatch(Command::StartAnalysis);
+    assert_eq!(titles(&model, "analy"), ["Cancel analysis"]);
+    model.tick(UnixMillis(60_000));
+    assert_eq!(titles(&model, "accept"), ["Accept"]);
+    model.dispatch(Command::Decide(Disposition::Accepted));
+    // The judgement is made; now the finding says so.
+    let accepted = support::review(&model).findings[0].title.clone();
+    assert_eq!(titles(&model, "accept"), [accepted]);
+}
+
+#[test]
+fn choosing_a_file_in_the_palette_shows_it() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut model = support::analyzed(folder.path(), MockBehavior::Normal);
+    let results = PaletteResults::search(&model.screen(), "projects.test.ts");
+    let Some(PaletteAction::Run(command)) =
+        results.items.into_iter().next().map(|item| item.action)
+    else {
+        panic!("the file is listed");
+    };
+    model.dispatch(command);
+    let shown: Vec<String> = support::review(&model)
+        .files
+        .into_iter()
+        .filter(|file| file.selected)
+        .map(|file| file.path)
+        .collect();
+    assert_eq!(shown, ["test/projects.test.ts"]);
 }
