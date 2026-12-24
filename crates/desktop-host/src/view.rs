@@ -2,6 +2,7 @@
 //! action comes from the screen.
 
 mod inbox;
+mod palette;
 mod panel;
 mod review;
 mod widgets;
@@ -25,4 +26,5 @@ pub(crate) fn view(state: &HostState, cx: &mut Cx<HostState>) -> El {
         .h_full()
         .fill(kit.c.bg_deep)
         .child(content)
+        .children(palette::layers(state, &kit))
 }

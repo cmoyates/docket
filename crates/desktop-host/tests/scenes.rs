@@ -49,6 +49,7 @@ fn every_scene_draws_its_own_content() {
         ("finding", "finding-card"),
         ("panel", "panel/accepted"),
         ("comment", "comment-preview"),
+        ("palette", "palette/results"),
     ] {
         let folder = tempfile::tempdir().expect("temporary directory");
         let output = docket(

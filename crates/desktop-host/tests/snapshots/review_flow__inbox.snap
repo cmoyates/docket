@@ -7,4 +7,4 @@ window "Docket"
   button "Open the demo review"
   list-box "Reviews" ["clips"]
     list-box-option "Let updateProject change the description project-atlas · 7 files · 4 undecided Ready for review" ["selected"]
-  label "j/k select · Return open · d demo · x delete"
+  label "j/k select · Return open · d demo · x delete · ⌘/Ctrl+K commands"

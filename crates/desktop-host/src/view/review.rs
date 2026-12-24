@@ -52,7 +52,7 @@ pub(crate) fn view(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
         )
         .child(side_panel(state, review, kit));
     screen.child(workspace).child(key_hints(
-        "j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · \
+        "⌘/Ctrl+K commands · j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · \
          c comment · s analyze · 1–4 tabs · [ ] files · v split · Esc back",
         kit,
     ))

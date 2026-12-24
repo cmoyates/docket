@@ -63,7 +63,7 @@ pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
             .scroll(ScrollSpec::default())
     };
     screen.child(content).child(key_hints(
-        "j/k select · Return open · d demo · x delete",
+        "j/k select · Return open · d demo · x delete · ⌘/Ctrl+K commands",
         kit,
     ))
 }

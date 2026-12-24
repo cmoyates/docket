@@ -1,0 +1,11 @@
+---
+source: crates/desktop-host/tests/review_flow.rs
+expression: window.outline()
+---
+window "Docket"
+  dialog "Command palette" ["modal"]
+    text-input "Search commands, findings and files" ["focused"]
+    list-box "Results" ["clips"]
+      list-box-option "Let updateProject change the description project-atlas · Ready for review · Reviews" ["selected"]
+      list-box-option "Open the demo review · Actions" ["unselected"]
+      list-box-option "Delete the selected review… Let updateProject change the description · Actions" ["unselected"]

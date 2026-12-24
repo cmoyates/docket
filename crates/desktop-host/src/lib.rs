@@ -6,6 +6,7 @@ mod diagnostics;
 mod diff;
 mod journal;
 pub mod options;
+mod palette;
 mod view;
 
 pub use diagnostics::diagnostics;
