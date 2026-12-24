@@ -48,15 +48,7 @@ fn only_changed_regions_are_shared() {
     let withheld: Vec<Option<Withheld>> = context.files.iter().map(|file| file.withheld).collect();
     assert_eq!(
         withheld,
-        [
-            Some(Withheld::Binary),
-            None,
-            None,
-            None,
-            Some(Withheld::WhitespaceOnly),
-            None,
-            None
-        ]
+        [Some(Withheld::Binary), None, None, None, None, None, None]
     );
     let text = format!("{context:?}");
     assert!(text.contains("requireSession(context.session, context.now);"));
@@ -136,18 +128,87 @@ fn a_key_that_never_ends_does_not_hide_the_rest_of_the_file() {
     assert_eq!(context.redacted_lines, 0);
 }
 
+/// Joining a comment with the line below it disables the line, although only whitespace changed.
 #[test]
-fn indentation_is_shared_where_it_means_something() {
-    let before = "def pay(user):\n    if user.admin:\n        audit(user)\n        refund(user)\n";
-    let after = "def pay(user):\n    if user.admin:\n        audit(user)\n    refund(user)\n";
-    for (path, withheld) in [
-        ("pay.py", None),
-        ("deploy.yaml", None),
-        ("Makefile", None),
-        ("unknown.xyz", None),
-        ("pay.ts", Some(Withheld::WhitespaceOnly)),
+fn whitespace_changes_are_shared_because_they_can_mean_something() {
+    for (path, before, after) in [
+        (
+            "pay.py",
+            "if a:\n    b()\n    c()\n",
+            "if a:\n    b()\nc()\n",
+        ),
+        ("pay.ts", "// note\nguard();\n", "// note guard();\n"),
     ] {
         let context = support::context_for(path, before, after);
-        assert_eq!(context.files[0].withheld, withheld, "{path}");
+        assert_eq!(context.files[0].withheld, None, "{path}");
+        assert_eq!(context.files[0].hunks.len(), 1, "{path}");
     }
+}
+
+/// Reformatting one file must not use up the space for the changes to another.
+#[test]
+fn whitespace_changes_come_last_when_space_is_short() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut repository = RepositoryBuilder::create(directory.path()).expect("creates");
+    let mut commit = |parent: Option<&str>, indent: &str, code: &str| {
+        let large = format!("{indent}call();\n").repeat(30_000);
+        repository
+            .commit(
+                "change",
+                parent,
+                &[
+                    TreeFile {
+                        path: "a.ts",
+                        content: large.as_bytes(),
+                    },
+                    TreeFile {
+                        path: "b.ts",
+                        content: code.as_bytes(),
+                    },
+                ],
+            )
+            .expect("commits")
+    };
+    let base = commit(None, "", "one();\n");
+    let head = commit(Some(&base), "  ", "two();\n");
+    let change = Repository::open(directory.path())
+        .expect("opens")
+        .snapshot(&base, &head, UnixMillis(0))
+        .expect("snapshots");
+    let files = select(&change).files;
+    let names: Vec<&str> = files
+        .iter()
+        .filter_map(|file| file.new_path.as_ref())
+        .map(docket_domain::path::RepoPath::as_str)
+        .collect();
+    assert_eq!(names, ["a.ts", "b.ts"], "the order stays");
+    assert_eq!(files[1].withheld, None);
+}
+
+/// One line can end one block and begin another.
+#[test]
+fn a_key_that_begins_where_a_certificate_ends_is_hidden() {
+    let file = |line: &str| {
+        let (begin, end) = ("-----BEGIN", "-----END");
+        let body = "MIIkeybody\n".repeat(5);
+        format!(
+            "{begin} CERTIFICATE-----\nabc\n{end} CERTIFICATE-----{begin} PRIVATE KEY-----\n\
+             {body}{line}\n{body}{end} PRIVATE KEY-----\n"
+        )
+    };
+    let context = support::context_for("notes.md", &file("MIIold"), &file("MIInew"));
+    assert!(!format!("{context:?}").contains("MII"));
+}
+
+#[test]
+fn a_long_key_is_hidden_to_its_end() {
+    let file = |line: &str| {
+        let (begin, end) = ("-----BEGIN", "-----END");
+        let body = "MIIkeybody\n".repeat(600);
+        format!(
+            "{begin} PGP PRIVATE KEY BLOCK-----\n{body}{line}\n{end} PGP PRIVATE KEY BLOCK-----\n"
+        )
+    };
+    let context = support::context_for("notes.md", &file("MIIold"), &file("MIInew"));
+    assert!(!format!("{context:?}").contains("MII"));
 }

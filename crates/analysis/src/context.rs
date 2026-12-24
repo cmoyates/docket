@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 
 use docket_domain::anchor::{LineRange, Side};
 use docket_domain::orchestrator::{FileContext, HunkContext, Withheld};
-use docket_domain::path::RepoPath;
 use docket_domain::snapshot::{ChangedFile, HunkRange};
 use docket_domain::source::SourceText;
 use docket_git::LoadedSnapshot;
@@ -27,11 +26,13 @@ pub struct ProviderContext {
 pub fn select(change: &LoadedSnapshot) -> ProviderContext {
     let mut budget = MAX_CONTEXT_BYTES;
     let mut redacted_lines = 0;
-    let files = change
-        .snapshot
-        .files
-        .iter()
-        .map(|file| {
+    let mut order: Vec<(usize, &ChangedFile)> = change.snapshot.files.iter().enumerate().collect();
+    // Whitespace can change what code does, so it is shared, but it matters least if space is
+    // short.
+    order.sort_by_key(|(_, file)| file.whitespace_only);
+    let mut files: Vec<(usize, FileContext)> = order
+        .into_iter()
+        .map(|(position, file)| {
             let (hunks, withheld) = match reason_to_withhold(file) {
                 Some(reason) => (Vec::new(), Some(reason)),
                 None => match hunks(change, file, &mut budget) {
@@ -42,17 +43,19 @@ pub fn select(change: &LoadedSnapshot) -> ProviderContext {
                     None => (Vec::new(), Some(Withheld::OverLimit)),
                 },
             };
-            FileContext {
+            let context = FileContext {
                 old_path: file.old_path.clone(),
                 new_path: file.new_path.clone(),
                 status: file.status,
                 hunks,
                 withheld,
-            }
+            };
+            (position, context)
         })
         .collect();
+    files.sort_by_key(|(position, _)| *position);
     ProviderContext {
-        files,
+        files: files.into_iter().map(|(_, file)| file).collect(),
         redacted_lines,
     }
 }
@@ -61,48 +64,11 @@ fn reason_to_withhold(file: &ChangedFile) -> Option<Withheld> {
     if file.binary {
         return Some(Withheld::Binary);
     }
-    let mut paths = [Side::Old, Side::New]
-        .into_iter()
-        .filter_map(|side| file.path(side));
-    if file.whitespace_only && paths.all(ignores_layout) {
-        return Some(Withheld::WhitespaceOnly);
-    }
     [Side::Old, Side::New]
         .into_iter()
         .filter_map(|side| file.path(side))
         .any(|path| holds_credentials(path.file_name()))
         .then_some(Withheld::Credentials)
-}
-
-/// Whether a file is in a language where indentation says nothing. Any other file might be like
-/// Python or YAML, where moving a line changes what it does.
-fn ignores_layout(path: &RepoPath) -> bool {
-    path.extension().is_some_and(|extension| {
-        matches!(
-            extension,
-            "ts" | "mts"
-                | "cts"
-                | "tsx"
-                | "jsx"
-                | "js"
-                | "mjs"
-                | "cjs"
-                | "json"
-                | "css"
-                | "rs"
-                | "go"
-                | "java"
-                | "kt"
-                | "swift"
-                | "c"
-                | "h"
-                | "cc"
-                | "cpp"
-                | "hpp"
-                | "cs"
-                | "php"
-        )
-    })
 }
 
 fn holds_credentials(file_name: &str) -> bool {
@@ -169,25 +135,45 @@ fn hunks(
     Some((hunks, redacted))
 }
 
-/// The most lines a private key takes. It keeps a key without an end, or a mention of one, from
-/// hiding the rest of the file.
-const MAX_KEY_LINES: u32 = 400;
+/// How many lines are hidden after the beginning of a private key that has no end. The limit keeps
+/// a mere mention of a key from hiding the rest of the file.
+const MAX_UNENDED_KEY_LINES: u32 = 400;
+
+/// Where the last `marker` for a private key is in a line, such as `-----BEGIN RSA PRIVATE KEY`.
+fn key_marker(text: &str, marker: &str) -> Option<usize> {
+    text.match_indices(marker)
+        .filter(|(position, _)| {
+            text[position + marker.len()..]
+                .split("-----")
+                .next()
+                .is_some_and(|label| label.contains("PRIVATE KEY"))
+        })
+        .map(|(position, _)| position)
+        .last()
+}
 
 /// The lines of every private key in the file. A key has no telling words after its first line,
 /// and a hunk can start below that, so this reads the whole file.
 fn private_key_lines(source: &SourceText) -> BTreeSet<u32> {
     let mut found = BTreeSet::new();
-    let mut hidden_until = 0;
+    let mut open: Option<u32> = None;
     for (line, text) in (1..).zip(source.to_text().split('\n')) {
-        if text.contains("-----BEGIN") && text.contains("PRIVATE KEY") {
-            hidden_until = line + MAX_KEY_LINES;
-        }
-        if line < hidden_until {
+        let begin = key_marker(text, "-----BEGIN");
+        let end = key_marker(text, "-----END");
+        if begin.is_some() {
             found.insert(line);
+            if let Some(start) = open.replace(line) {
+                found.extend(start..line.min(start + MAX_UNENDED_KEY_LINES));
+            }
         }
-        if text.contains("-----END") {
-            hidden_until = 0;
+        if let (Some(start), Some(_)) = (open, end) {
+            found.extend(start..=line);
+            // One line can end a key and begin the next.
+            open = (begin > end).then_some(line);
         }
+    }
+    if let Some(start) = open {
+        found.extend(start..start + MAX_UNENDED_KEY_LINES);
     }
     found
 }
