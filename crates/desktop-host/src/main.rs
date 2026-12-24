@@ -1,14 +1,33 @@
 //! Opens the native window. Rune's tooling flags (`--snap out.png`, `--tree out.json`,
-//! `--size WxH`) render the same view headlessly instead.
+//! `--script steps.json`, `--scene name`, `--size WxH`) draw the same views without one.
 
-use docket_desktop_host::hello::{HelloState, view};
-use rune::AppSpec;
+use std::process::ExitCode;
 
-fn main() {
-    rune::run(AppSpec::new(
-        "Docket",
-        (640.0, 400.0),
-        HelloState::default,
-        view,
-    ));
+use docket_desktop_host::options::Options;
+use docket_desktop_host::{app, banner, start_journal};
+
+fn main() -> ExitCode {
+    let options = match Options::parse(rune::extra_args().iter().cloned()) {
+        Ok(options) => options,
+        Err(problem) => {
+            report(&problem.to_string());
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(error) = start_journal(&options.data_folder) {
+        report(&format!(
+            "Docket can't write its log, and goes on without: {error}"
+        ));
+    }
+    tracing::info!(event = "app.start", build = banner());
+    app::spec(options).run();
+    ExitCode::SUCCESS
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the terminal is the only place to report a problem before there is a window"
+)]
+fn report(problem: &str) {
+    eprintln!("{problem}");
 }

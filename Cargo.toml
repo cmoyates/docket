@@ -21,13 +21,17 @@ publish = false
 # Shared dependency versions. Member crates opt in with `foo.workspace = true`.
 [workspace.dependencies]
 # Rune is unpublished and moves fast: every Rune crate must share this one git rev.
+# The defaults minus media, image formats and web support that Docket has no use for.
 rune = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "5ddf09951a2c828fb33f9e4dab145f8a708a73ad", default-features = false, features = [
+  "accessibility",
+  "cpu-boot",
   "embedded-fonts",
+  "macos-standard-menus",
   "metal-backend",
   "text-edit",
   "text-full",
+  "text-selection",
   "tooling",
-  "cpu-boot",
 ] }
 docket-analysis = { version = "=0.1.0", path = "crates/analysis" }
 docket-domain = { version = "=0.1.0", path = "crates/domain" }
@@ -39,6 +43,9 @@ docket-surfaces = { version = "=0.1.0", path = "crates/surfaces" }
 docket-workspace = { version = "=0.1.0", path = "crates/workspace" }
 insta = "=1.49.0"
 proptest = "=1.12.0"
+rune-kit-core = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "5ddf09951a2c828fb33f9e4dab145f8a708a73ad", default-features = false, features = [
+  "syntax",
+] }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 schemars = "=1.2.3"
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -47,6 +54,7 @@ sha2 = "=0.11.3"
 tempfile = "=3.27.0"
 thiserror = "=2.0.24"
 tracing = { version = "=0.1.45", default-features = false, features = ["std", "attributes"] }
+tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "json"] }
 
 # Lint levels are mostly "warn" so in-progress code still compiles during TDD;
 # `just lint` and CI run clippy with `-D warnings`, so every warning is a gate.

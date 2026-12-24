@@ -19,5 +19,6 @@ Rust is the side that must never be wrong: it validates untrusted provider outpu
 
 ## Consequences
 
+- The generated file repeats the envelope for every kind of event, so fallow's duplication check skips that one file. It is still type-checked, linted and checked for dead code. It also carries one oxlint suppression, because its patterns refuse control characters on purpose.
 - Adding an optional field is a minor version bump, and an old reader refuses the new writer instead of guessing.
 - Rules JSON Schema can't express (a range that ends before it starts, unresolved references) are enforced only in Rust. The fixtures mark them.

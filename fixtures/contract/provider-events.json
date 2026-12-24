@@ -1,0 +1,921 @@
+[
+  {
+    "name": "run started",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.started",
+      "payload": {
+        "name": "Mock",
+        "version": "1",
+        "promptVersion": "p1"
+      }
+    }
+  },
+  {
+    "name": "run started with a model",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.started",
+      "payload": {
+        "name": "Mock",
+        "version": "1",
+        "promptVersion": "p1",
+        "model": "m-1"
+      }
+    }
+  },
+  {
+    "name": "progress",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.progress",
+      "payload": {
+        "stage": "reviewing",
+        "completed": 1,
+        "total": 4
+      }
+    }
+  },
+  {
+    "name": "evidence",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "e1",
+        "path": "src/a.ts",
+        "side": "new",
+        "lines": {
+          "startLine": 1,
+          "endLine": 2
+        }
+      }
+    }
+  },
+  {
+    "name": "evidence with a quote and a note",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "e1",
+        "path": "src/a.ts",
+        "side": "new",
+        "lines": {
+          "startLine": 1,
+          "endLine": 2
+        },
+        "quote": "const a = 1;\n\tb();",
+        "note": "héllo ⟨🦀⟩"
+      }
+    }
+  },
+  {
+    "name": "finding",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "finding with every field",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"],
+        "hypothesis": "It throws.",
+        "suggestedVerification": "Call it."
+      }
+    }
+  },
+  {
+    "name": "finding without evidence",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": []
+      }
+    }
+  },
+  {
+    "name": "surface is opaque",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "surface.proposed",
+      "payload": {
+        "surfaceRef": "s1",
+        "document": {
+          "anything": [1, null]
+        }
+      }
+    }
+  },
+  {
+    "name": "completed with usage",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.completed",
+      "payload": {
+        "usage": {
+          "inputTokens": 10,
+          "outputTokens": 2,
+          "costMicros": 30
+        }
+      }
+    }
+  },
+  {
+    "name": "completed",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.completed",
+      "payload": {}
+    }
+  },
+  {
+    "name": "failed",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.failed",
+      "payload": {
+        "category": "rate-limited",
+        "message": "Slow down.",
+        "retryable": true
+      }
+    }
+  },
+  {
+    "name": "cancelled",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    }
+  },
+  {
+    "name": "sha-256 commits",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "0000000000000000000000000000000000000000000000000000000000000000",
+        "headSha": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    }
+  },
+  {
+    "name": "unknown kind",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "shell.execute",
+      "payload": {
+        "command": "id"
+      }
+    }
+  },
+  {
+    "name": "unknown envelope field",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {},
+      "extra": 1
+    }
+  },
+  {
+    "name": "unknown payload field",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"],
+        "verified": true
+      }
+    }
+  },
+  {
+    "name": "evidence that claims to be a test",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "e1",
+        "path": "src/a.ts",
+        "side": "new",
+        "lines": {
+          "startLine": 1,
+          "endLine": 2
+        },
+        "kind": "test"
+      }
+    }
+  },
+  {
+    "name": "missing run",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    }
+  },
+  {
+    "name": "missing payload",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled"
+    }
+  },
+  {
+    "name": "missing title",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "blank title",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "  ",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "long title",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "title of 200 emoji",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀🦀",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "control character",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "\u001b[31mred",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "unknown severity",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "catastrophic",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "confidence over 100",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "high",
+        "confidence": 101,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "fractional confidence",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "high",
+        "confidence": 0.77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": ["e1"]
+      }
+    }
+  },
+  {
+    "name": "too many citations",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "f1",
+        "title": "Missing guard",
+        "category": "security",
+        "severity": "high",
+        "confidence": 77,
+        "claim": "Any signed-in user can update.",
+        "evidenceRefs": [
+          "e0",
+          "e1",
+          "e2",
+          "e3",
+          "e4",
+          "e5",
+          "e6",
+          "e7",
+          "e8",
+          "e9",
+          "e10",
+          "e11",
+          "e12",
+          "e13",
+          "e14",
+          "e15",
+          "e16",
+          "e17",
+          "e18",
+          "e19",
+          "e20",
+          "e21",
+          "e22",
+          "e23",
+          "e24",
+          "e25",
+          "e26",
+          "e27",
+          "e28",
+          "e29",
+          "e30",
+          "e31",
+          "e32"
+        ]
+      }
+    }
+  },
+  {
+    "name": "absolute path",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "e1",
+        "path": "/etc/passwd",
+        "side": "new",
+        "lines": {
+          "startLine": 1,
+          "endLine": 2
+        }
+      }
+    }
+  },
+  {
+    "name": "climbing path",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "e1",
+        "path": "src/../../x",
+        "side": "new",
+        "lines": {
+          "startLine": 1,
+          "endLine": 2
+        }
+      }
+    }
+  },
+  {
+    "name": "path with dots in names",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "e1",
+        "path": "src/..a/.b/c...d",
+        "side": "new",
+        "lines": {
+          "startLine": 1,
+          "endLine": 2
+        }
+      }
+    }
+  },
+  {
+    "name": "line zero",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "e1",
+        "path": "src/a.ts",
+        "side": "new",
+        "lines": {
+          "startLine": 0,
+          "endLine": 2
+        }
+      }
+    }
+  },
+  {
+    "name": "range that ends before it starts",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "e1",
+        "path": "src/a.ts",
+        "side": "new",
+        "lines": {
+          "startLine": 3,
+          "endLine": 2
+        }
+      }
+    },
+    "rustOnly": true
+  },
+  {
+    "name": "abbreviated commit",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "abc1234",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    }
+  },
+  {
+    "name": "identifier with a slash",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "a/b",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    }
+  },
+  {
+    "name": "negative sequence",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": -1,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    }
+  },
+  {
+    "name": "another major version",
+    "valid": false,
+    "value": {
+      "protocolVersion": "2.0",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    },
+    "rustOnly": true
+  },
+  {
+    "name": "a newer minor version",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.1",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    },
+    "rustOnly": true
+  },
+  {
+    "name": "a version that is no version",
+    "valid": false,
+    "value": {
+      "protocolVersion": "one",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.cancelled",
+      "payload": {}
+    }
+  }
+]

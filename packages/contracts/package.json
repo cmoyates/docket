@@ -1,0 +1,20 @@
+{
+  "name": "@docket/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The provider protocol, generated from the Rust types that define it.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "bun src/write-generated.ts"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.1"
+  }
+}

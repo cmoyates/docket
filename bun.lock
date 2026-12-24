@@ -18,6 +18,16 @@
         "vitest": "5.1.2",
       },
     },
+    "packages/contracts": {
+      "name": "@docket/contracts",
+      "version": "0.0.0",
+      "dependencies": {
+        "effect": "4.2.1",
+      },
+      "devDependencies": {
+        "@effect/vitest": "4.2.1",
+      },
+    },
     "packages/testing": {
       "name": "@docket/testing",
       "version": "0.0.0",
@@ -38,6 +48,8 @@
     "@babel/types": ["@babel/types@7.29.20", "", { "dependencies": { "@babel/helper-string-parser": "^7.29.20", "@babel/helper-validator-identifier": "^7.29.20" } }, "sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg=="],
 
     "@bcoe/v8-coverage": ["@bcoe/v8-coverage@1.0.2", "", {}, "sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA=="],
+
+    "@docket/contracts": ["@docket/contracts@workspace:packages/contracts"],
 
     "@docket/testing": ["@docket/testing@workspace:packages/testing"],
 

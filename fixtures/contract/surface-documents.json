@@ -1,0 +1,340 @@
+[
+  {
+    "name": "one heading",
+    "valid": true,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "heading",
+            "text": "x"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "every component",
+    "valid": true,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "stack",
+            "children": ["r", "s", "t", "fl", "de", "sl", "tm", "a1", "a2"]
+          }
+        },
+        {
+          "id": "p",
+          "component": {
+            "type": "paragraph",
+            "text": "Text"
+          }
+        },
+        {
+          "id": "cr",
+          "component": {
+            "type": "code-reference",
+            "evidence": "e1"
+          }
+        },
+        {
+          "id": "eb",
+          "component": {
+            "type": "evidence-badge",
+            "evidence": "e1"
+          }
+        },
+        {
+          "id": "m",
+          "component": {
+            "type": "metric",
+            "label": "Files",
+            "value": "7"
+          }
+        },
+        {
+          "id": "r",
+          "component": {
+            "type": "row",
+            "children": ["m"]
+          }
+        },
+        {
+          "id": "s",
+          "component": {
+            "type": "section",
+            "title": "S",
+            "children": ["cr", "eb"]
+          }
+        },
+        {
+          "id": "t",
+          "component": {
+            "type": "tabs",
+            "tabs": [
+              {
+                "label": "A",
+                "child": "p"
+              }
+            ]
+          }
+        },
+        {
+          "id": "fl",
+          "component": {
+            "type": "finding-list",
+            "findings": ["f1"]
+          }
+        },
+        {
+          "id": "de",
+          "component": {
+            "type": "diff-excerpt",
+            "evidence": "e1"
+          }
+        },
+        {
+          "id": "sl",
+          "component": {
+            "type": "status-list",
+            "items": [
+              {
+                "label": "i",
+                "status": "attention",
+                "evidence": "e1"
+              },
+              {
+                "label": "j",
+                "status": "unknown"
+              }
+            ]
+          }
+        },
+        {
+          "id": "tm",
+          "component": {
+            "type": "test-matrix",
+            "columns": ["A"],
+            "rows": [
+              {
+                "label": "r",
+                "cells": [
+                  {
+                    "status": "not-applicable"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "a1",
+          "component": {
+            "type": "action",
+            "label": "Go",
+            "action": {
+              "name": "navigate-to-evidence",
+              "evidence": "e1"
+            }
+          }
+        },
+        {
+          "id": "a2",
+          "component": {
+            "type": "action",
+            "label": "Open",
+            "action": {
+              "name": "open-finding",
+              "finding": "f1"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "another catalog",
+    "valid": false,
+    "value": {
+      "catalogVersion": "2",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "heading",
+            "text": "x"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "unknown component",
+    "valid": false,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "html",
+            "html": "<b>"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "unknown property",
+    "valid": false,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "heading",
+            "text": "x",
+            "color": "red"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "unknown action",
+    "valid": false,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "action",
+            "label": "x",
+            "action": {
+              "name": "open-url",
+              "url": "https://example.com"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "an action that decides",
+    "valid": false,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "action",
+            "label": "x",
+            "action": {
+              "name": "set-disposition",
+              "finding": "f1"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "no components",
+    "valid": false,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": []
+    }
+  },
+  {
+    "name": "a missing child",
+    "valid": false,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "stack",
+            "children": ["gone"]
+          }
+        }
+      ]
+    },
+    "rustOnly": true
+  },
+  {
+    "name": "a cycle",
+    "valid": false,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "stack",
+            "children": ["root"]
+          }
+        }
+      ]
+    },
+    "rustOnly": true
+  },
+  {
+    "name": "uneven rows",
+    "valid": false,
+    "value": {
+      "catalogVersion": "1",
+      "title": "Panel",
+      "root": "root",
+      "components": [
+        {
+          "id": "root",
+          "component": {
+            "type": "test-matrix",
+            "columns": ["a", "b"],
+            "rows": [
+              {
+                "label": "r",
+                "cells": [
+                  {
+                    "status": "test-present"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "rustOnly": true
+  }
+]

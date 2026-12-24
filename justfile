@@ -110,6 +110,42 @@ check: fmt-check lint typecheck test dead-code secrets
 build:
     cargo build --workspace --locked
 
+# Regenerate the cross-language contract from the Rust types (ADR 0005).
+update-contract:
+    DOCKET_UPDATE_CONTRACT=1 cargo nextest run -p docket-surfaces the_committed_schema_is_current
+    bun run --filter @docket/contracts generate
+    bunx oxfmt packages/contracts
+
+# Open the native app. Pass its options, e.g. `just dev-desktop --demo`.
+dev-desktop *options:
+    cargo run -p docket-desktop-host -- {{ options }}
+
+# Draw every scene, and a scripted review of the demo, to images and trees in target/ui. No window.
+snapshot-ui:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -p docket-desktop-host --locked
+    out=target/ui
+    mkdir -p "$out"
+    draw() {
+        local name="$1"; shift
+        local data; data="$(mktemp -d)"
+        target/debug/docket-desktop-host --data-folder "$data" --size 1360x860 \
+            --snap "$out/$name.png" --tree "$out/$name.json" "$@" 2>"$out/$name.log"
+        echo "$out/$name.png"
+    }
+    for scene in inbox diff analyzing finding panel comment; do
+        for theme in light dark; do
+            draw "$scene-$theme" --scene "$scene" --theme "$theme" &
+        done
+        wait
+    done
+    draw demo-review --theme light --script fixtures/scripts/demo-review.json --at 7
+
+# UI tests: the view tree through Rune's headless runtime, and the program with --snap and --script.
+test-ui:
+    cargo nextest run -p docket-workspace -p docket-desktop-host
+
 # Local superset of CI: every offline gate plus build and coverage.
 ci: check build coverage
 

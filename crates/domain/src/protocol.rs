@@ -4,9 +4,10 @@
 //! itself; it names a finding, and Docket decides its identity and support. Decoding is strict:
 //! unknown kinds, unknown fields and oversized messages are errors, not guesses.
 
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::anchor::{LineRange, Side};
 use crate::finding::{ConfidencePercent, FindingCategory, Severity};
@@ -83,6 +84,7 @@ pub struct SnapshotRef {
 /// One message from a provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(transform = close_envelope)]
 pub struct ProviderEvent {
     pub protocol_version: ProtocolVersion,
     pub event_id: EventId,
@@ -93,6 +95,34 @@ pub struct ProviderEvent {
     pub snapshot: SnapshotRef,
     #[serde(flatten)]
     pub body: EventBody,
+}
+
+/// Rewrites the derived schema, an open object plus one open object for each kind, as one closed
+/// object for each kind. That is what [`ProviderEvent::decode`] accepts.
+fn close_envelope(schema: &mut Schema) {
+    let Some(envelope) = schema.as_object_mut() else {
+        return;
+    };
+    let take = |envelope: &mut Map<String, Value>, key| envelope.remove(key);
+    let properties = take(envelope, "properties");
+    let required = take(envelope, "required");
+    take(envelope, "type");
+    let Some(Value::Array(kinds)) = envelope.get_mut("oneOf") else {
+        return;
+    };
+    for kind in kinds.iter_mut().filter_map(Value::as_object_mut) {
+        if let (Some(Value::Object(shared)), Some(Value::Object(own))) =
+            (&properties, kind.get_mut("properties"))
+        {
+            own.extend(shared.clone());
+        }
+        if let (Some(Value::Array(shared)), Some(Value::Array(own))) =
+            (&required, kind.get_mut("required"))
+        {
+            own.extend(shared.iter().cloned());
+        }
+        kind.insert("additionalProperties".to_owned(), Value::Bool(false));
+    }
 }
 
 /// What a provider can say.
@@ -199,7 +229,7 @@ pub struct FindingProposal {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SurfaceProposal {
     pub surface_ref: ProviderRef,
-    pub document: serde_json::Value,
+    pub document: Value,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -253,13 +283,10 @@ struct RawEvent {
     sequence: u32,
     snapshot: SnapshotRef,
     kind: String,
-    payload: serde_json::Value,
+    payload: Value,
 }
 
-fn payload<T: DeserializeOwned>(
-    kind: &'static str,
-    value: serde_json::Value,
-) -> Result<T, DecodeError> {
+fn payload<T: DeserializeOwned>(kind: &'static str, value: Value) -> Result<T, DecodeError> {
     serde_json::from_value(value).map_err(|_| DecodeError::InvalidPayload { kind })
 }
 

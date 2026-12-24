@@ -74,12 +74,8 @@ impl<const MAX: usize> fmt::Display for BoundedText<MAX> {
 }
 
 impl<const MAX: usize> JsonSchema for BoundedText<MAX> {
-    fn inline_schema() -> bool {
-        true
-    }
-
     fn schema_name() -> Cow<'static, str> {
-        format!("BoundedText{MAX}").into()
+        format!("Text{MAX}").into()
     }
 
     fn json_schema(_generator: &mut SchemaGenerator) -> Schema {

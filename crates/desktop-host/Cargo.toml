@@ -9,8 +9,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+docket-analysis.workspace = true
+docket-domain.workspace = true
+docket-surfaces.workspace = true
+docket-workspace.workspace = true
 rune.workspace = true
+rune-kit-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-proptest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

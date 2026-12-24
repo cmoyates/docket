@@ -1,0 +1,1192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Contract",
+  "description": "Everything that crosses the boundary, so that one document holds all definitions.",
+  "type": "object",
+  "properties": {
+    "provider_event": {
+      "$ref": "#/$defs/ProviderEvent"
+    },
+    "surface_document": {
+      "$ref": "#/$defs/SurfaceDocument"
+    }
+  },
+  "required": ["provider_event", "surface_document"],
+  "$defs": {
+    "Action": {
+      "description": "What a button can do. All of it moves around in Docket; nothing decides, writes or publishes.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "evidence": {
+              "$ref": "#/$defs/ProviderRef"
+            },
+            "name": {
+              "type": "string",
+              "const": "navigate-to-evidence"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["name", "evidence"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "finding": {
+              "$ref": "#/$defs/ProviderRef"
+            },
+            "name": {
+              "type": "string",
+              "const": "open-finding"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["name", "finding"]
+        }
+      ]
+    },
+    "Cancellation": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "CatalogVersion": {
+      "description": "The catalogs that exist. A document made for another one is refused.",
+      "type": "string",
+      "enum": ["1"]
+    },
+    "Completion": {
+      "type": "object",
+      "properties": {
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Component": {
+      "description": "Everything a panel can show.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/Text120"
+            },
+            "type": {
+              "type": "string",
+              "const": "heading"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "text"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/Text1000"
+            },
+            "type": {
+              "type": "string",
+              "const": "paragraph"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "text"]
+        },
+        {
+          "description": "The place a piece of evidence points at, as a link.",
+          "type": "object",
+          "properties": {
+            "evidence": {
+              "$ref": "#/$defs/ProviderRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "code-reference"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "evidence"]
+        },
+        {
+          "description": "How well a piece of evidence matched, by Docket's own check.",
+          "type": "object",
+          "properties": {
+            "evidence": {
+              "$ref": "#/$defs/ProviderRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "evidence-badge"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "evidence"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "label": {
+              "$ref": "#/$defs/Text120"
+            },
+            "type": {
+              "type": "string",
+              "const": "metric"
+            },
+            "value": {
+              "$ref": "#/$defs/Text120"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "label", "value"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ProviderRef"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "stack"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "children"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ProviderRef"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "row"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "children"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ProviderRef"
+              }
+            },
+            "title": {
+              "$ref": "#/$defs/Text120"
+            },
+            "type": {
+              "type": "string",
+              "const": "section"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "title", "children"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tabs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Tab"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "tabs"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "tabs"]
+        },
+        {
+          "description": "Findings, drawn from Docket's records: a panel can't restate their severity.",
+          "type": "object",
+          "properties": {
+            "findings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ProviderRef"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "finding-list"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "findings"]
+        },
+        {
+          "description": "The lines a piece of evidence points at, read from the snapshot.",
+          "type": "object",
+          "properties": {
+            "evidence": {
+              "$ref": "#/$defs/ProviderRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "diff-excerpt"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "evidence"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StatusItem"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "status-list"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "items"]
+        },
+        {
+          "description": "Which behaviours the test code covers, by reading it. It is not a test result.",
+          "type": "object",
+          "properties": {
+            "columns": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Text120"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MatrixRow"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "test-matrix"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "columns", "rows"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/Action"
+            },
+            "label": {
+              "$ref": "#/$defs/Text120"
+            },
+            "type": {
+              "type": "string",
+              "const": "action"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "label", "action"]
+        }
+      ]
+    },
+    "ComponentNode": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "$ref": "#/$defs/Component"
+        },
+        "id": {
+          "$ref": "#/$defs/ProviderRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "component"]
+    },
+    "ConfidencePercent": {
+      "description": "The producer's estimate that the claim holds, as a whole percentage. It is not calibrated.",
+      "type": "integer",
+      "format": "uint8",
+      "maximum": 100,
+      "minimum": 0
+    },
+    "CoverageStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["not-applicable"]
+        },
+        {
+          "description": "A test for it is there.",
+          "type": "string",
+          "const": "test-present"
+        },
+        {
+          "description": "A test for it was there and the change removed it.",
+          "type": "string",
+          "const": "test-removed"
+        },
+        {
+          "description": "No test for it was found.",
+          "type": "string",
+          "const": "no-test-found"
+        }
+      ]
+    },
+    "EventId": {
+      "description": "One protocol event. A repeated identifier is a duplicate delivery.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "EvidenceProposal": {
+      "description": "Lines a provider wants to cite. It can't claim a test result or a tool run: there is no way to\nsay so.",
+      "type": "object",
+      "properties": {
+        "evidenceRef": {
+          "$ref": "#/$defs/ProviderRef"
+        },
+        "lines": {
+          "$ref": "#/$defs/LineRange"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text4000"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/RepoPath"
+        },
+        "quote": {
+          "description": "What the provider believes the lines say. Docket compares it with the real text.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text4000"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "$ref": "#/$defs/Side"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["evidenceRef", "path", "side", "lines"]
+    },
+    "Failure": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/FailureCategory"
+        },
+        "message": {
+          "$ref": "#/$defs/Text4000"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["category", "message", "retryable"]
+    },
+    "FailureCategory": {
+      "description": "Why a run failed.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["timeout", "rate-limited", "internal"]
+        },
+        {
+          "description": "The provider could not be reached, or stopped answering.",
+          "type": "string",
+          "const": "unavailable"
+        },
+        {
+          "description": "The provider refused the request.",
+          "type": "string",
+          "const": "rejected"
+        },
+        {
+          "description": "The provider broke the protocol: a malformed, oversized or out-of-order message.",
+          "type": "string",
+          "const": "protocol"
+        },
+        {
+          "description": "Docket closed while the run was in progress.",
+          "type": "string",
+          "const": "interrupted"
+        }
+      ]
+    },
+    "FindingCategory": {
+      "type": "string",
+      "enum": [
+        "security",
+        "behavior",
+        "contract",
+        "error-handling",
+        "concurrency",
+        "data-migration",
+        "configuration",
+        "tests",
+        "maintainability"
+      ]
+    },
+    "FindingProposal": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/FindingCategory"
+        },
+        "claim": {
+          "$ref": "#/$defs/Text4000"
+        },
+        "confidence": {
+          "$ref": "#/$defs/ConfidencePercent"
+        },
+        "evidenceRefs": {
+          "description": "Evidence proposed earlier in the run, the most important first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderRef"
+          },
+          "maxItems": 32
+        },
+        "findingRef": {
+          "$ref": "#/$defs/ProviderRef"
+        },
+        "hypothesis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text4000"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "suggestedVerification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text4000"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/Text200"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "findingRef",
+        "title",
+        "category",
+        "severity",
+        "confidence",
+        "claim",
+        "evidenceRefs"
+      ]
+    },
+    "ItemStatus": {
+      "description": "What the provider suggests about an item. None of these words says \"verified\".",
+      "type": "string",
+      "enum": ["looks-fine", "attention", "unknown"]
+    },
+    "LineRange": {
+      "description": "An inclusive, 1-based range of lines.",
+      "type": "object",
+      "properties": {
+        "endLine": {
+          "description": "Not before `startLine`.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1
+        },
+        "startLine": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": ["startLine", "endLine"]
+    },
+    "MatrixCell": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/CoverageStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["status"]
+    },
+    "MatrixRow": {
+      "type": "object",
+      "properties": {
+        "cells": {
+          "description": "One for each column.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MatrixCell"
+          }
+        },
+        "label": {
+          "$ref": "#/$defs/Text120"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["label", "cells"]
+    },
+    "ObjectId": {
+      "description": "A full Git object name: 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal characters.\nAbbreviations are refused, because they can become ambiguous.",
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "Progress": {
+      "type": "object",
+      "properties": {
+        "completed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": ["stage", "completed", "total"]
+    },
+    "ProtocolVersion": {
+      "description": "A protocol version, written `major.minor`.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})$"
+    },
+    "ProviderEvent": {
+      "description": "One message from a provider.",
+      "oneOf": [
+        {
+          "description": "Always first.",
+          "type": "object",
+          "properties": {
+            "eventId": {
+              "$ref": "#/$defs/EventId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "run.started"
+            },
+            "payload": {
+              "$ref": "#/$defs/ProviderIdentity"
+            },
+            "protocolVersion": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "sequence": {
+              "description": "Counts from 0 without gaps.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload",
+            "protocolVersion",
+            "eventId",
+            "reviewId",
+            "runId",
+            "sequence",
+            "snapshot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventId": {
+              "$ref": "#/$defs/EventId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "run.progress"
+            },
+            "payload": {
+              "$ref": "#/$defs/Progress"
+            },
+            "protocolVersion": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "sequence": {
+              "description": "Counts from 0 without gaps.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload",
+            "protocolVersion",
+            "eventId",
+            "reviewId",
+            "runId",
+            "sequence",
+            "snapshot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventId": {
+              "$ref": "#/$defs/EventId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "evidence.proposed"
+            },
+            "payload": {
+              "$ref": "#/$defs/EvidenceProposal"
+            },
+            "protocolVersion": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "sequence": {
+              "description": "Counts from 0 without gaps.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload",
+            "protocolVersion",
+            "eventId",
+            "reviewId",
+            "runId",
+            "sequence",
+            "snapshot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventId": {
+              "$ref": "#/$defs/EventId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "finding.proposed"
+            },
+            "payload": {
+              "$ref": "#/$defs/FindingProposal"
+            },
+            "protocolVersion": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "sequence": {
+              "description": "Counts from 0 without gaps.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload",
+            "protocolVersion",
+            "eventId",
+            "reviewId",
+            "runId",
+            "sequence",
+            "snapshot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventId": {
+              "$ref": "#/$defs/EventId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "surface.proposed"
+            },
+            "payload": {
+              "$ref": "#/$defs/SurfaceProposal"
+            },
+            "protocolVersion": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "sequence": {
+              "description": "Counts from 0 without gaps.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload",
+            "protocolVersion",
+            "eventId",
+            "reviewId",
+            "runId",
+            "sequence",
+            "snapshot"
+          ]
+        },
+        {
+          "description": "One of the last three is always the last event.",
+          "type": "object",
+          "properties": {
+            "eventId": {
+              "$ref": "#/$defs/EventId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "run.completed"
+            },
+            "payload": {
+              "$ref": "#/$defs/Completion"
+            },
+            "protocolVersion": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "sequence": {
+              "description": "Counts from 0 without gaps.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload",
+            "protocolVersion",
+            "eventId",
+            "reviewId",
+            "runId",
+            "sequence",
+            "snapshot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventId": {
+              "$ref": "#/$defs/EventId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "run.failed"
+            },
+            "payload": {
+              "$ref": "#/$defs/Failure"
+            },
+            "protocolVersion": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "sequence": {
+              "description": "Counts from 0 without gaps.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload",
+            "protocolVersion",
+            "eventId",
+            "reviewId",
+            "runId",
+            "sequence",
+            "snapshot"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "eventId": {
+              "$ref": "#/$defs/EventId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "run.cancelled"
+            },
+            "payload": {
+              "$ref": "#/$defs/Cancellation"
+            },
+            "protocolVersion": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "sequence": {
+              "description": "Counts from 0 without gaps.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "payload",
+            "protocolVersion",
+            "eventId",
+            "reviewId",
+            "runId",
+            "sequence",
+            "snapshot"
+          ]
+        }
+      ]
+    },
+    "ProviderIdentity": {
+      "description": "Who analysed the change, and with which instructions.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text100"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "$ref": "#/$defs/Text100"
+        },
+        "promptVersion": {
+          "$ref": "#/$defs/Text100"
+        },
+        "version": {
+          "$ref": "#/$defs/Text100"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["name", "version", "promptVersion"]
+    },
+    "ProviderRef": {
+      "description": "A name a provider gives something within one run. Never trusted as a stable identity.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "RepoPath": {
+      "description": "A `/`-separated path inside a repository. It can't be absolute or climb out with `..`, so\njoining it to a repository root stays inside the root (symbolic links aside).",
+      "type": "string",
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^(?!/)(?!(?:[\\s\\S]*/)?\\.{0,2}(?:/|$))[^\\u0000]+$"
+    },
+    "ReviewId": {
+      "description": "One review of one change in one repository, across every push to it.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "RunId": {
+      "description": "One analysis of one snapshot.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "Severity": {
+      "description": "How bad it would be if the claim holds. Ordered from least to most severe.",
+      "type": "string",
+      "enum": ["info", "low", "medium", "high", "critical"]
+    },
+    "Side": {
+      "description": "Which version of a changed file: before the change, or after it.",
+      "type": "string",
+      "enum": ["old", "new"]
+    },
+    "SnapshotRef": {
+      "description": "The commits an event is about. Docket drops a run whose commits aren't the ones it asked for.",
+      "type": "object",
+      "properties": {
+        "baseSha": {
+          "$ref": "#/$defs/ObjectId"
+        },
+        "headSha": {
+          "$ref": "#/$defs/ObjectId"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["baseSha", "headSha"]
+    },
+    "Stage": {
+      "description": "What a run is doing, for the progress line.",
+      "type": "string",
+      "enum": ["reading-diff", "collecting-evidence", "reviewing", "composing-surface"]
+    },
+    "StatusItem": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "$ref": "#/$defs/Text120"
+        },
+        "status": {
+          "$ref": "#/$defs/ItemStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["label", "status"]
+    },
+    "SurfaceDocument": {
+      "description": "One panel: components in a flat list that refer to each other by identifier.\n\n`E` and `F` name evidence and findings. A provider's document uses its own references; a bound\none uses Docket's identifiers (see [`crate::bind`]).",
+      "type": "object",
+      "properties": {
+        "catalogVersion": {
+          "$ref": "#/$defs/CatalogVersion"
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComponentNode"
+          },
+          "maxItems": 200,
+          "minItems": 1
+        },
+        "root": {
+          "description": "The component to draw first.",
+          "$ref": "#/$defs/ProviderRef"
+        },
+        "title": {
+          "$ref": "#/$defs/Text120"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["catalogVersion", "title", "root", "components"]
+    },
+    "SurfaceProposal": {
+      "description": "A generated panel. The document is opaque here; the surface catalog validates it.",
+      "type": "object",
+      "properties": {
+        "document": true,
+        "surfaceRef": {
+          "$ref": "#/$defs/ProviderRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["surfaceRef", "document"]
+    },
+    "Tab": {
+      "type": "object",
+      "properties": {
+        "child": {
+          "$ref": "#/$defs/ProviderRef"
+        },
+        "label": {
+          "$ref": "#/$defs/Text120"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["label", "child"]
+    },
+    "Text100": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*$"
+    },
+    "Text1000": {
+      "type": "string",
+      "maxLength": 1000,
+      "minLength": 1,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*$"
+    },
+    "Text120": {
+      "type": "string",
+      "maxLength": 120,
+      "minLength": 1,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*$"
+    },
+    "Text200": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*$"
+    },
+    "Text4000": {
+      "type": "string",
+      "maxLength": 4000,
+      "minLength": 1,
+      "pattern": "^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*$"
+    },
+    "Usage": {
+      "description": "What a run consumed, when the provider says.",
+      "type": "object",
+      "properties": {
+        "costMicros": {
+          "description": "Millionths of a US dollar.",
+          "type": ["integer", "null"],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "inputTokens": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "outputTokens": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": ["inputTokens", "outputTokens"]
+    }
+  }
+}
