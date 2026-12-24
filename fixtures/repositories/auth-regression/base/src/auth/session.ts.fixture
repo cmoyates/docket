@@ -1,0 +1,13 @@
+export interface Session {
+  readonly userId: string;
+  readonly expiresAt: number;
+}
+
+export class Unauthorized extends Error {}
+
+export function requireSession(session: Session | undefined, now: number): Session {
+  if (session === undefined || session.expiresAt <= now) {
+    throw new Unauthorized("sign in first");
+  }
+  return session;
+}

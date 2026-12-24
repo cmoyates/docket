@@ -1,0 +1,4 @@
+/** Replaced by updateProject; nothing calls it. */
+export function renameProject(name: string): string {
+  return name.trim();
+}

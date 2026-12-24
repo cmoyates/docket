@@ -1,0 +1,21 @@
+import { expect, test } from "vitest";
+
+import { deleteProject, updateProject } from "../src/api/projects.ts";
+import { Forbidden } from "../src/auth/ownership.ts";
+import { contextFor } from "./support.ts";
+
+test("the owner can rename a project", () => {
+  const context = contextFor("alice");
+  expect(updateProject(context, "p1", { name: "Atlas" }).name).toBe("Atlas");
+});
+
+test("the owner can describe a project", () => {
+  const context = contextFor("alice");
+  const updated = updateProject(context, "p1", { description: "Maps" });
+  expect(updated.description).toBe("Maps");
+});
+
+test("someone else can't delete a project", () => {
+  const context = contextFor("mallory");
+  expect(() => deleteProject(context, "p1")).toThrow(Forbidden);
+});
