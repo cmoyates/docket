@@ -1,6 +1,7 @@
 //! Finds the named things in a file, and what each one calls.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use docket_domain::anchor::LineRange;
 use docket_domain::digest::ContentDigest;
@@ -11,6 +12,15 @@ use crate::language::Language;
 
 /// The largest file that is parsed, in bytes. A larger one is most likely generated.
 const MAX_PARSED_BYTES: usize = 1024 * 1024;
+
+/// The longest single name that is kept, in bytes. A longer one is cut.
+const MAX_NAME_BYTES: usize = 256;
+
+/// Containers stop adding to a symbol's name once they are this long, in bytes.
+const MAX_CONTAINER_BYTES: usize = 512;
+
+/// How deep types are listed within types. Reading a type reads all that is in it.
+const MAX_TYPE_DEPTH: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SymbolKind {
@@ -77,7 +87,8 @@ pub fn extract(source: &SourceText, language: Language) -> Option<FileSymbols> {
     // An explicit stack: a deeply nested file must not exhaust the thread's.
     let mut pending = vec![Visit {
         node: tree.root_node(),
-        container: String::new(),
+        container: Rc::from(""),
+        type_depth: 0,
         exported: false,
         is_test: false,
     }];
@@ -91,7 +102,10 @@ pub fn extract(source: &SourceText, language: Language) -> Option<FileSymbols> {
 
 struct Visit<'tree> {
     node: Node<'tree>,
-    container: String,
+    /// Shared by everything inside the container.
+    container: Rc<str>,
+    /// How many types it is in.
+    type_depth: usize,
     exported: bool,
     /// The attribute before it marks it as a test.
     is_test: bool,
@@ -134,7 +148,13 @@ fn descendants(root: Node<'_>) -> Vec<Node<'_>> {
     found
 }
 
+/// The beginning of `name`, if all of it is too long to be repeated.
+fn cut(name: &str) -> &str {
+    &name[..name.floor_char_boundary(MAX_NAME_BYTES)]
+}
+
 fn qualified(container: &str, name: &str) -> String {
+    let name = cut(name);
     if container.is_empty() {
         name.to_owned()
     } else {
@@ -171,12 +191,13 @@ impl<'a> Reader<'a> {
             self.comments_inside(node);
             return;
         }
-        let (container, exported) = self.scope_inside(visit);
+        let (container, type_depth, exported) = self.scope_inside(visit);
         let mut after_test_attribute = false;
         for child in children(node) {
             pending.push(Visit {
                 node: child,
-                container: container.clone(),
+                container: Rc::clone(&container),
+                type_depth,
                 exported,
                 is_test: after_test_attribute,
             });
@@ -220,10 +241,11 @@ impl<'a> Reader<'a> {
         true
     }
 
-    /// Adds the type that a node declares, if it does, and returns the container and the
-    /// visibility of what is inside the node.
-    fn scope_inside(&mut self, visit: &Visit<'_>) -> (String, bool) {
+    /// Adds the type that a node declares, if it does, and returns the container, the type depth
+    /// and the visibility of what is inside the node.
+    fn scope_inside(&mut self, visit: &Visit<'_>) -> (Rc<str>, usize, bool) {
         let node = visit.node;
+        let mut type_depth = visit.type_depth;
         let named = |field| node.child_by_field_name(field);
         let name = match node.kind() {
             "class_declaration"
@@ -237,7 +259,10 @@ impl<'a> Reader<'a> {
             | "type_item"
             | "union_item" => {
                 let body = named("body").or_else(|| named("value"));
-                self.add(visit, body, SymbolKind::Type);
+                if type_depth < MAX_TYPE_DEPTH {
+                    self.add(visit, body, SymbolKind::Type);
+                }
+                type_depth += 1;
                 named("name")
             }
             "impl_item" => named("type"),
@@ -245,10 +270,13 @@ impl<'a> Reader<'a> {
             _ => None,
         };
         let exported = visit.exported || node.kind() == "export_statement" || is_public(node);
-        match name {
-            Some(name) => (qualified(&visit.container, self.text(name)), exported),
-            None => (visit.container.clone(), exported),
-        }
+        let container = match name {
+            Some(name) if visit.container.len() < MAX_CONTAINER_BYTES => {
+                Rc::from(qualified(&visit.container, self.text(name)))
+            }
+            _ => Rc::clone(&visit.container),
+        };
+        (container, type_depth, exported)
     }
 
     fn comments_inside(&mut self, node: Node<'_>) {
@@ -285,7 +313,7 @@ impl<'a> Reader<'a> {
             .into_iter()
             .next()
             .filter(|argument| matches!(argument.kind(), "string" | "template_string"))?;
-        Some(self.text(name).trim_matches(['"', '\'', '`']).to_owned())
+        Some(cut(self.text(name).trim_matches(['"', '\'', '`'])).to_owned())
     }
 
     fn add(&mut self, visit: &Visit<'_>, body: Option<Node<'_>>, kind: SymbolKind) {
