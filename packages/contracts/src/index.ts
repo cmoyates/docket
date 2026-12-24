@@ -1,4 +1,9 @@
-export { decodeProviderEvent, decodeSurfaceDocument } from "./decode.ts";
+export {
+  decodeGreeting,
+  decodeHostMessage,
+  decodeProviderEvent,
+  decodeSurfaceDocument,
+} from "./decode.ts";
 export * from "./contract.generated.ts";
 
 /** The protocol version this package writes. */

@@ -1,0 +1,83 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+import { decodeGreeting, decodeProviderEvent } from "@docket/contracts";
+import { assert, describe, it } from "@effect/vitest";
+import { Effect } from "effect";
+
+import { demoRequest } from "./support.ts";
+
+const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+
+const start = (fault = "none") => {
+  const child = spawn("bun", [main, fault], { stdio: ["pipe", "pipe", "pipe"] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let log = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    log += chunk;
+  });
+  return {
+    exit: once(child, "exit"),
+    log: () => log,
+    next: async (): Promise<unknown> => {
+      const line = await lines.next();
+      return line.done === true ? undefined : JSON.parse(line.value);
+    },
+    send: (message: unknown) => child.stdin.write(`${JSON.stringify(message)}\n`),
+    close: () => child.stdin.end(),
+  };
+};
+
+const exitCode = async (exit: Promise<unknown[]>): Promise<unknown> => (await exit)[0];
+
+describe("the orchestrator process", () => {
+  it("greets, streams a whole run and leaves", async () => {
+    const orchestrator = start();
+    const greeting = await Effect.runPromise(decodeGreeting(await orchestrator.next()));
+    assert.isFalse(greeting.sendsCodeElsewhere);
+    orchestrator.send(demoRequest);
+    let last = "";
+    for (;;) {
+      // Each line has to be read before the next.
+      // oxlint-disable-next-line no-await-in-loop
+      const message = await orchestrator.next();
+      if (message === undefined) {
+        break;
+      }
+      // Every line on stdout is protocol, and nothing else.
+      // oxlint-disable-next-line no-await-in-loop
+      last = (await Effect.runPromise(decodeProviderEvent(message))).kind;
+    }
+    assert.strictEqual(last, "run.completed");
+    assert.strictEqual(await exitCode(orchestrator.exit), 0);
+    assert.include(orchestrator.log(), "analysis started");
+  });
+
+  it("stops at once when cancelled", async () => {
+    const orchestrator = start("stall");
+    await orchestrator.next();
+    orchestrator.send(demoRequest);
+    await orchestrator.next();
+    orchestrator.send({ type: "cancel" });
+    assert.strictEqual(await exitCode(orchestrator.exit), 0);
+  });
+
+  it("leaves when Docket is gone", async () => {
+    const orchestrator = start("stall");
+    await orchestrator.next();
+    orchestrator.send(demoRequest);
+    await orchestrator.next();
+    orchestrator.close();
+    assert.strictEqual(await exitCode(orchestrator.exit), 0);
+  });
+
+  it("refuses a request it can't read, without repeating it", async () => {
+    const orchestrator = start();
+    await orchestrator.next();
+    orchestrator.send({ ...demoRequest, extra: "private" });
+    assert.strictEqual(await exitCode(orchestrator.exit), 1);
+    assert.notInclude(orchestrator.log(), "private");
+  });
+});

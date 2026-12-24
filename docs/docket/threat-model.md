@@ -30,6 +30,7 @@ Repository content and provider output are **data**. Neither can start a program
 - **`/repository/.git/info/attributes` is still honoured.** It is local configuration, not part of a change.
 - **A data folder that already exists keeps its permissions.** Docket sets them only when it creates the folder.
 - **Rune is young and draws untrusted text.** Text shaping and image code run in the app's process. Docket passes it no images.
+- **Secret detection works by patterns.** It finds known token shapes and values assigned to names like `password`. It can miss a secret, and it misses a private key whose first line is outside the hunk.
 - **A model can still be wrong or persuaded.** The defence is that a person sees the evidence beside each claim. No live model has been tested.
 
 ## Not built, so not defended

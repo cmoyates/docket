@@ -9,6 +9,7 @@ pub mod digest;
 pub mod evidence;
 pub mod finding;
 pub mod id;
+pub mod orchestrator;
 pub mod path;
 pub mod protocol;
 pub mod review;

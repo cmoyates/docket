@@ -38,6 +38,8 @@ pub enum WorkspaceError {
     Demo(#[from] FixtureError),
     #[error(transparent)]
     Transition(#[from] InvalidTransition),
+    #[error("this provider would send code to another machine, and Docket can't ask you yet")]
+    ConsentNeeded,
     #[error("no review is open")]
     NothingOpen,
     #[error("the source of this review is no longer available")]
@@ -293,6 +295,9 @@ impl Workspace {
     }
 
     pub fn start_analysis(&mut self, now: UnixMillis) -> Result<()> {
+        if self.provider.sends_code_elsewhere() {
+            return Err(WorkspaceError::ConsentNeeded);
+        }
         let open = self.open.as_mut().ok_or(WorkspaceError::NothingOpen)?;
         let status = open.review.status.after(ReviewEvent::AnalysisStarted)?;
         let Sources::Loaded(sources) = &open.sources else {

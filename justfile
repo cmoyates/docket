@@ -142,6 +142,15 @@ snapshot-ui:
     done
     draw demo-review --theme light --script fixtures/scripts/demo-review.json --at 7
 
+# Compile the orchestrator into one program, target/docket-orchestrator, that needs no Bun.
+build-orchestrator:
+    bun build packages/orchestrator/src/main.ts --compile --outfile target/docket-orchestrator
+
+# IPC tests: both ends alone, then the Rust supervisor with the real orchestrator.
+test-ipc:
+    bunx vitest run packages/orchestrator packages/contracts
+    cargo nextest run -p docket-analysis
+
 # UI tests: the view tree through Rune's headless runtime, and the program with --snap and --script.
 test-ui:
     cargo nextest run -p docket-workspace -p docket-desktop-host

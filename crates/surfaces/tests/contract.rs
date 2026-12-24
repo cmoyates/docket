@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use docket_domain::orchestrator::{Greeting, HostMessage};
 use docket_domain::protocol::ProviderEvent;
 use docket_surfaces::SurfaceDocument;
 use schemars::JsonSchema;
@@ -13,6 +14,8 @@ use serde_json::Value;
 #[derive(JsonSchema)]
 #[expect(dead_code, reason = "it exists for its schema")]
 struct Contract {
+    greeting: Greeting,
+    host_message: HostMessage,
     provider_event: ProviderEvent,
     surface_document: SurfaceDocument,
 }

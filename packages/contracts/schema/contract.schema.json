@@ -4,6 +4,12 @@
   "description": "Everything that crosses the boundary, so that one document holds all definitions.",
   "type": "object",
   "properties": {
+    "greeting": {
+      "$ref": "#/$defs/Greeting"
+    },
+    "host_message": {
+      "$ref": "#/$defs/HostMessage"
+    },
     "provider_event": {
       "$ref": "#/$defs/ProviderEvent"
     },
@@ -11,7 +17,7 @@
       "$ref": "#/$defs/SurfaceDocument"
     }
   },
-  "required": ["provider_event", "surface_document"],
+  "required": ["greeting", "host_message", "provider_event", "surface_document"],
   "$defs": {
     "Action": {
       "description": "What a button can do. All of it moves around in Docket; nothing decides, writes or publishes.",
@@ -449,6 +455,68 @@
         }
       ]
     },
+    "FileContext": {
+      "description": "The part of one changed file that a provider gets to see.",
+      "type": "object",
+      "properties": {
+        "hunks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HunkContext"
+          }
+        },
+        "newPath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "oldPath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FileStatus"
+        },
+        "withheld": {
+          "description": "Why there are no hunks, if there would have been some.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Withheld"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": ["status", "hunks"]
+    },
+    "FileStatus": {
+      "description": "What happened to a file between base and head.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["added", "modified", "deleted", "renamed", "copied"]
+        },
+        {
+          "description": "The kind of entry changed, such as a file that became a symbolic link.",
+          "type": "string",
+          "const": "type-changed"
+        }
+      ]
+    },
     "FindingCategory": {
       "type": "string",
       "enum": [
@@ -523,6 +591,119 @@
         "claim",
         "evidenceRefs"
       ]
+    },
+    "Greeting": {
+      "description": "The orchestrator's first line. Nothing is sent to it before this has been checked.",
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "provider": {
+          "$ref": "#/$defs/Text100"
+        },
+        "sendsCodeElsewhere": {
+          "description": "Whether the provider sends what it is given to another machine.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["protocolVersion", "provider", "sendsCodeElsewhere"]
+    },
+    "HostMessage": {
+      "description": "What Docket tells the orchestrator.",
+      "oneOf": [
+        {
+          "description": "Analyse this change. A process gets one request.",
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FileContext"
+              }
+            },
+            "reviewId": {
+              "$ref": "#/$defs/ReviewId"
+            },
+            "runId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "analyze"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type", "reviewId", "runId", "snapshot", "files"]
+        },
+        {
+          "description": "Stop. So does the end of the input.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "additionalProperties": false,
+          "required": ["type"]
+        }
+      ]
+    },
+    "HunkContext": {
+      "description": "One hunk, with both sides' lines. Lines that look like secrets are replaced.",
+      "type": "object",
+      "properties": {
+        "newLines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "oldLines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "range": {
+          "$ref": "#/$defs/HunkRange"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["range", "oldLines", "newLines"]
+    },
+    "HunkRange": {
+      "description": "Where one hunk is. A count of zero means the hunk has no lines on that side; its start is then\nthe line after which the change applies.",
+      "type": "object",
+      "properties": {
+        "newCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "newStart": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "oldCount": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "oldStart": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": ["oldStart", "oldCount", "newStart", "newCount"]
     },
     "ItemStatus": {
       "description": "What the provider suggests about an item. None of these words says \"verified\".",
@@ -1187,6 +1368,30 @@
       },
       "additionalProperties": false,
       "required": ["inputTokens", "outputTokens"]
+    },
+    "Withheld": {
+      "description": "Why a file's content is not sent.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": ["binary"]
+        },
+        {
+          "description": "Only whitespace changed, so there is nothing to analyse.",
+          "type": "string",
+          "const": "whitespace-only"
+        },
+        {
+          "description": "The request had reached its size limit.",
+          "type": "string",
+          "const": "over-limit"
+        },
+        {
+          "description": "The name says that it holds credentials.",
+          "type": "string",
+          "const": "credentials"
+        }
+      ]
     }
   }
 }

@@ -17,9 +17,12 @@ Network-facing orchestration (providers, retries, cancellation) is Effect on Bun
 
 - One child process, newline-delimited JSON on stdin and stdout. stderr is for logs only.
 - Every line has a size limit, enforced while reading, before any parsing.
-- A versioned handshake comes first. Requests carry a run ID, and events carry a sequence number without gaps.
-- The host supervises: a deadline for the handshake, for silence and for the whole run; cancel, then kill. A crash fails the run and never the app.
-- The child gets a cleared environment and no database access. SQLite has one writer, in Rust (ADR 0008).
+- **One process per run.** Nothing is left over from the last run, a crash reaches no other run, and "restart" is simply the next run. Start-up costs a fraction of a second.
+- The child speaks first, with its protocol version and whether it sends code to another machine. Docket sends the request only if both are acceptable. Events carry a sequence number without gaps.
+- The host supervises: a deadline for the greeting, for silence and for the whole run. To stop, it sends a cancellation, closes the pipe, waits two seconds and kills. A crash fails the run and never the app.
+- The child leaves when its input ends, so it can't outlive a Docket that crashed.
+- Retries with backoff are the orchestrator's job, and only until the first result has been passed on.
+- The child gets `PATH`, `HOME` and `TMPDIR` and nothing else of the environment, and no database access. SQLite has one writer, in Rust (ADR 0008).
 
 ## Consequences
 

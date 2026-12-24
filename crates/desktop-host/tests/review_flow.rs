@@ -26,6 +26,7 @@ mod support {
                 first: None,
                 dark: Some(false),
                 mock,
+                orchestrator: None,
             };
             let runtime =
                 app::spec(options).headless_runtime((1360.0, 860.0), Env::new(false, 1.0));

@@ -2,21 +2,18 @@
 /* oxlint-disable no-control-regex -- the patterns refuse control characters on purpose */
 import * as Schema from "effect/Schema";
 
-export type EventId = string;
+export type ProtocolVersion = string;
 
-export const EventId = Schema.String.annotate({
-  description: "One protocol event. A repeated identifier is a duplicate delivery.",
-})
-  .check(Schema.isMinLength(1).annotate({ expected: "a value with a length of at least 1" }))
-  .check(
-    Schema.isMaxCodePoints(128).annotate({ expected: "a string with at most 128 code points" }),
-  )
-  .check(
-    Schema.isPattern(new globalThis.RegExp("^[A-Za-z0-9_.:-]+$", "u")).annotate({
-      expected: "a string matching the RegExp ^[A-Za-z0-9_.:-]+$",
-      identifier: "EventId",
-    }),
-  );
+export const ProtocolVersion = Schema.String.annotate({
+  description: "A protocol version, written `major.minor`.",
+}).check(
+  Schema.isPattern(
+    new globalThis.RegExp("^(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})$", "u"),
+  ).annotate({
+    expected: "a string matching the RegExp ^(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})$",
+    identifier: "ProtocolVersion",
+  }),
+);
 
 export type Text100 = string;
 
@@ -39,35 +36,147 @@ export const Text100 = Schema.String.check(
     }),
   );
 
-export type ProviderIdentity = {
-  readonly model?: Text100 | null;
-  readonly name: Text100;
-  readonly promptVersion: Text100;
-  readonly version: Text100;
+export type Greeting = {
+  readonly protocolVersion: ProtocolVersion;
+  readonly provider: Text100;
+  readonly sendsCodeElsewhere: boolean;
 };
 
-export const ProviderIdentity = Schema.Struct({
-  model: Schema.optionalKey(Schema.Union([Text100, Schema.Null])),
-  name: Text100,
-  promptVersion: Text100,
-  version: Text100,
+export const Greeting = Schema.Struct({
+  protocolVersion: ProtocolVersion,
+  provider: Text100,
+  sendsCodeElsewhere: Schema.Boolean.annotate({
+    description: "Whether the provider sends what it is given to another machine.",
+  }),
 }).annotate({
-  description: "Who analysed the change, and with which instructions.",
-  identifier: "ProviderIdentity",
+  description: "The orchestrator's first line. Nothing is sent to it before this has been checked.",
+  identifier: "Greeting",
 });
 
-export type ProtocolVersion = string;
+export type HunkRange = {
+  readonly newCount: number;
+  readonly newStart: number;
+  readonly oldCount: number;
+  readonly oldStart: number;
+};
 
-export const ProtocolVersion = Schema.String.annotate({
-  description: "A protocol version, written `major.minor`.",
-}).check(
-  Schema.isPattern(
-    new globalThis.RegExp("^(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})$", "u"),
-  ).annotate({
-    expected: "a string matching the RegExp ^(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})$",
-    identifier: "ProtocolVersion",
-  }),
-);
+export const HunkRange = Schema.Struct({
+  newCount: Schema.Number.annotate({ format: "uint32" })
+    .check(Schema.isInt().annotate({ expected: "an integer" }))
+    .check(
+      Schema.isGreaterThanOrEqualTo(0).annotate({ expected: "a value greater than or equal to 0" }),
+    ),
+  newStart: Schema.Number.annotate({ format: "uint32" })
+    .check(Schema.isInt().annotate({ expected: "an integer" }))
+    .check(
+      Schema.isGreaterThanOrEqualTo(0).annotate({ expected: "a value greater than or equal to 0" }),
+    ),
+  oldCount: Schema.Number.annotate({ format: "uint32" })
+    .check(Schema.isInt().annotate({ expected: "an integer" }))
+    .check(
+      Schema.isGreaterThanOrEqualTo(0).annotate({ expected: "a value greater than or equal to 0" }),
+    ),
+  oldStart: Schema.Number.annotate({ format: "uint32" })
+    .check(Schema.isInt().annotate({ expected: "an integer" }))
+    .check(
+      Schema.isGreaterThanOrEqualTo(0).annotate({ expected: "a value greater than or equal to 0" }),
+    ),
+}).annotate({
+  description:
+    "Where one hunk is. A count of zero means the hunk has no lines on that side; its start is then\nthe line after which the change applies.",
+  identifier: "HunkRange",
+});
+
+export type HunkContext = {
+  readonly newLines: globalThis.ReadonlyArray<string>;
+  readonly oldLines: globalThis.ReadonlyArray<string>;
+  readonly range: HunkRange;
+};
+
+export const HunkContext = Schema.Struct({
+  newLines: Schema.Array(Schema.String),
+  oldLines: Schema.Array(Schema.String),
+  range: HunkRange,
+}).annotate({
+  description: "One hunk, with both sides' lines. Lines that look like secrets are replaced.",
+  identifier: "HunkContext",
+});
+
+export type RepoPath = string;
+
+export const RepoPath = Schema.String.annotate({
+  description:
+    "A `/`-separated path inside a repository. It can't be absolute or climb out with `..`, so\njoining it to a repository root stays inside the root (symbolic links aside).",
+})
+  .check(Schema.isMinLength(1).annotate({ expected: "a value with a length of at least 1" }))
+  .check(
+    Schema.isMaxCodePoints(4096).annotate({ expected: "a string with at most 4096 code points" }),
+  )
+  .check(
+    Schema.isPattern(
+      new globalThis.RegExp("^(?!\\/)(?!(?:[\\s\\S]*\\/)?\\.{0,2}(?:\\/|$))[^\\u0000]+$", "u"),
+    ).annotate({
+      expected:
+        "a string matching the RegExp ^(?!\\/)(?!(?:[\\s\\S]*\\/)?\\.{0,2}(?:\\/|$))[^\\u0000]+$",
+      identifier: "RepoPath",
+    }),
+  );
+
+export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "type-changed";
+
+export const FileStatus = Schema.Union(
+  [
+    Schema.Literals(["added", "modified", "deleted", "renamed", "copied"]),
+    Schema.Literal("type-changed").annotate({
+      description: "The kind of entry changed, such as a file that became a symbolic link.",
+    }),
+  ],
+  { mode: "oneOf" },
+).annotate({
+  description: "What happened to a file between base and head.",
+  identifier: "FileStatus",
+});
+
+export type Withheld = "binary" | "whitespace-only" | "over-limit" | "credentials";
+
+export const Withheld = Schema.Union(
+  [
+    Schema.Literal("binary"),
+    Schema.Literal("whitespace-only").annotate({
+      description: "Only whitespace changed, so there is nothing to analyse.",
+    }),
+    Schema.Literal("over-limit").annotate({
+      description: "The request had reached its size limit.",
+    }),
+    Schema.Literal("credentials").annotate({
+      description: "The name says that it holds credentials.",
+    }),
+  ],
+  { mode: "oneOf" },
+).annotate({ description: "Why a file's content is not sent.", identifier: "Withheld" });
+
+export type FileContext = {
+  readonly hunks: globalThis.ReadonlyArray<HunkContext>;
+  readonly newPath?: RepoPath | null;
+  readonly oldPath?: RepoPath | null;
+  readonly status: FileStatus;
+  readonly withheld?: Withheld | null;
+};
+
+export const FileContext = Schema.Struct({
+  hunks: Schema.Array(HunkContext),
+  newPath: Schema.optionalKey(Schema.Union([RepoPath, Schema.Null])),
+  oldPath: Schema.optionalKey(Schema.Union([RepoPath, Schema.Null])),
+  status: FileStatus,
+  withheld: Schema.optionalKey(
+    Schema.Union([Withheld, Schema.Null]).annotate({
+      description: "Why there are no hunks, if there would have been some.",
+    }),
+  ),
+}).annotate({
+  description: "The part of one changed file that a provider gets to see.",
+  identifier: "FileContext",
+});
 
 export type ReviewId = string;
 
@@ -117,6 +226,65 @@ export const SnapshotRef = Schema.Struct({ baseSha: ObjectId, headSha: ObjectId 
   description:
     "The commits an event is about. Docket drops a run whose commits aren't the ones it asked for.",
   identifier: "SnapshotRef",
+});
+
+export type HostMessage =
+  | {
+      readonly files: globalThis.ReadonlyArray<FileContext>;
+      readonly reviewId: ReviewId;
+      readonly runId: RunId;
+      readonly snapshot: SnapshotRef;
+      readonly type: "analyze";
+    }
+  | { readonly type: "cancel" };
+
+export const HostMessage = Schema.Union(
+  [
+    Schema.Struct({
+      files: Schema.Array(FileContext),
+      reviewId: ReviewId,
+      runId: RunId,
+      snapshot: SnapshotRef,
+      type: Schema.Literal("analyze"),
+    }).annotate({ description: "Analyse this change. A process gets one request." }),
+    Schema.Struct({ type: Schema.Literal("cancel") }).annotate({
+      description: "Stop. So does the end of the input.",
+    }),
+  ],
+  { mode: "oneOf" },
+).annotate({ description: "What Docket tells the orchestrator.", identifier: "HostMessage" });
+
+export type EventId = string;
+
+export const EventId = Schema.String.annotate({
+  description: "One protocol event. A repeated identifier is a duplicate delivery.",
+})
+  .check(Schema.isMinLength(1).annotate({ expected: "a value with a length of at least 1" }))
+  .check(
+    Schema.isMaxCodePoints(128).annotate({ expected: "a string with at most 128 code points" }),
+  )
+  .check(
+    Schema.isPattern(new globalThis.RegExp("^[A-Za-z0-9_.:-]+$", "u")).annotate({
+      expected: "a string matching the RegExp ^[A-Za-z0-9_.:-]+$",
+      identifier: "EventId",
+    }),
+  );
+
+export type ProviderIdentity = {
+  readonly model?: Text100 | null;
+  readonly name: Text100;
+  readonly promptVersion: Text100;
+  readonly version: Text100;
+};
+
+export const ProviderIdentity = Schema.Struct({
+  model: Schema.optionalKey(Schema.Union([Text100, Schema.Null])),
+  name: Text100,
+  promptVersion: Text100,
+  version: Text100,
+}).annotate({
+  description: "Who analysed the change, and with which instructions.",
+  identifier: "ProviderIdentity",
 });
 
 export type Stage = "reading-diff" | "collecting-evidence" | "reviewing" | "composing-surface";
@@ -208,26 +376,6 @@ export const Text4000 = Schema.String.check(
       expected:
         "a string matching the RegExp ^(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]*$",
       identifier: "Text4000",
-    }),
-  );
-
-export type RepoPath = string;
-
-export const RepoPath = Schema.String.annotate({
-  description:
-    "A `/`-separated path inside a repository. It can't be absolute or climb out with `..`, so\njoining it to a repository root stays inside the root (symbolic links aside).",
-})
-  .check(Schema.isMinLength(1).annotate({ expected: "a value with a length of at least 1" }))
-  .check(
-    Schema.isMaxCodePoints(4096).annotate({ expected: "a string with at most 4096 code points" }),
-  )
-  .check(
-    Schema.isPattern(
-      new globalThis.RegExp("^(?!\\/)(?!(?:[\\s\\S]*\\/)?\\.{0,2}(?:\\/|$))[^\\u0000]+$", "u"),
-    ).annotate({
-      expected:
-        "a string matching the RegExp ^(?!\\/)(?!(?:[\\s\\S]*\\/)?\\.{0,2}(?:\\/|$))[^\\u0000]+$",
-      identifier: "RepoPath",
     }),
   );
 
@@ -908,12 +1056,19 @@ export const SurfaceDocument = Schema.Struct({
 });
 
 export type Contract = {
+  readonly greeting: Greeting;
+  readonly host_message: HostMessage;
   readonly provider_event: ProviderEvent;
   readonly surface_document: SurfaceDocument;
 } & { readonly [x: string]: Schema.Json };
 
 export const Contract = Schema.StructWithRest(
-  Schema.Struct({ provider_event: ProviderEvent, surface_document: SurfaceDocument }),
+  Schema.Struct({
+    greeting: Greeting,
+    host_message: HostMessage,
+    provider_event: ProviderEvent,
+    surface_document: SurfaceDocument,
+  }),
   [Schema.Record(Schema.String, Schema.Json.annotate({ expected: "JSON value" }))],
 ).annotate({
   title: "Contract",

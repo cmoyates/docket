@@ -1,8 +1,8 @@
 //! Docket's own command line, after Rune has taken its flags.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use docket_analysis::MockBehavior;
+use docket_analysis::{MockBehavior, SidecarCommand};
 use docket_domain::text::Title;
 use docket_workspace::NewReview;
 
@@ -15,8 +15,10 @@ pub struct Options {
     pub first: Option<First>,
     /// `None` follows the system.
     pub dark: Option<bool>,
-    /// How the mock provider behaves.
+    /// How the built-in mock provider behaves.
     pub mock: MockBehavior,
+    /// The orchestrator to use instead of the built-in mock provider.
+    pub orchestrator: Option<PathBuf>,
 }
 
 /// What to open first.
@@ -50,12 +52,15 @@ Usage: docket-desktop-host [options]
     --target REF           the branch it is meant for (default: main)
   --data-folder FOLDER   where Docket keeps reviews and logs (default: ~/.docket)
   --theme light|dark     instead of the system's
-  --mock BEHAVIOR        normal, fail, stall, crash, nonsense, flood, repeat or bad-panel";
+  --mock BEHAVIOR        normal, fail, stall, crash, nonsense, flood, repeat or bad-panel
+  --orchestrator FILE    run analyses in this program instead: packages/orchestrator/src/main.ts
+                         (needs bun), or the output of `just build-orchestrator`";
 
 impl Options {
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, InvalidOptions> {
         let mut arguments = arguments.into_iter();
         let (mut data_folder, mut dark, mut mock) = (None, None, MockBehavior::Normal);
+        let mut orchestrator = None;
         let (mut demo, mut repository, mut head) = (false, None, None);
         let mut target = "main".to_owned();
         while let Some(argument) = arguments.next() {
@@ -67,6 +72,7 @@ impl Options {
                 "--target" => target = value("--target")?,
                 "--data-folder" => data_folder = Some(PathBuf::from(value("--data-folder")?)),
                 "--theme" => dark = Some(parse_theme(value("--theme")?)?),
+                "--orchestrator" => orchestrator = Some(PathBuf::from(value("--orchestrator")?)),
                 "--mock" => mock = parse_mock(value("--mock")?)?,
                 _ => return Err(InvalidOptions::Unknown(argument)),
             }
@@ -96,7 +102,24 @@ impl Options {
             first,
             dark,
             mock,
+            orchestrator,
         })
+    }
+}
+
+/// How to start the orchestrator in `file`: a TypeScript file needs Bun, anything else is a
+/// program.
+pub(crate) fn orchestrator_command(file: &Path) -> SidecarCommand {
+    if file.extension().is_some_and(|extension| extension == "ts") {
+        SidecarCommand {
+            program: PathBuf::from("bun"),
+            arguments: vec![file.to_string_lossy().into_owned()],
+        }
+    } else {
+        SidecarCommand {
+            program: file.to_owned(),
+            arguments: Vec::new(),
+        }
     }
 }
 

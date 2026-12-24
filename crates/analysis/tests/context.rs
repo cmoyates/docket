@@ -1,0 +1,84 @@
+//! What a provider gets to see of the fixture.
+
+use docket_analysis::{REDACTED, select};
+use docket_domain::orchestrator::Withheld;
+use docket_domain::time::UnixMillis;
+use docket_fixtures::{RepositoryBuilder, TreeFile, auth_regression};
+use docket_git::Repository;
+
+#[test]
+fn only_changed_regions_are_shared() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    auth_regression::build(directory.path()).expect("builds");
+    let change = Repository::open(directory.path())
+        .expect("opens")
+        .snapshot(
+            auth_regression::BASE_BRANCH,
+            auth_regression::HEAD_BRANCH,
+            UnixMillis(0),
+        )
+        .expect("snapshots");
+    let context = select(&change);
+    let withheld: Vec<Option<Withheld>> = context.files.iter().map(|file| file.withheld).collect();
+    assert_eq!(
+        withheld,
+        [
+            Some(Withheld::Binary),
+            None,
+            None,
+            None,
+            Some(Withheld::WhitespaceOnly),
+            None,
+            None
+        ]
+    );
+    let text = format!("{context:?}");
+    assert!(text.contains("requireSession(context.session, context.now);"));
+    assert!(
+        !text.contains("import type { Project, ProjectStore }"),
+        "unchanged lines outside the hunks stay here"
+    );
+    assert_eq!(context.redacted_lines, 0);
+}
+
+#[test]
+fn secrets_never_reach_a_provider() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let mut repository = RepositoryBuilder::create(directory.path()).expect("creates");
+    let base = repository.commit("base", None, &[]).expect("commits");
+    let token = format!("ghp_{}", "x9Y8".repeat(9));
+    let config = format!("const region = \"eu\";\nconst token = \"{token}\";\n");
+    // Assembled here so that this file doesn't hold what secret scanners look for.
+    let key = format!(
+        "-----{} PRIVATE KEY-----\nMIIabc\nabcdef\n-----{} PRIVATE KEY-----\n",
+        "BEGIN", "END"
+    );
+    let file = |path, content| TreeFile { path, content };
+    let head = repository
+        .commit(
+            "head",
+            Some(&base),
+            &[
+                file(
+                    ".env",
+                    b"DATABASE_URL=postgres://user:pw@host/db\n".as_slice(),
+                ),
+                file("config.ts", config.as_bytes()),
+                file("notes.md", key.as_bytes()),
+            ],
+        )
+        .expect("commits");
+    let change = Repository::open(directory.path())
+        .expect("opens")
+        .snapshot(&base, &head, UnixMillis(0))
+        .expect("snapshots");
+    let context = select(&change);
+    let text = format!("{context:?}");
+    for secret in ["postgres://", token.as_str(), "MIIabc"] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+    assert!(text.contains("const region"), "the rest is still there");
+    assert!(text.contains(REDACTED));
+    assert_eq!(context.redacted_lines, 5);
+    assert_eq!(context.files[0].withheld, Some(Withheld::Credentials));
+}

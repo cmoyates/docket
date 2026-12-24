@@ -28,6 +28,17 @@
         "@effect/vitest": "4.2.1",
       },
     },
+    "packages/orchestrator": {
+      "name": "@docket/orchestrator",
+      "version": "0.0.0",
+      "dependencies": {
+        "@docket/contracts": "workspace:*",
+        "effect": "4.2.1",
+      },
+      "devDependencies": {
+        "@effect/vitest": "4.2.1",
+      },
+    },
     "packages/testing": {
       "name": "@docket/testing",
       "version": "0.0.0",
@@ -50,6 +61,8 @@
     "@bcoe/v8-coverage": ["@bcoe/v8-coverage@1.0.2", "", {}, "sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA=="],
 
     "@docket/contracts": ["@docket/contracts@workspace:packages/contracts"],
+
+    "@docket/orchestrator": ["@docket/orchestrator@workspace:packages/orchestrator"],
 
     "@docket/testing": ["@docket/testing@workspace:packages/testing"],
 

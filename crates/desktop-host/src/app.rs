@@ -2,14 +2,14 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use docket_analysis::MockProvider;
+use docket_analysis::{AnalysisProvider, MockProvider, SidecarLimits, SidecarProvider};
 use docket_domain::decision::Disposition;
 use docket_domain::time::UnixMillis;
 use docket_workspace::{Command, Model, ReviewTab, Screen};
 use rune::{App, AppSpec, Key, KeyEvent, TextEdit, Tx};
 
 use crate::diff::ReviewDiff;
-use crate::options::{First, Options};
+use crate::options::{First, Options, orchestrator_command};
 use crate::view;
 
 /// The pause between the mock provider's events, in milliseconds.
@@ -51,7 +51,13 @@ impl HostState {
             .ok()
             .and_then(|since| i64::try_from(since.as_millis()).ok())
             .map_or_else(UnixMillis::default, UnixMillis);
-        let provider = Box::new(MockProvider::new(options.mock, MOCK_PACE));
+        let provider: Box<dyn AnalysisProvider> = match &options.orchestrator {
+            Some(file) => Box::new(SidecarProvider::new(
+                orchestrator_command(file),
+                SidecarLimits::default(),
+            )),
+            None => Box::new(MockProvider::new(options.mock, MOCK_PACE)),
+        };
         let docket = Model::open(&options.data_folder, provider, started_at)
             .map(|mut model| {
                 match options.first {

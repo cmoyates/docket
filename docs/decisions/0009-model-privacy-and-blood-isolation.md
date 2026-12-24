@@ -6,7 +6,8 @@ Status: accepted (2026-12-24)
 
 - The default provider is local and deterministic. Docket makes no network request in this version.
 - A remote provider will need a per-repository consent that names the provider and shows what is sent, before anything is sent. That consent is not built, and neither is any remote provider.
-- Before dispatch, context is limited to what the review needs and scanned for secrets. A match blocks the request.
+- Any provider process, local or not, gets only the changed regions with their three lines of context. Binary files, whitespace-only changes and files named like credential stores are withheld. Lines that look like secrets are replaced, and counted in the log. This is a safety net and not a guarantee: a pattern can miss a secret.
+- A provider that says it sends code elsewhere is never given any. Both the kernel and the sidecar session refuse it.
 - Logs and diagnostics carry IDs, counts, durations and error categories. They never carry source, diffs, paths, repository names, titles, notes or prompts.
 
 ## Decision: Blood
