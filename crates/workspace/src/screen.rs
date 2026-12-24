@@ -1,11 +1,14 @@
 //! What a screen shows, as plain data. All repository and provider text passes through
 //! [`shown`] here, so no renderer has to remember to.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use docket_domain::anchor::{AnchorPrecision, CodeAnchor, Side};
 use docket_domain::decision::{DecisionAction, Disposition};
 use docket_domain::evidence::{Evidence, EvidenceKind, Provenance};
 use docket_domain::finding::{Finding, Severity, Support};
 use docket_domain::id::{EvidenceId, FindingId, ProviderRef, ReviewId};
+use docket_domain::path::RepoPath;
 use docket_domain::protocol::Stage;
 use docket_domain::review::{ReviewEvent, ReviewStatus};
 use docket_domain::run::{AnalysisRun, RunStatus};
@@ -257,6 +260,45 @@ const fn change_label(file: &ChangedFile) -> &'static str {
     }
 }
 
+/// How many findings cite each file, by its position in the snapshot. A provider decides how
+/// many findings there are, so this looks everything up once instead of once for each file.
+fn findings_by_file(open: &OpenReview) -> BTreeMap<usize, usize> {
+    let mut counts = BTreeMap::new();
+    let Some(run) = open.shown_run() else {
+        return counts;
+    };
+    let positions: BTreeMap<(Side, &RepoPath), usize> = open
+        .snapshot
+        .files
+        .iter()
+        .enumerate()
+        .flat_map(|(position, file)| {
+            [Side::Old, Side::New]
+                .into_iter()
+                .filter_map(move |side| Some(((side, file.path(side)?), position)))
+        })
+        .collect();
+    let cited: BTreeMap<&EvidenceId, usize> = run
+        .evidence
+        .iter()
+        .filter_map(|evidence| {
+            let anchor = &evidence.anchor;
+            Some((&evidence.id, *positions.get(&(anchor.side, &anchor.path))?))
+        })
+        .collect();
+    for finding in &run.findings {
+        let files: BTreeSet<usize> = finding
+            .evidence_ids
+            .iter()
+            .filter_map(|id| cited.get(id).copied())
+            .collect();
+        for file in files {
+            *counts.entry(file).or_default() += 1;
+        }
+    }
+    counts
+}
+
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
@@ -362,26 +404,16 @@ impl Model {
     }
 
     fn file_rows(&self, open: &OpenReview) -> Vec<FileRow> {
-        let cites = |finding: &Finding, file: &ChangedFile| {
-            finding
-                .evidence_ids
-                .iter()
-                .filter_map(|id| open.evidence(id))
-                .any(|evidence| file.path(evidence.anchor.side) == Some(&evidence.anchor.path))
-        };
+        let cited = findings_by_file(open);
         open.snapshot
             .files
             .iter()
-            .map(|file| FileRow {
+            .enumerate()
+            .map(|(position, file)| FileRow {
                 path: shown(file.display_path()),
                 change: change_label(file),
                 counts: format!("+{} −{}", file.additions, file.deletions),
-                findings: open
-                    .shown_run()
-                    .iter()
-                    .flat_map(|record| &record.findings)
-                    .filter(|finding| cites(finding, file))
-                    .count(),
+                findings: cited.get(&position).copied().unwrap_or_default(),
                 selected: self
                     .target
                     .as_ref()
@@ -711,7 +743,7 @@ fn summary(open: &OpenReview, run: Option<&RunRecord>) -> Vec<String> {
             .iter()
             .map(|decision| &decision.finding_id)
             .filter(|id| open.finding(id).is_none())
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .len();
         if gone > 0 {
             lines.push(format!(
