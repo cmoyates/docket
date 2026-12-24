@@ -60,8 +60,6 @@ pub struct FileContext {
 #[serde(rename_all = "kebab-case")]
 pub enum Withheld {
     Binary,
-    /// Only whitespace changed, so there is nothing to analyse.
-    WhitespaceOnly,
     /// The request had reached its size limit.
     OverLimit,
     /// The name says that it holds credentials.

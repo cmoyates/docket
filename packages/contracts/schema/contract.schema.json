@@ -1377,11 +1377,6 @@
           "enum": ["binary"]
         },
         {
-          "description": "Only whitespace changed, so there is nothing to analyse.",
-          "type": "string",
-          "const": "whitespace-only"
-        },
-        {
           "description": "The request had reached its size limit.",
           "type": "string",
           "const": "over-limit"

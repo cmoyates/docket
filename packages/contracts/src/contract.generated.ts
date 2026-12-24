@@ -137,14 +137,11 @@ export const FileStatus = Schema.Union(
   identifier: "FileStatus",
 });
 
-export type Withheld = "binary" | "whitespace-only" | "over-limit" | "credentials";
+export type Withheld = "binary" | "over-limit" | "credentials";
 
 export const Withheld = Schema.Union(
   [
     Schema.Literal("binary"),
-    Schema.Literal("whitespace-only").annotate({
-      description: "Only whitespace changed, so there is nothing to analyse.",
-    }),
     Schema.Literal("over-limit").annotate({
       description: "The request had reached its size limit.",
     }),
