@@ -288,6 +288,16 @@ impl Model {
             .ok_or(WorkspaceError::UnknownFinding)
     }
 
+    fn close_review(&mut self) -> Result<(), WorkspaceError> {
+        // A run whose end can't be saved is recorded as interrupted when the review is opened
+        // again, so that is no reason to keep the reviewer here.
+        let cancelled = self.workspace.cancel_analysis(self.now);
+        self.workspace.close();
+        self.notice = None;
+        self.reload_inbox()?;
+        cancelled
+    }
+
     fn carry_out(&mut self, command: Command) -> Result<(), WorkspaceError> {
         let now = self.now;
         match command {
@@ -310,12 +320,7 @@ impl Model {
                     self.enter_review();
                 }
             }
-            Command::CloseReview => {
-                self.workspace.cancel_analysis(now)?;
-                self.workspace.close();
-                self.notice = None;
-                self.reload_inbox()?;
-            }
+            Command::CloseReview => self.close_review()?,
             Command::AskToDelete => {
                 self.deleting = self
                     .reviews

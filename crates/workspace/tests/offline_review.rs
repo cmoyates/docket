@@ -32,6 +32,16 @@ mod support {
         model
     }
 
+    /// Adds a trigger to the database that makes some writes fail, as a full disk would.
+    pub(super) fn break_store(folder: &Path, trigger: &str) {
+        drop(model(folder, MockBehavior::Normal, 0));
+        rusqlite::Connection::open(folder.join("reviews.sqlite"))
+            .and_then(|database| {
+                database.execute_batch(&format!("CREATE TRIGGER broken {trigger}"))
+            })
+            .expect("adds the trigger");
+    }
+
     pub(super) fn review(model: &Model) -> ReviewScreen {
         match model.screen() {
             Screen::Review(screen) => *screen,
@@ -361,4 +371,67 @@ fn deleting_a_review_takes_a_question_and_removes_everything() {
     model.dispatch(Command::AskToDelete);
     model.dispatch(Command::ConfirmDelete);
     assert_eq!(inbox(&model).reviews, []);
+}
+
+#[test]
+fn a_finding_that_cannot_be_saved_ends_the_run() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    support::break_store(
+        folder.path(),
+        "BEFORE INSERT ON findings BEGIN SELECT RAISE (ABORT, 'full'); END",
+    );
+    let model = support::analyzed(folder.path(), MockBehavior::Normal);
+    let screen = support::review(&model);
+    assert!(screen.notice.is_some());
+    assert!(!model.workspace().is_analyzing());
+    assert_eq!(screen.status, "Analysis failed");
+    assert!(support::has_action(&screen, "Analyze again"));
+}
+
+#[test]
+fn an_ending_that_cannot_be_saved_is_tried_again() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    // The second run can't end until somebody has previewed a comment.
+    support::break_store(
+        folder.path(),
+        "BEFORE UPDATE ON runs WHEN NEW.position = 1 AND NOT EXISTS \
+         (SELECT 1 FROM audit_events WHERE kind = 'comment.preview') \
+         BEGIN SELECT RAISE (ABORT, 'full'); END",
+    );
+    let mut model = support::analyzed(folder.path(), MockBehavior::Normal);
+    assert_eq!(support::review(&model).status, "Ready for review");
+    model.dispatch(Command::StartAnalysis);
+    model.tick(UnixMillis(120_000));
+    let screen = support::review(&model);
+    assert!(screen.notice.is_some());
+    assert!(support::has_action(&screen, "Cancel analysis"));
+    model.dispatch(Command::DismissNotice);
+    // It waits a little before it tries again, so that a full disk isn't reported ten times a
+    // second.
+    model.tick(UnixMillis(120_100));
+    assert_eq!(support::review(&model).notice, None);
+    // Cancelling can't be saved either, and must not lose the run.
+    model.dispatch(Command::CancelAnalysis);
+    assert!(model.workspace().is_analyzing());
+    model.dispatch(Command::PreviewComment);
+    model.tick(UnixMillis(130_000));
+    assert!(!model.workspace().is_analyzing());
+    assert_eq!(support::review(&model).status, "Ready for review");
+}
+
+#[test]
+fn a_review_can_be_left_although_nothing_can_be_saved() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    support::break_store(
+        folder.path(),
+        "BEFORE UPDATE ON runs BEGIN SELECT RAISE (ABORT, 'full'); END",
+    );
+    let mut model = support::model(folder.path(), MockBehavior::StallsAt(4), 0);
+    model.dispatch(Command::OpenDemo);
+    model.dispatch(Command::StartAnalysis);
+    model.dispatch(Command::CloseReview);
+    let Screen::Inbox(inbox) = model.screen() else {
+        panic!("the review is still open");
+    };
+    assert!(inbox.notice.is_some());
 }

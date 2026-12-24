@@ -307,6 +307,7 @@ dependencies = [
  "docket-store",
  "docket-surfaces",
  "insta",
+ "rusqlite",
  "tempfile",
  "thiserror",
  "tracing",
