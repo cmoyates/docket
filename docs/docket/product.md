@@ -11,19 +11,7 @@ Docket helps one developer understand a change faster, with every claim traceabl
 5. **It works offline.** Reading the diff, deciding and completing a review need no provider and no network.
 6. **Nothing is published.** A comment can be previewed. There is no code that sends one.
 
-## Terms
-
-| Term        | Meaning                                                                                |
-| ----------- | -------------------------------------------------------------------------------------- |
-| Review      | One change in one repository: a target branch and a head branch, across every push     |
-| Snapshot    | The review's fixed input: a base commit, a head commit and the files that differ       |
-| Run         | One provider's analysis of one snapshot                                                |
-| Evidence    | Lines Docket read from a snapshot, with a digest and where the citation came from      |
-| Finding     | A provider's claim, with the evidence it cites                                         |
-| Support     | How well a finding's evidence resolved: linked, approximate or unsupported             |
-| Disposition | The reviewer's current judgement: undecided, accepted, rejected or needs investigation |
-| Decision    | One entry in the append-only log that dispositions are computed from                   |
-| Panel       | A generated surface: declarative data from a closed catalog, drawn by Docket           |
+The words used here and in the code are defined in the root `GLOSSARY.md`.
 
 ## Not in this version
 

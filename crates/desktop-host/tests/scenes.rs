@@ -84,8 +84,8 @@ fn a_script_reviews_the_demo() {
     let tree = tree(folder.path());
     assert!(has_key(&tree, "panel/accepted"));
     let text = tree.to_string();
-    assert!(text.contains("cites code, accepted"));
-    assert!(text.contains("cites code, needs investigation"));
+    assert!(text.contains("cites code · accepted"));
+    assert!(text.contains("cites code · needs investigation"));
 }
 
 #[test]

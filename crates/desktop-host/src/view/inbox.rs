@@ -70,8 +70,8 @@ fn review_row(review: &InboxRow, kit: &Kit) -> El {
         .key(format!("inbox/{id}"))
         .role("option")
         .label(format!(
-            "{}, {}, {}, {}",
-            review.title, review.repository, review.status, review.detail
+            "{} {} · {} {}",
+            review.title, review.repository, review.detail, review.status
         ))
         .checked(review.selected)
         .focusable(true)

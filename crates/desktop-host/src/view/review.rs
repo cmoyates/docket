@@ -6,7 +6,7 @@ use rune_kit_core::{Button, ButtonVariant, Kit, TextInput};
 
 use super::panel;
 use super::widgets::{
-    badge, command_button, detail, finding_row, heading, key_hints, notice, prose,
+    badge, command_button, detail, evidence_link, finding_row, heading, key_hints, notice, prose,
 };
 use crate::app::{HostState, NOTE_FIELD};
 use crate::diff;
@@ -177,7 +177,8 @@ fn file_row(position: usize, file: &FileRow, kit: &Kit) -> El {
     col()
         .key(format!("file/{position}"))
         .role("option")
-        .label(format!("{}, {facts}", file.path))
+        // Names start with the visible text, for people who control the window by voice.
+        .label(format!("{name} {folder} {facts}"))
         .checked(file.selected)
         .focusable(true)
         .w_full()
@@ -360,6 +361,23 @@ fn finding_card(state: &HostState, review: &ReviewScreen, card: &FindingCard, ki
     if !review.judgements.is_empty() {
         view = view.child(judgement(state, review, kit));
     }
+    if let Some(comment) = &review.comment {
+        view = view.child(
+            col()
+                .key("comment-preview")
+                .role("group")
+                .label("Comment preview")
+                .w_full()
+                .padding(10.0)
+                .gap(6.0)
+                .radius(6.0)
+                .fill(kit.c.layer_01)
+                .border(1.0, kit.c.border_base)
+                .child(detail("Preview only. Docket can't send comments.", kit))
+                .child(detail(comment.target.clone(), kit).wrap().w_full())
+                .child(prose(comment.body.clone(), kit)),
+        );
+    }
     view = view.child(labelled("Claim", &card.claim, kit));
     if let Some(hypothesis) = &card.hypothesis {
         view = view.child(labelled("If that is right", hypothesis, kit));
@@ -397,23 +415,6 @@ fn finding_card(state: &HostState, review: &ReviewScreen, card: &FindingCard, ki
             .enumerate()
             .map(|(position, entry)| prose(entry.clone(), kit).key(format!("history/{position}"))),
     );
-    if let Some(comment) = &review.comment {
-        view = view.child(
-            col()
-                .key("comment-preview")
-                .role("group")
-                .label("Comment preview")
-                .w_full()
-                .padding(10.0)
-                .gap(6.0)
-                .radius(6.0)
-                .fill(kit.c.layer_01)
-                .border(1.0, kit.c.border_base)
-                .child(detail("Preview only. Docket can't send comments.", kit))
-                .child(detail(comment.target.clone(), kit).wrap().w_full())
-                .child(prose(comment.body.clone(), kit)),
-        );
-    }
     view
 }
 
@@ -476,31 +477,22 @@ fn judgement(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
 }
 
 fn evidence_card(evidence: &EvidenceCard, kit: &Kit) -> El {
-    let id = evidence.id.clone();
     let mut card = col()
-        .key(format!("evidence/{id}"))
-        .role("button")
-        .label(format!(
-            "{} at {}. {}",
-            evidence.kind, evidence.location, evidence.match_text
-        ))
-        .focusable(true)
+        .role("group")
+        .label(evidence.location.clone())
         .w_full()
         .padding(8.0)
         .gap(4.0)
         .radius(6.0)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_muted)
-        .hover(kit.c.hover)
-        .on_press(move |state: &mut HostState| {
-            state.dispatch(Command::GoToEvidence(id.clone()));
-        })
-        .child(
-            text(evidence.location.clone())
-                .font(kit.ty.small_medium)
-                .color(kit.c.text_accent)
-                .truncate(),
-        )
+        .child(evidence_link(
+            format!("evidence/{}", evidence.id),
+            &evidence.location,
+            "Show in the diff",
+            evidence.id.clone(),
+            kit,
+        ))
         .child(
             text(format!("{} · {}", evidence.kind, evidence.match_text))
                 .font(kit.ty.small)
@@ -511,7 +503,7 @@ fn evidence_card(evidence: &EvidenceCard, kit: &Kit) -> El {
                 }),
         );
     if let Some(note) = &evidence.note {
-        card = card.child(prose(note.clone(), kit).selectable(false));
+        card = card.child(prose(note.clone(), kit));
     }
     card.child(panel::excerpt(evidence.excerpt.as_deref(), kit))
 }

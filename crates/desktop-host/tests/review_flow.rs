@@ -7,6 +7,7 @@ use docket_desktop_host::options::Options;
 use docket_domain::decision::Disposition;
 use docket_workspace::{ReviewScreen, ReviewTab, Screen};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use serde_json::Value;
 
 #[cfg(test)]
 mod support {
@@ -81,11 +82,53 @@ mod support {
             self.runtime.accessibility_json().to_string()
         }
 
+        /// Roles, names and states, indented as they nest. The inside of the diff is Rune Kit's.
+        pub(super) fn outline(&self) -> String {
+            let tree = serde_json::from_str(&self.accessibility()).expect("JSON");
+            let mut lines = Vec::new();
+            describe(&tree, 0, &mut lines);
+            lines.join("\n")
+        }
+
+        /// What Rune's own accessibility audit objects to, except that the text inside Rune
+        /// Kit's field is a small target. The whole field around it takes clicks.
+        pub(super) fn audit(&self) -> Vec<String> {
+            self.runtime
+                .a11y_audit()
+                .iter()
+                .filter(|issue| issue.key.as_deref() != Some("input"))
+                .map(|issue| format!("{issue:?}"))
+                .collect()
+        }
+
         /// Opens the demo and waits for its analysis.
         pub(super) fn analyze_demo(&mut self) {
             self.click("open-demo");
             self.click("action/Analyze");
             self.settle(5.0);
+        }
+    }
+
+    fn describe(node: &Value, depth: usize, lines: &mut Vec<String>) {
+        let text = |field: &str| node[field].as_str().unwrap_or_default();
+        let named = !text("name").is_empty();
+        if named {
+            let states = match &node["states"] {
+                Value::Array(states) if !states.is_empty() => format!(" {states:?}"),
+                _ => String::new(),
+            };
+            let states = states.replace("String(", "").replace(')', "");
+            lines.push(format!(
+                "{}{} {:?}{states}",
+                "  ".repeat(depth),
+                text("role"),
+                text("name")
+            ));
+        }
+        if text("key") != "diff" {
+            for child in node["children"].as_array().into_iter().flatten() {
+                describe(child, depth + usize::from(named), lines);
+            }
         }
     }
 
@@ -185,21 +228,33 @@ fn a_run_can_be_cancelled_while_it_streams() {
     assert!(window.has("action/Analyze again"));
 }
 
+/// The semantic tree of every screen. Review a change here as you would a change to the design.
 #[test]
 fn screen_readers_get_names_roles_and_states() {
     let folder = tempfile::tempdir().expect("temporary directory");
     let mut window = Window::open(folder.path(), MockBehavior::Normal);
     window.analyze_demo();
-    let tree = window.accessibility();
-    for expected in [
-        "Any signed-in user can change any project, high, cites code, undecided",
-        "Updates may deserve an audit log entry, info, unsupported suggestion, undecided",
-        "src/api/projects.ts, modified +14 −3, 2 findings",
-        "Changed code at src/api/projects.ts:28–30 (after). Matches the source",
-        "Note on this finding",
-    ] {
-        assert!(tree.contains(expected), "{expected}");
+    window.type_text("c");
+    insta::assert_snapshot!("findings", window.outline());
+    window.type_text("3");
+    insta::assert_snapshot!("panel", window.outline());
+    window.press(Key::Escape);
+    window.press(Key::Escape);
+    insta::assert_snapshot!("inbox", window.outline());
+}
+
+#[test]
+fn every_screen_passes_runes_accessibility_audit() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    assert_eq!(window.audit(), [""; 0]);
+    window.analyze_demo();
+    for tab in ["1", "2", "3", "4"] {
+        window.type_text(tab);
+        assert_eq!(window.audit(), [""; 0], "tab {tab}");
     }
+    window.press(Key::Escape);
+    assert_eq!(window.audit(), [""; 0]);
 }
 
 #[test]

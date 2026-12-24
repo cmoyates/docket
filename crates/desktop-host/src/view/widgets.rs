@@ -2,6 +2,7 @@
 
 use docket_domain::decision::Disposition;
 use docket_domain::finding::{Severity, Support};
+use docket_domain::id::EvidenceId;
 use docket_workspace::{Command, FindingRow, Notice};
 use rune::{El, col, row, text};
 use rune_kit_core::{Button, ButtonVariant, Kit, StateColors};
@@ -85,7 +86,7 @@ pub(crate) fn finding_row(scope: &str, finding: &FindingRow, kit: &Kit) -> El {
         .key(format!("{scope}/{id}"))
         .role("option")
         .label(format!(
-            "{}, {severity}, {support}, {decision}",
+            "{severity} {} {support} · {decision}",
             finding.title
         ))
         .checked(finding.selected)
@@ -119,6 +120,34 @@ pub(crate) fn finding_row(scope: &str, finding: &FindingRow, kit: &Kit) -> El {
                         .w_full(),
                 )
                 .child(detail(format!("{support} · {decision}"), kit)),
+        )
+}
+
+/// A link that shows evidence in the diff. It is taller than its text, to be easy to hit.
+pub(crate) fn evidence_link(
+    key: String,
+    words: &str,
+    description: &str,
+    evidence: EvidenceId,
+    kit: &Kit,
+) -> El {
+    row()
+        .key(key)
+        .role("link")
+        .label(words)
+        .description(description)
+        .focusable(true)
+        .min_h(24.0)
+        .min_w(24.0)
+        .items_center()
+        .on_press(move |state: &mut HostState| {
+            state.dispatch(Command::GoToEvidence(evidence.clone()));
+        })
+        .child(
+            text(words)
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_accent)
+                .wrap(),
         )
 }
 

@@ -2,12 +2,11 @@
 //! data in Docket's own style, and the only actions are Docket's own commands.
 
 use docket_surfaces::{CoverageStatus, ItemStatus};
-use docket_workspace::{Command, Link, MatrixRowView, PanelView, SurfaceView};
+use docket_workspace::{Link, MatrixRowView, PanelView, SurfaceView};
 use rune::{El, col, row, text};
 use rune_kit_core::{ButtonVariant, Kit};
 
-use super::widgets::{badge, command_button, detail, finding_row, heading, prose};
-use crate::app::HostState;
+use super::widgets::{badge, command_button, detail, evidence_link, finding_row, heading, prose};
 
 /// The most lines of source shown inside a panel or card. The diff has the rest.
 const MAX_EXCERPT_LINES: usize = 12;
@@ -177,23 +176,19 @@ fn surface(view: &SurfaceView, path: &str, kit: &Kit) -> El {
     }
 }
 
-/// A link to evidence: the file's name and lines, with the whole place as its label.
+/// A link to evidence: the file's name and lines, with the whole place as its description.
 fn link(target: &Link, path: &str, kit: &Kit) -> El {
-    let id = target.evidence.clone();
     let short = target
         .text
         .rsplit_once('/')
         .map_or(target.text.as_str(), |(_, name)| name);
-    text(short)
-        .key(format!("{path}/link"))
-        .role("link")
-        .label(target.text.clone())
-        .focusable(true)
-        .font(kit.ty.small_medium)
-        .color(kit.c.text_accent)
-        .on_press(move |state: &mut HostState| {
-            state.dispatch(Command::GoToEvidence(id.clone()));
-        })
+    evidence_link(
+        format!("{path}/link"),
+        short,
+        &target.text,
+        target.evidence.clone(),
+        kit,
+    )
 }
 
 fn matrix(columns: &[String], rows: &[MatrixRowView], path: &str, kit: &Kit) -> El {
@@ -241,11 +236,11 @@ fn matrix(columns: &[String], rows: &[MatrixRowView], path: &str, kit: &Kit) -> 
                         };
                         let content = cell(text(word).font(kit.ty.small_medium).color(color));
                         match target {
-                            Some(target) => content.child(
-                                link(target, &format!("{path}/{row_position}-{position}"), kit)
-                                    .wrap()
-                                    .w_full(),
-                            ),
+                            Some(target) => content.child(link(
+                                target,
+                                &format!("{path}/{row_position}-{position}"),
+                                kit,
+                            )),
                             None => content,
                         }
                     }),
