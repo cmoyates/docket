@@ -1,0 +1,143 @@
+//! One review while it is open: its snapshot, its source text, and the run in progress.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use docket_analysis::{ProviderSession, RunIntake};
+use docket_domain::decision::{Disposition, ReviewDecision, current_disposition};
+use docket_domain::evidence::Evidence;
+use docket_domain::finding::Finding;
+use docket_domain::id::{EvidenceId, FindingId};
+use docket_domain::path::ObjectId;
+use docket_domain::protocol::Progress;
+use docket_domain::run::RunStatus;
+use docket_domain::snapshot::ReviewSnapshot;
+use docket_domain::source::SourceText;
+use docket_domain::text::Title;
+use docket_domain::time::UnixMillis;
+use docket_evidence::EvidenceSource;
+use docket_store::{AuditEntry, ReviewRecord, RunRecord};
+
+/// What to review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewReview {
+    pub title: Title,
+    pub repository: PathBuf,
+    /// The branch the change is meant for.
+    pub target: String,
+    /// The branch or commit that holds the change.
+    pub head: String,
+}
+
+/// Whether the source text can be shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sources {
+    Loaded(BTreeMap<ObjectId, SourceText>),
+    /// The repository or its commits are gone. Findings and decisions still stand.
+    Missing,
+}
+
+/// A run in progress.
+#[derive(Debug)]
+pub(crate) struct ActiveRun {
+    pub(crate) record: RunRecord,
+    pub(crate) intake: RunIntake,
+    pub(crate) session: Box<dyn ProviderSession>,
+    pub(crate) progress: Option<Progress>,
+    /// When the provider last said something.
+    pub(crate) heard_at: UnixMillis,
+}
+
+/// An open review.
+#[derive(Debug)]
+pub struct OpenReview {
+    pub(crate) review: ReviewRecord,
+    pub(crate) snapshot: ReviewSnapshot,
+    pub(crate) sources: Sources,
+    /// Finished runs over this snapshot, oldest first.
+    pub(crate) runs: Vec<RunRecord>,
+    pub(crate) active: Option<ActiveRun>,
+    pub(crate) decisions: Vec<ReviewDecision>,
+    pub(crate) audit: Vec<AuditEntry>,
+}
+
+impl OpenReview {
+    pub const fn review(&self) -> &ReviewRecord {
+        &self.review
+    }
+
+    pub const fn snapshot(&self) -> &ReviewSnapshot {
+        &self.snapshot
+    }
+
+    pub const fn sources(&self) -> &Sources {
+        &self.sources
+    }
+
+    pub fn decisions(&self) -> &[ReviewDecision] {
+        &self.decisions
+    }
+
+    pub fn audit(&self) -> &[AuditEntry] {
+        &self.audit
+    }
+
+    /// The run in progress, with what it has produced so far.
+    pub fn active_run(&self) -> Option<&RunRecord> {
+        self.active.as_ref().map(|active| &active.record)
+    }
+
+    /// The run whose results are on screen: the last one that completed, so that starting,
+    /// cancelling or failing another never takes results away. Without one, the latest there is.
+    pub fn shown_run(&self) -> Option<&RunRecord> {
+        self.runs
+            .iter()
+            .rev()
+            .find(|record| matches!(record.run.status, RunStatus::Completed { .. }))
+            .or_else(|| self.active_run())
+            .or_else(|| self.runs.last())
+    }
+
+    pub fn finding(&self, id: &FindingId) -> Option<&Finding> {
+        self.shown_run()?
+            .findings
+            .iter()
+            .find(|finding| finding.id == *id)
+    }
+
+    pub fn evidence(&self, id: &EvidenceId) -> Option<&Evidence> {
+        self.shown_run()?
+            .evidence
+            .iter()
+            .find(|evidence| evidence.id == *id)
+    }
+
+    /// The decisions on one finding, oldest first.
+    pub fn decisions_on<'a>(
+        &'a self,
+        id: &'a FindingId,
+    ) -> impl DoubleEndedIterator<Item = &'a ReviewDecision> {
+        self.decisions
+            .iter()
+            .filter(move |decision| decision.finding_id == *id)
+    }
+
+    pub fn disposition(&self, id: &FindingId) -> Disposition {
+        current_disposition(self.decisions_on(id))
+    }
+
+    /// The exact lines a piece of evidence was taken from.
+    pub fn excerpt(&self, evidence: &Evidence) -> Option<String> {
+        self.evidence_source()?.excerpt(evidence)
+    }
+
+    pub(crate) const fn evidence_source(&self) -> Option<EvidenceSource<'_>> {
+        match &self.sources {
+            Sources::Loaded(texts) => Some(EvidenceSource {
+                snapshot: &self.snapshot,
+                texts,
+            }),
+            Sources::Missing => None,
+        }
+    }
+}

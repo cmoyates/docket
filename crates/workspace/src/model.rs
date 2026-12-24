@@ -1,0 +1,370 @@
+//! What the reviewer is looking at, and what each command does to it.
+
+use std::path::Path;
+
+use docket_analysis::AnalysisProvider;
+use docket_domain::anchor::{LineRange, Side};
+use docket_domain::decision::{DecisionAction, Disposition};
+use docket_domain::id::{EvidenceId, FindingId, ReviewId};
+use docket_domain::path::RepoPath;
+use docket_domain::text::Prose;
+use docket_domain::time::UnixMillis;
+use docket_store::ReviewSummary;
+
+use crate::kernel::{Workspace, WorkspaceError};
+use crate::open_review::NewReview;
+use crate::screen::Notice;
+
+/// Everything the reviewer can do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Open the synthetic pull request.
+    OpenDemo,
+    ReviewChange(NewReview),
+    OpenReview(ReviewId),
+    /// Open the review that is selected in the inbox.
+    OpenSelected,
+    CloseReview,
+    /// Move the selection: reviews in the inbox, findings in a review.
+    SelectNext,
+    SelectPrevious,
+    ShowTab(ReviewTab),
+    SelectFinding(FindingId),
+    /// Show the first evidence of the selected finding in the diff.
+    GoToFirstEvidence,
+    GoToEvidence(EvidenceId),
+    /// Show a changed file, by its position in the list.
+    GoToFile(usize),
+    StartAnalysis,
+    CancelAnalysis,
+    /// Judge the selected finding.
+    Decide(Disposition),
+    /// Attach a note to the selected finding.
+    AddNote(String),
+    PreviewComment,
+    CloseComment,
+    CheckForUpdates,
+    LoadNewVersion,
+    CompleteReview,
+    ReopenReview,
+    DismissNotice,
+}
+
+/// The panels beside the diff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReviewTab {
+    Summary,
+    #[default]
+    Findings,
+    /// The generated view.
+    Panel,
+    Activity,
+}
+
+impl ReviewTab {
+    pub const ALL: [Self; 4] = [Self::Summary, Self::Findings, Self::Panel, Self::Activity];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Summary => "Summary",
+            Self::Findings => "Findings",
+            Self::Panel => "Panel",
+            Self::Activity => "Activity",
+        }
+    }
+}
+
+/// The place in the diff to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub path: RepoPath,
+    pub side: Side,
+    /// The cited lines, or `None` for the whole file.
+    pub lines: Option<LineRange>,
+}
+
+/// The application's state, without a user interface.
+#[derive(Debug)]
+pub struct Model {
+    pub(crate) workspace: Workspace,
+    pub(crate) reviews: Vec<ReviewSummary>,
+    pub(crate) damaged_reviews: usize,
+    pub(crate) inbox_selection: usize,
+    pub(crate) tab: ReviewTab,
+    pub(crate) selected_finding: Option<FindingId>,
+    pub(crate) target: Option<Target>,
+    /// Grows with every jump, so that a second jump to the same place is noticed too.
+    pub(crate) target_revision: u64,
+    pub(crate) comment_open: bool,
+    pub(crate) notice: Option<Notice>,
+    problems: u32,
+    now: UnixMillis,
+}
+
+impl Model {
+    pub fn open(
+        folder: &Path,
+        provider: Box<dyn AnalysisProvider>,
+        now: UnixMillis,
+    ) -> Result<Self, WorkspaceError> {
+        let mut model = Self {
+            workspace: Workspace::open(folder, provider)?,
+            reviews: Vec::new(),
+            damaged_reviews: 0,
+            inbox_selection: 0,
+            tab: ReviewTab::default(),
+            selected_finding: None,
+            target: None,
+            target_revision: 0,
+            comment_open: false,
+            notice: None,
+            problems: 0,
+            now,
+        };
+        model.reload_inbox()?;
+        Ok(model)
+    }
+
+    pub const fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    pub const fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
+    }
+
+    pub const fn target_revision(&self) -> u64 {
+        self.target_revision
+    }
+
+    /// Carries out `command`. A problem becomes a notice, and changes nothing else.
+    pub fn dispatch(&mut self, command: Command) {
+        if let Err(error) = self.carry_out(command) {
+            self.report(&error);
+        }
+    }
+
+    /// Lets time pass: takes in what the provider sent. Returns whether the screen changed.
+    pub fn tick(&mut self, now: UnixMillis) -> bool {
+        self.now = now;
+        match self.workspace.poll(now) {
+            Ok(changed) => {
+                if changed {
+                    self.keep_selection_valid();
+                }
+                changed
+            }
+            Err(error) => {
+                self.report(&error);
+                true
+            }
+        }
+    }
+
+    fn report(&mut self, error: &WorkspaceError) {
+        self.problems += 1;
+        let reference = format!("P{}-{}", self.now.0, self.problems);
+        tracing::error!(event = "problem", reference, %error);
+        self.notice = Some(Notice {
+            message: error.to_string(),
+            reference,
+        });
+    }
+
+    fn reload_inbox(&mut self) -> Result<(), WorkspaceError> {
+        (self.reviews, self.damaged_reviews) = self.workspace.reviews()?;
+        self.inbox_selection = self
+            .inbox_selection
+            .min(self.reviews.len().saturating_sub(1));
+        Ok(())
+    }
+
+    fn enter_review(&mut self) {
+        self.tab = ReviewTab::default();
+        self.selected_finding = None;
+        self.target = None;
+        self.comment_open = false;
+        self.notice = None;
+        self.keep_selection_valid();
+    }
+
+    fn finding_ids(&self) -> Vec<FindingId> {
+        self.workspace
+            .current()
+            .and_then(|open| open.shown_run())
+            .map_or_else(Vec::new, |run| {
+                run.findings
+                    .iter()
+                    .map(|finding| finding.id.clone())
+                    .collect()
+            })
+    }
+
+    /// Selects the first finding when the selected one is gone or there was none.
+    fn keep_selection_valid(&mut self) {
+        let ids = self.finding_ids();
+        if !self
+            .selected_finding
+            .as_ref()
+            .is_some_and(|selected| ids.contains(selected))
+        {
+            self.selected_finding = ids.into_iter().next();
+            self.comment_open = false;
+        }
+    }
+
+    fn move_selection(&mut self, forward: bool) {
+        let step = |position: usize, count: usize| {
+            if forward {
+                (position + 1).min(count.saturating_sub(1))
+            } else {
+                position.saturating_sub(1)
+            }
+        };
+        if self.workspace.current().is_none() {
+            self.inbox_selection = step(self.inbox_selection, self.reviews.len());
+            return;
+        }
+        let ids = self.finding_ids();
+        let position = ids
+            .iter()
+            .position(|id| Some(id) == self.selected_finding.as_ref());
+        let next = position.map_or(0, |position| step(position, ids.len()));
+        if let Some(id) = ids.into_iter().nth(next) {
+            self.select_finding(id);
+        }
+    }
+
+    fn select_finding(&mut self, id: FindingId) {
+        self.tab = ReviewTab::Findings;
+        self.comment_open = false;
+        self.selected_finding = Some(id);
+        self.go_to_first_evidence();
+    }
+
+    fn go_to_first_evidence(&mut self) {
+        let first = self.workspace.current().and_then(|open| {
+            let finding = open.finding(self.selected_finding.as_ref()?)?;
+            finding.evidence_ids.first().cloned()
+        });
+        if let Some(id) = first {
+            self.go_to_evidence(&id);
+        }
+    }
+
+    fn go_to_evidence(&mut self, id: &EvidenceId) {
+        let target = self.workspace.current().and_then(|open| {
+            let anchor = &open.evidence(id)?.anchor;
+            Some(Target {
+                path: anchor.path.clone(),
+                side: anchor.side,
+                lines: Some(anchor.lines),
+            })
+        });
+        self.show(target);
+    }
+
+    fn show(&mut self, target: Option<Target>) {
+        if target.is_some() {
+            self.target = target;
+            self.target_revision += 1;
+        }
+    }
+
+    fn selected(&self) -> Result<FindingId, WorkspaceError> {
+        self.selected_finding
+            .clone()
+            .ok_or(WorkspaceError::UnknownFinding)
+    }
+
+    fn carry_out(&mut self, command: Command) -> Result<(), WorkspaceError> {
+        let now = self.now;
+        match command {
+            Command::OpenDemo => {
+                self.workspace.open_demo(now)?;
+                self.enter_review();
+            }
+            Command::ReviewChange(change) => {
+                self.workspace.review_change(&change, now)?;
+                self.enter_review();
+            }
+            Command::OpenReview(id) => {
+                self.workspace.open_review(&id, now)?;
+                self.enter_review();
+            }
+            Command::OpenSelected => {
+                if let Some(summary) = self.reviews.get(self.inbox_selection) {
+                    let id = summary.review.id.clone();
+                    self.workspace.open_review(&id, now)?;
+                    self.enter_review();
+                }
+            }
+            Command::CloseReview => {
+                self.workspace.cancel_analysis(now)?;
+                self.workspace.close();
+                self.notice = None;
+                self.reload_inbox()?;
+            }
+            Command::SelectNext => self.move_selection(true),
+            Command::SelectPrevious => self.move_selection(false),
+            Command::ShowTab(tab) => self.tab = tab,
+            Command::SelectFinding(id) => self.select_finding(id),
+            Command::GoToFirstEvidence => self.go_to_first_evidence(),
+            Command::GoToEvidence(id) => self.go_to_evidence(&id),
+            Command::GoToFile(position) => {
+                let target = self.workspace.current().and_then(|open| {
+                    let file = open.snapshot().files.get(position)?;
+                    let side = if file.new_path.is_some() {
+                        Side::New
+                    } else {
+                        Side::Old
+                    };
+                    Some(Target {
+                        path: file.path(side)?.clone(),
+                        side,
+                        lines: None,
+                    })
+                });
+                self.show(target);
+            }
+            Command::StartAnalysis => self.workspace.start_analysis(now)?,
+            Command::CancelAnalysis => {
+                self.workspace.cancel_analysis(now)?;
+                self.keep_selection_valid();
+            }
+            Command::Decide(disposition) => {
+                let id = self.selected()?;
+                self.workspace.decide(
+                    &id,
+                    DecisionAction::SetDisposition(disposition),
+                    None,
+                    now,
+                )?;
+            }
+            Command::AddNote(text) => {
+                let id = self.selected()?;
+                // An empty note is not a mistake worth a message.
+                if !text.trim().is_empty() {
+                    let note = Prose::new(text).map_err(|_| WorkspaceError::InvalidNote)?;
+                    self.workspace
+                        .decide(&id, DecisionAction::AddNote, Some(note), now)?;
+                }
+            }
+            Command::PreviewComment => {
+                let id = self.selected()?;
+                self.workspace.record_comment_preview(&id, now)?;
+                self.comment_open = true;
+            }
+            Command::CloseComment => self.comment_open = false,
+            Command::CheckForUpdates => self.workspace.check_for_updates(now)?,
+            Command::LoadNewVersion => {
+                self.workspace.load_new_version(now)?;
+                self.enter_review();
+            }
+            Command::CompleteReview => self.workspace.complete(now)?,
+            Command::ReopenReview => self.workspace.reopen(now)?,
+            Command::DismissNotice => self.notice = None,
+        }
+        Ok(())
+    }
+}
