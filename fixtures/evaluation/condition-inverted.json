@@ -1,0 +1,25 @@
+{
+  "about": "A comparison is flipped. No name changes, so the checks have no way to see it.",
+  "before": {
+    "limits.ts": [
+      "export function isExpired(session: Session, now: number) {",
+      "  return session.expiresAt <= now;",
+      "}"
+    ]
+  },
+  "after": {
+    "limits.ts": [
+      "export function isExpired(session: Session, now: number) {",
+      "  return session.expiresAt >= now;",
+      "}"
+    ]
+  },
+  "expected": [
+    {
+      "category": "behavior",
+      "path": "limits.ts",
+      "side": "new",
+      "line": 2
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "about": "The guard gets a better name everywhere. Harmless.",
+  "before": {
+    "auth.ts": [
+      "export function checkUser(session: Session) {",
+      "  if (!session.user) throw new Error(\"sign in\");",
+      "}"
+    ],
+    "api.ts": [
+      "export function list(session: Session) {",
+      "  checkUser(session);",
+      "  return store.all();",
+      "}"
+    ]
+  },
+  "after": {
+    "auth.ts": [
+      "export function requireSignedIn(session: Session) {",
+      "  if (!session.user) throw new Error(\"sign in\");",
+      "}"
+    ],
+    "api.ts": [
+      "export function list(session: Session) {",
+      "  requireSignedIn(session);",
+      "  return store.all();",
+      "}"
+    ]
+  },
+  "expected": []
+}

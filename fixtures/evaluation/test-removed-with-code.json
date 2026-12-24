@@ -1,0 +1,19 @@
+{
+  "about": "A function and its test go together. Harmless.",
+  "before": {
+    "old.ts": ["export function legacyTotal(items: Item[]) {", "  return items.length;", "}"],
+    "old.test.ts": [
+      "test(\"counts\", () => {",
+      "  expect(legacyTotal([a])).toBe(1);",
+      "});",
+      "",
+      "test(\"adds\", () => {",
+      "  expect(total([a])).toBe(1);",
+      "});"
+    ]
+  },
+  "after": {
+    "old.test.ts": ["test(\"adds\", () => {", "  expect(total([a])).toBe(1);", "});"]
+  },
+  "expected": []
+}

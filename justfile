@@ -146,6 +146,10 @@ snapshot-ui:
 build-orchestrator:
     bun build packages/orchestrator/src/main.ts --compile --outfile target/docket-orchestrator
 
+# Score Docket's checks on the labelled changes in fixtures/evaluation.
+evaluate:
+    cargo nextest run -p docket-analysis --test evaluation docket_checks --no-capture
+
 # IPC tests: both ends alone, then the Rust supervisor with the real orchestrator.
 test-ipc:
     bunx vitest run packages/orchestrator packages/contracts

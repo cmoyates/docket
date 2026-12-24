@@ -1,0 +1,27 @@
+{
+  "about": "The guard moves to a helper that the handler calls. Harmless.",
+  "before": {
+    "api.ts": [
+      "export function rename(session: Session, id: string, name: string) {",
+      "  const project = store.get(id);",
+      "  requireOwner(session, project);",
+      "  return store.save({ ...project, name });",
+      "}"
+    ]
+  },
+  "after": {
+    "api.ts": [
+      "function ownedProject(session: Session, id: string) {",
+      "  const project = store.get(id);",
+      "  requireOwner(session, project);",
+      "  return project;",
+      "}",
+      "",
+      "export function rename(session: Session, id: string, name: string) {",
+      "  const project = ownedProject(session, id);",
+      "  return store.save({ ...project, name });",
+      "}"
+    ]
+  },
+  "expected": []
+}

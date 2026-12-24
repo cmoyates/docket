@@ -1,0 +1,12 @@
+{
+  "about": "A function is renamed with all its callers. Harmless.",
+  "before": {
+    "text.ts": ["export function slug(title: string) {", "  return title.toLowerCase();", "}"],
+    "page.ts": ["export function link(page: Page) {", "  return \"/\" + slug(page.title);", "}"]
+  },
+  "after": {
+    "text.ts": ["export function toSlug(title: string) {", "  return title.toLowerCase();", "}"],
+    "page.ts": ["export function link(page: Page) {", "  return \"/\" + toSlug(page.title);", "}"]
+  },
+  "expected": []
+}

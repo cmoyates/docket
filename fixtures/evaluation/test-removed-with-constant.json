@@ -1,0 +1,17 @@
+{
+  "about": "A module of constants goes with its tests, which mention them without calling them. Harmless. Found by running Docket on its own history.",
+  "before": {
+    "counter.ts": ["export const Counter = define({ start: 0 });"],
+    "counter.test.ts": [
+      "test(\"counts\", () => {",
+      "  const story = Story.start(Counter);",
+      "  story.send(1);",
+      "  expect(story.model).toBe(1);",
+      "});"
+    ]
+  },
+  "after": {
+    "other.ts": ["export const other = 1;"]
+  },
+  "expected": []
+}

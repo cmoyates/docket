@@ -1,0 +1,27 @@
+{
+  "about": "An error that was returned now panics.",
+  "before": {
+    "config.rs": [
+      "pub fn load(path: &Path) -> Result<Config, Error> {",
+      "    let text = std::fs::read_to_string(path)?;",
+      "    parse(&text)",
+      "}"
+    ]
+  },
+  "after": {
+    "config.rs": [
+      "pub fn load(path: &Path) -> Result<Config, Error> {",
+      "    let text = std::fs::read_to_string(path).unwrap();",
+      "    parse(&text)",
+      "}"
+    ]
+  },
+  "expected": [
+    {
+      "category": "error-handling",
+      "path": "config.rs",
+      "side": "new",
+      "line": 2
+    }
+  ]
+}

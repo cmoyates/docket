@@ -1,0 +1,25 @@
+{
+  "about": "A catch block without code hides a failed save.",
+  "before": {
+    "save.ts": ["export async function save(draft: Draft) {", "  await api.put(draft);", "}"]
+  },
+  "after": {
+    "save.ts": [
+      "export async function save(draft: Draft) {",
+      "  try {",
+      "    await api.put(draft);",
+      "  } catch {",
+      "    // The user can retry.",
+      "  }",
+      "}"
+    ]
+  },
+  "expected": [
+    {
+      "category": "error-handling",
+      "path": "save.ts",
+      "side": "new",
+      "line": 4
+    }
+  ]
+}

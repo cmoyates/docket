@@ -1,0 +1,27 @@
+{
+  "about": "A stricter guard is swapped for a weaker one.",
+  "before": {
+    "api.rs": [
+      "pub fn delete(user: &User, id: Id) -> Result<(), Error> {",
+      "    ensure_admin(user)?;",
+      "    store::delete(id)",
+      "}"
+    ]
+  },
+  "after": {
+    "api.rs": [
+      "pub fn delete(user: &User, id: Id) -> Result<(), Error> {",
+      "    ensure_signed_in(user)?;",
+      "    store::delete(id)",
+      "}"
+    ]
+  },
+  "expected": [
+    {
+      "category": "security",
+      "path": "api.rs",
+      "side": "old",
+      "line": 2
+    }
+  ]
+}

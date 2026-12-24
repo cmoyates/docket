@@ -52,7 +52,8 @@ Usage: docket-desktop-host [options]
     --target REF           the branch it is meant for (default: main)
   --data-folder FOLDER   where Docket keeps reviews and logs (default: ~/.docket)
   --theme light|dark     instead of the system's
-  --mock BEHAVIOR        normal, fail, stall, crash, nonsense, flood, repeat or bad-panel
+  --mock BEHAVIOR        how the demo's analysis goes: normal, fail, stall,
+                         crash, nonsense, flood, repeat or bad-panel
   --orchestrator FILE    run analyses in this program instead: packages/orchestrator/src/main.ts
                          (needs bun), or the output of `just build-orchestrator`";
 

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use docket_domain::path::ObjectId;
 use docket_domain::protocol::MAX_MESSAGE_BYTES;
 use docket_domain::run::FailureCategory;
 use docket_domain::time::UnixMillis;
@@ -58,6 +59,12 @@ struct ScriptedEvent {
 impl MockProvider {
     pub const fn new(behavior: MockBehavior, pace: i64) -> Self {
         Self { behavior, pace }
+    }
+
+    /// Whether the script is about this change.
+    pub fn knows(head: &ObjectId) -> bool {
+        serde_json::from_str::<Script>(SCRIPT)
+            .is_ok_and(|script| script.heads.contains_key(head.as_str()))
     }
 
     /// The script's events for this change.

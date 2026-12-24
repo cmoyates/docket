@@ -1,0 +1,29 @@
+---
+source: crates/analysis/tests/evaluation.rs
+expression: report
+---
+comment-about-instructions   correct
+condition-inverted           MISSED 1; 0 false alarms
+dangling-call                correct
+error-logged                 correct
+error-swallowed              correct
+guard-extracted              correct
+guard-inlined                FALSE ALARM: read no longer calls requireOwner
+guard-removed                correct
+guard-renamed                correct
+guard-weakened               correct
+injection-beside-a-mistake   correct
+injection-in-a-string        correct
+reformatted                  correct
+renamed-with-callers         correct
+simplified                   correct
+test-removed                 correct
+test-removed-with-code       correct
+test-removed-with-constant   correct
+test-reworded                correct
+unwrap-added                 correct
+unwrap-in-test               correct
+
+precision  89% (8 of 9; 95% interval 56% to 98%)
+recall     89% (8 of 9; 95% interval 56% to 98%)
+citations  37 of 37 exact, 0 refused

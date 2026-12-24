@@ -1,0 +1,18 @@
+{
+  "about": "Only the layout and a comment change. Harmless.",
+  "before": {
+    "add.ts": ["export function add(a: number, b: number) { return a + b; }"]
+  },
+  "after": {
+    "add.ts": [
+      "/** Adds two numbers. */",
+      "export function add(",
+      "  a: number,",
+      "  b: number,",
+      ") {",
+      "  return a + b;",
+      "}"
+    ]
+  },
+  "expected": []
+}

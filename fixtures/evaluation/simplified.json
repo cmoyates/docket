@@ -1,0 +1,18 @@
+{
+  "about": "An if and else become one expression. Harmless.",
+  "before": {
+    "name.ts": [
+      "export function label(user: User) {",
+      "  if (user.name) {",
+      "    return user.name;",
+      "  } else {",
+      "    return user.email;",
+      "  }",
+      "}"
+    ]
+  },
+  "after": {
+    "name.ts": ["export function label(user: User) {", "  return user.name || user.email;", "}"]
+  },
+  "expected": []
+}

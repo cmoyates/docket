@@ -7,6 +7,7 @@ members = [
   "crates/evidence",
   "crates/fixtures",
   "crates/git",
+  "crates/semantic",
   "crates/store",
   "crates/surfaces",
   "crates/workspace",
@@ -38,6 +39,7 @@ docket-domain = { version = "=0.1.0", path = "crates/domain" }
 docket-evidence = { version = "=0.1.0", path = "crates/evidence" }
 docket-fixtures = { version = "=0.1.0", path = "crates/fixtures" }
 docket-git = { version = "=0.1.0", path = "crates/git" }
+docket-semantic = { version = "=0.1.0", path = "crates/semantic" }
 docket-store = { version = "=0.1.0", path = "crates/store" }
 docket-surfaces = { version = "=0.1.0", path = "crates/surfaces" }
 docket-workspace = { version = "=0.1.0", path = "crates/workspace" }
@@ -55,6 +57,9 @@ tempfile = "=3.27.0"
 thiserror = "=2.0.24"
 tracing = { version = "=0.1.45", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "json"] }
+tree-sitter = "=0.27.3"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-typescript = "=0.23.2"
 
 # Lint levels are mostly "warn" so in-progress code still compiles during TDD;
 # `just lint` and CI run clippy with `-D warnings`, so every warning is a gate.

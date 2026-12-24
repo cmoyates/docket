@@ -13,6 +13,7 @@ docket-domain.workspace = true
 docket-evidence.workspace = true
 docket-surfaces.workspace = true
 docket-git.workspace = true
+docket-semantic.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -20,5 +21,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 docket-fixtures.workspace = true
+insta.workspace = true
 proptest.workspace = true
 tempfile.workspace = true

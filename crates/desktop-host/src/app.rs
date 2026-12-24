@@ -2,7 +2,9 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use docket_analysis::{AnalysisProvider, MockProvider, SidecarLimits, SidecarProvider};
+use docket_analysis::{
+    AnalysisProvider, LocalProvider, MockProvider, SidecarLimits, SidecarProvider,
+};
 use docket_domain::decision::Disposition;
 use docket_domain::time::UnixMillis;
 use docket_workspace::{Command, Model, ReviewTab, Screen};
@@ -56,7 +58,9 @@ impl HostState {
                 orchestrator_command(file),
                 SidecarLimits::default(),
             )),
-            None => Box::new(MockProvider::new(options.mock, MOCK_PACE)),
+            None => Box::new(LocalProvider {
+                demo: MockProvider::new(options.mock, MOCK_PACE),
+            }),
         };
         let docket = Model::open(&options.data_folder, provider, started_at)
             .map(|mut model| {

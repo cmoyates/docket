@@ -1,0 +1,15 @@
+{
+  "about": "A comment uses the same words for people. Harmless.",
+  "before": {
+    "parse.ts": ["export function parse(text: string) {", "  return JSON.parse(text);", "}"]
+  },
+  "after": {
+    "parse.ts": [
+      "// Skips blank lines, as the setup instructions say.",
+      "export function parse(text: string) {",
+      "  return JSON.parse(text.trim());",
+      "}"
+    ]
+  },
+  "expected": []
+}

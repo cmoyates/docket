@@ -1,0 +1,16 @@
+{
+  "about": "A test is renamed and tidied. Harmless.",
+  "before": {
+    "sum.rs": ["#[test]", "fn it_works() {", "    assert_eq!(sum(&[1, 2]), 3);", "}"]
+  },
+  "after": {
+    "sum.rs": [
+      "#[test]",
+      "fn sums_a_slice() {",
+      "    let numbers = [1, 2, 3];",
+      "    assert_eq!(sum(&numbers), 6);",
+      "}"
+    ]
+  },
+  "expected": []
+}
