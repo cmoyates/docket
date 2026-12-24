@@ -17,7 +17,7 @@ use docket_domain::protocol::{
     SnapshotRef, SurfaceProposal,
 };
 use docket_domain::run::{FailureCategory, ProviderIdentity};
-use docket_domain::text::{Name, Prose, Title};
+use docket_domain::text::{Name, Prose, Title, reveal_hidden_characters};
 use docket_domain::time::UnixMillis;
 use docket_evidence::MAX_EVIDENCE_LINES;
 use docket_git::LoadedSnapshot;
@@ -132,10 +132,18 @@ fn encode(
 /// The most changed symbols that the panel lists.
 const MAX_LISTED: usize = 40;
 
+/// The most findings one run proposes. With two pieces of evidence each and the panel's own, a
+/// run stays far below the number of events it may send.
+const MAX_FINDINGS: usize = 200;
+
 /// What the checks have to say about a change.
 #[derive(Debug, Default)]
 struct Report {
     evidence: Vec<EvidenceProposal>,
+    /// How many pieces of evidence there have been, to name the next one.
+    cited: usize,
+    /// How many findings were left out.
+    omitted: usize,
     findings: Vec<FindingProposal>,
     surface: Option<SurfaceProposal>,
     /// The names of symbols that a finding is about.
@@ -162,7 +170,8 @@ impl Report {
     ) -> Option<ProviderRef> {
         // A long function is cited by its beginning.
         let last = lines.end().min(lines.start() + MAX_EVIDENCE_LINES - 1);
-        let reference = ProviderRef::new(format!("e{}", self.evidence.len())).ok()?;
+        let reference = ProviderRef::new(format!("e{}", self.cited)).ok()?;
+        self.cited += 1;
         self.evidence.push(EvidenceProposal {
             evidence_ref: reference.clone(),
             path: path.clone(),
@@ -181,17 +190,41 @@ impl Report {
     fn observe(&mut self, observation: Observation<'_>) -> Option<()> {
         self.findings.push(FindingProposal {
             finding_ref: ProviderRef::new(format!("f{}", self.findings.len())).ok()?,
-            title: Title::new(shorten(&observation.title, 200)).ok()?,
+            title: Title::new(presentable(&observation.title, 200)).ok()?,
             category: observation.category,
             severity: observation.severity,
             confidence: ConfidencePercent::try_from(observation.confidence).ok()?,
-            claim: Prose::new(shorten(&observation.claim, 4_000)).ok()?,
+            claim: Prose::new(presentable(&observation.claim, 4_000)).ok()?,
             hypothesis: None,
             evidence_refs: observation.evidence,
             suggested_verification: Prose::new(observation.verification).ok(),
         });
         Some(())
     }
+
+    /// Leaves out the least severe findings above the limit, and the evidence only they cite.
+    fn limit(&mut self) {
+        if self.findings.len() <= MAX_FINDINGS {
+            return;
+        }
+        self.omitted = self.findings.len() - MAX_FINDINGS;
+        self.findings
+            .sort_by_key(|finding| std::cmp::Reverse(finding.severity));
+        self.findings.truncate(MAX_FINDINGS);
+        let cited: BTreeSet<&ProviderRef> = self
+            .findings
+            .iter()
+            .flat_map(|finding| &finding.evidence_refs)
+            .collect();
+        self.evidence
+            .retain(|evidence| cited.contains(&evidence.evidence_ref));
+    }
+}
+
+/// Text that may hold names from the change, without the characters that a title can't have.
+/// Otherwise a strange name would end the run, and with it every other check.
+fn presentable(text: &str, limit: usize) -> String {
+    shorten(&reveal_hidden_characters(text), limit)
 }
 
 fn shorten(text: &str, limit: usize) -> String {
@@ -231,7 +264,8 @@ impl Subject {
     }
 }
 
-/// The checks' own seams all return `None` only if a constant text broke a text rule.
+/// The checks' own seams all return `None` only if a constant text broke a text rule. Text from
+/// the change is made presentable first, so it can't.
 fn check(change: &LoadedSnapshot) -> Option<Report> {
     let subject = Subject::new(change);
     let mut report = Report::default();
@@ -240,6 +274,7 @@ fn check(change: &LoadedSnapshot) -> Option<Report> {
     swallowed_errors(&subject, &mut report)?;
     dangling_calls(&subject, &mut report)?;
     instructions_to_tools(&subject, change, &mut report)?;
+    report.limit();
     report.surface = summary_panel(&subject, &mut report);
     Some(report)
 }
@@ -645,10 +680,10 @@ fn summary_panel(subject: &Subject, report: &mut Report) -> Option<SurfacePropos
         };
         let label = format!("{}: {}", symbol.name, change.kind.as_str());
         items.push(json!({
-            "label": shorten(&label, 120), "status": status, "evidence": evidence,
+            "label": presentable(&label, 120), "status": status, "evidence": evidence,
         }));
     }
-    if items.is_empty() && counts.is_empty() {
+    if items.is_empty() && counts.is_empty() && report.omitted == 0 {
         return None;
     }
     let mut children = vec!["about"];
@@ -660,6 +695,7 @@ fn summary_panel(subject: &Subject, report: &mut Report) -> Option<SurfacePropos
     let metrics: Vec<(String, Value)> = counts
         .into_iter()
         .chain((unlisted > 0).then_some(("More changes, not listed", unlisted)))
+        .chain((report.omitted > 0).then_some(("More findings, not listed", report.omitted)))
         .enumerate()
         .map(|(position, (label, count))| {
             let id = format!("metric-{position}");
