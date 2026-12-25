@@ -1,65 +1,119 @@
-import { execFile } from "node:child_process";
+import { Effect, Redacted } from "effect";
 
-import { Effect } from "effect";
-
-import { accountPath, listModels } from "./chatgpt-account.ts";
+import { accessToken, OPENAI, readAccount } from "./chatgpt-account.ts";
+import type { Addresses } from "./chatgpt-account.ts";
 import { signIn, signOut } from "./chatgpt-sign-in.ts";
+import type { Access } from "./cloud-provider.ts";
+import { CATALOGS, listModels } from "./model-list.ts";
 import { rejected } from "./model-review.ts";
+import type { ProviderFailure } from "./provider.ts";
 
-// `just sign-in` and `just sign-out`: the reviewer's ChatGPT account, for `--provider chatgpt`.
+// The reviewer's accounts, for `just sign-in` and for the settings in Docket's window.
 
-const USAGE = "Usage: sign-in [--another] | sign-out";
+/** What happened. The window reads these as lines of JSON, so every event has every field. */
+export interface AccountEvent {
+  readonly kind: "open" | "signed-in" | "signed-out" | "models" | "failed";
+  /** An address to open, who signed in, or what went wrong. */
+  readonly text: string;
+  readonly names: readonly string[];
+}
 
-const say = (words: string) =>
-  Effect.sync(() => {
-    process.stdout.write(`${words}\n`);
-  });
+const event = (
+  kind: AccountEvent["kind"],
+  text = "",
+  names: readonly string[] = [],
+): AccountEvent => ({ kind, text, names });
 
-const openInBrowser = (address: string) =>
-  Effect.gen(function* () {
-    yield* say(`Sign in with ChatGPT in your browser. If it doesn't open, go to:\n\n${address}\n`);
-    yield* Effect.sync(() => {
-      const opener = process.platform === "darwin" ? "/usr/bin/open" : "xdg-open";
-      // The address is on screen as well, so a browser that doesn't open is no failure.
-      execFile(opener, [address], () => undefined);
-    });
-  });
+interface Surroundings {
+  /** Where the ChatGPT account is kept. */
+  readonly path: string;
+  readonly report: (event: AccountEvent) => Effect.Effect<void>;
+  /** The API key of a company, if there is one. */
+  readonly keyFor: (access: "anthropic" | "openai") => string | undefined;
+  readonly addresses?: Addresses;
+  readonly catalogs?: Record<Access, string>;
+}
 
-const path = accountPath();
+const UNCONFIRMED =
+  "OpenAI didn't confirm it. Disconnect Docket at https://chatgpt.com/settings/usage to be sure.";
 
-const leave = Effect.fnUntraced(function* (forget: boolean) {
-  const confirmed = yield* signOut({ path }, forget);
-  if (!confirmed) {
-    yield* say(
-      "OpenAI didn't confirm it. Disconnect Docket at https://chatgpt.com/settings/usage to be sure.",
-    );
+const planModels = Effect.fnUntraced(function* (surroundings: Surroundings) {
+  const { addresses = OPENAI, catalogs = CATALOGS, path, report } = surroundings;
+  if ((yield* readAccount(path))?.tokens === undefined) {
+    return yield* report(event("signed-out"));
   }
+  const token = yield* accessToken(path, addresses);
+  return yield* report(event("models", "", yield* listModels("chatgpt", token, catalogs.chatgpt)));
 });
 
-const enter = Effect.fnUntraced(function* (another: boolean) {
+const keyModels = Effect.fnUntraced(function* (
+  access: "anthropic" | "openai",
+  { catalogs = CATALOGS, keyFor, report }: Surroundings,
+) {
+  const key = keyFor(access);
+  if (key === undefined) {
+    return yield* rejected("There is no API key.");
+  }
+  const names = yield* listModels(access, Redacted.make(key), catalogs[access]);
+  return yield* report(event("models", "", names));
+});
+
+const leave = Effect.fnUntraced(function* (forget: boolean, surroundings: Surroundings) {
+  const { addresses = OPENAI, path, report } = surroundings;
+  const confirmed = yield* signOut({ addresses, path }, forget);
+  yield* report(event("signed-out", confirmed ? "" : UNCONFIRMED));
+});
+
+const enter = Effect.fnUntraced(function* (another: boolean, surroundings: Surroundings) {
+  const { addresses = OPENAI, path, report } = surroundings;
   if (another) {
-    yield* leave(true);
+    yield* leave(true, surroundings);
   }
-  const name = yield* signIn({ path, open: openInBrowser });
-  yield* say(
-    `Signed in as ${name}. Reviews with \`--provider chatgpt\` now use your ChatGPT plan.\nSee and limit what Docket uses at https://chatgpt.com/settings/usage`,
-  );
+  const open = (address: string) => report(event("open", address));
+  yield* report(event("signed-in", yield* signIn({ addresses, open, path })));
   // Without the list the reviewer is signed in all the same.
-  const models = yield* listModels(path).pipe(Effect.orElseSucceed(() => []));
-  yield* say(
-    models.length > 0
-      ? `Models for \`--model\`: ${models.join(", ")}`
-      : "OpenAI didn't say which models your plan offers.",
+  yield* planModels(surroundings).pipe(
+    Effect.catchTag("ProviderFailure", () => report(event("models"))),
   );
 });
 
-const commands = new Map([
-  ["sign-in", enter(false)],
-  ["sign-in --another", enter(true)],
-  ["sign-out", leave(false).pipe(Effect.andThen(say("Signed out.")))],
+const COMMANDS = new Map<
+  string,
+  (surroundings: Surroundings) => Effect.Effect<void, ProviderFailure>
+>([
+  ["sign-in", (surroundings) => enter(false, surroundings)],
+  ["sign-in --another", (surroundings) => enter(true, surroundings)],
+  ["sign-out", (surroundings) => leave(false, surroundings)],
+  ["models chatgpt", planModels],
+  ["models anthropic", (surroundings) => keyModels("anthropic", surroundings)],
+  ["models openai", (surroundings) => keyModels("openai", surroundings)],
 ]);
 
-const main = commands.get(process.argv.slice(2).join(" ")) ?? Effect.fail(rejected(USAGE));
+/** Does what `words` say, and reports it. Returns whether it worked. */
+export const runAccount = (words: readonly string[], surroundings: Surroundings) => {
+  const command = COMMANDS.get(words.join(" "));
+  const work =
+    command === undefined
+      ? Effect.fail(rejected(`Use one of: ${[...COMMANDS.keys()].join(", ")}`))
+      : command(surroundings);
+  return work.pipe(
+    Effect.as(true),
+    Effect.catchTag("ProviderFailure", ({ message }) =>
+      surroundings.report(event("failed", message)).pipe(Effect.as(false)),
+    ),
+  );
+};
 
-const exit = await Effect.runPromiseExit(main.pipe(Effect.tapError(({ message }) => say(message))));
-process.exit(exit._tag === "Success" ? 0 : 1);
+const IN_WORDS: Record<AccountEvent["kind"], (event: AccountEvent) => string> = {
+  open: ({ text }) =>
+    `Sign in with ChatGPT in your browser. If it doesn't open, go to:\n\n${text}\n`,
+  "signed-in": ({ text }) =>
+    `Signed in as ${text}. Docket can now use your ChatGPT plan.\nSee and limit what it uses at https://chatgpt.com/settings/usage`,
+  "signed-out": ({ text }) => `Signed out. ${text}`.trim(),
+  models: ({ names }) =>
+    names.length > 0 ? `Models: ${names.join(", ")}` : "There is no list of models.",
+  failed: ({ text }) => text,
+};
+
+/** What `happened`, for a terminal. */
+export const inWords = (happened: AccountEvent): string => IN_WORDS[happened.kind](happened);

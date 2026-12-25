@@ -6,8 +6,7 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/main.ts",
-    "./account": "./src/account.ts"
+    ".": "./src/main.ts"
   },
   "dependencies": {
     "@docket/contracts": "workspace:*",

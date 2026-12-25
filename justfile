@@ -143,11 +143,11 @@ dev-blood *options: build-blood
 
 # Sign in with ChatGPT, for reviews with `--provider chatgpt`. `--another` changes the account.
 sign-in *options:
-    bun --no-env-file --config=/dev/null packages/orchestrator/src/account.ts sign-in {{ options }}
+    bun --no-env-file --config=/dev/null packages/orchestrator/src/main.ts account sign-in {{ options }}
 
 # Sign out of ChatGPT, here and at OpenAI.
 sign-out:
-    bun --no-env-file --config=/dev/null packages/orchestrator/src/account.ts sign-out
+    bun --no-env-file --config=/dev/null packages/orchestrator/src/main.ts account sign-out
 
 # Draw every scene of the Blood version to target/blood/ui. No window.
 snapshot-blood: build-blood

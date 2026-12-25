@@ -14,7 +14,6 @@ export const OPENAI = {
   token: "https://auth.openai.com/api/accounts/oauth/token",
   revoke: "https://auth.openai.com/api/accounts/oauth/revoke",
   keys: "https://auth.openai.com/.well-known/jwks.json",
-  models: "https://api.openai.com/v1/models",
 };
 export type Addresses = typeof OPENAI;
 
@@ -209,33 +208,4 @@ export const accessToken = Effect.fn("ChatGptAccount.accessToken")(function* (
     );
   });
   return Redacted.make((yield* alone(path, renew)).access);
-});
-
-const Models = Schema.Struct({
-  models: Schema.Array(Schema.Struct({ slug: Schema.String, visibility: Schema.String })),
-});
-
-/** The models that the reviewer's plan offers, in OpenAI's order. */
-export const listModels = Effect.fn("ChatGptAccount.listModels")(function* (
-  path: string,
-  addresses: Addresses = OPENAI,
-) {
-  const token = yield* accessToken(path, addresses);
-  const answer = yield* Effect.tryPromise({
-    try: async (signal): Promise<unknown> => {
-      const response = await fetch(addresses.models, {
-        headers: { authorization: `Bearer ${Redacted.value(token)}` },
-        redirect: "error",
-        signal,
-      });
-      return response.json();
-    },
-    catch: () => unreachable,
-  }).pipe(Effect.timeoutOrElse({ duration: "30 seconds", orElse: () => Effect.fail(unreachable) }));
-  const { models } = yield* Schema.decodeUnknownEffect(Models)(answer).pipe(
-    Effect.mapError(() => rejected("OpenAI's list of models can't be read.")),
-  );
-  return models
-    .filter(({ slug, visibility }) => visibility === "list" && /^[\w.:-]{1,100}$/u.test(slug))
-    .map(({ slug }) => slug);
 });

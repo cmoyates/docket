@@ -10,13 +10,9 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Redacted, Schema, Stream } from "effect";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
-import {
-  accessToken,
-  listModels,
-  PLAN_SCOPE,
-  readAccount,
-  writeAccount,
-} from "../src/chatgpt-account.ts";
+import { runAccount } from "../src/account.ts";
+import type { AccountEvent } from "../src/account.ts";
+import { accessToken, PLAN_SCOPE, readAccount, writeAccount } from "../src/chatgpt-account.ts";
 import type { Account, Addresses } from "../src/chatgpt-account.ts";
 import { signIn, signOut } from "../src/chatgpt-sign-in.ts";
 import { layerCloudProvider } from "../src/cloud-provider.ts";
@@ -62,6 +58,12 @@ const browseAfterStranger = (address: string) =>
     assert.strictEqual(visit.status, 404);
     yield* browse(address);
   });
+
+const answerModels = (models: unknown, { headers }: IncomingMessage, response: ServerResponse) => {
+  const secret = headers["x-api-key"] ?? headers.authorization?.replace("Bearer ", "");
+  const allowed = typeof secret === "string" && /^(?:key|access-\d)$/u.test(secret);
+  response.writeHead(allowed ? 200 : 401).end(JSON.stringify(models));
+};
 
 /** Stands in for OpenAI's sign-in. It checks what a real one checks. */
 const signInServer = (behavior: Behavior = {}) =>
@@ -122,8 +124,7 @@ const signInServer = (behavior: Behavior = {}) =>
         } else if (pathname === "/keys") {
           response.end(JSON.stringify({ keys: [key] }));
         } else if (pathname === "/models") {
-          const allowed = incoming.headers.authorization === "Bearer old";
-          response.writeHead(allowed ? 200 : 401).end(JSON.stringify(behavior.models ?? {}));
+          answerModels(behavior.models ?? {}, incoming, response);
         } else if (pathname === "/revoke") {
           forms.push(await readForm(incoming));
           response.end();
@@ -147,10 +148,11 @@ const signInServer = (behavior: Behavior = {}) =>
         token: `${base}/token`,
         revoke: `${base}/revoke`,
         keys: `${base}/keys`,
-        models: `${base}/models`,
       };
       const path = join(await mkdtemp(join(tmpdir(), "docket-")), "home", "chatgpt.json");
-      return { addresses, asked, forms, path, server };
+      const models = `${base}/models`;
+      const catalogs = { anthropic: models, openai: models, chatgpt: models };
+      return { addresses, asked, catalogs, forms, path, server };
     }),
     ({ server }) =>
       Effect.sync(() => {
@@ -277,20 +279,6 @@ describe("the token for a ChatGPT plan", () => {
       const failure = yield* Effect.flip(accessToken(path, addresses));
       assert.include(failure.message, "invalid_grant");
       assert.notInclude(failure.message, "old-refresh");
-    }),
-  );
-
-  it.live("finds the models that the plan offers", () =>
-    Effect.gen(function* () {
-      const models = [
-        { slug: "gpt-new", visibility: "list", display_name: "New" },
-        { slug: "gpt-internal", visibility: "hide" },
-        { slug: "\u001B[31mred", visibility: "list" },
-        { slug: "gpt-old", visibility: "list" },
-      ];
-      const { addresses, path } = yield* signInServer({ models: { models } });
-      yield* writeAccount(path, signedIn(60));
-      assert.deepStrictEqual(yield* listModels(path, addresses), ["gpt-new", "gpt-old"]);
     }),
   );
 
@@ -451,6 +439,82 @@ describe("a review with a ChatGPT plan", () => {
       assert.include(last, "just sign-in");
       assert.notInclude(last, "a-token");
       assert.lengthOf(asked, 1);
+    }),
+  );
+});
+
+describe("the accounts, for the window's settings", () => {
+  const plan = {
+    models: [
+      { slug: "gpt-new", visibility: "list", display_name: "New" },
+      { slug: "gpt-internal", visibility: "hide" },
+      { slug: "\u001B[31mred", visibility: "list" },
+      { slug: "gpt-old", visibility: "list" },
+    ],
+  };
+
+  /** What `words` lead to. A page to open is visited, as by a browser. */
+  const eventsOf = Effect.fnUntraced(function* (
+    words: string,
+    { addresses, catalogs, path }: Effect.Success<ReturnType<typeof signInServer>>,
+    key?: string,
+  ) {
+    const events: AccountEvent[] = [];
+    const worked = yield* runAccount(words.split(" "), {
+      addresses,
+      catalogs,
+      keyFor: () => key,
+      path,
+      report: (event) => {
+        events.push(event);
+        return event.kind === "open" ? browse(event.text) : Effect.void;
+      },
+    });
+    return { events, kinds: events.map(({ kind }) => kind), worked };
+  });
+
+  it.live("signs in, lists the plan's models, and signs out", () =>
+    Effect.gen(function* () {
+      const server = yield* signInServer({ models: plan });
+      assert.deepStrictEqual((yield* eventsOf("models chatgpt", server)).kinds, ["signed-out"]);
+      const { events, kinds } = yield* eventsOf("sign-in", server);
+      assert.deepStrictEqual(kinds, ["open", "signed-in", "models"]);
+      assert.strictEqual(events[1]?.text, "reviewer@example.com");
+      assert.deepStrictEqual(events[2]?.names, ["gpt-new", "gpt-old"]);
+      const again = yield* eventsOf("models chatgpt", server);
+      assert.deepStrictEqual(again.events[0]?.names, ["gpt-new", "gpt-old"]);
+      assert.deepStrictEqual((yield* eventsOf("sign-out", server)).kinds, ["signed-out"]);
+      assert.deepStrictEqual((yield* eventsOf("sign-in --another", server)).kinds, [
+        "signed-out",
+        "open",
+        "signed-in",
+        "models",
+      ]);
+    }),
+  );
+
+  it.live("is signed in also when the models can't be listed", () =>
+    Effect.gen(function* () {
+      const { events, worked } = yield* eventsOf("sign-in", yield* signInServer());
+      assert.isTrue(worked);
+      assert.deepStrictEqual(events.at(-1), { kind: "models", text: "", names: [] });
+    }),
+  );
+
+  it.live("lists what an API key may use, without what doesn't write text", () =>
+    Effect.gen(function* () {
+      const data = ["gpt-6-sol", "gpt-image-2", "text-embedding-4", "claude-opus-5-6"];
+      const server = yield* signInServer({ models: { data: data.map((id) => ({ id })) } });
+      for (const company of ["anthropic", "openai"]) {
+        const { events } = yield* eventsOf(`models ${company}`, server, "key");
+        assert.deepStrictEqual(events[0]?.names, ["gpt-6-sol", "claude-opus-5-6"]);
+        const refused = yield* eventsOf(`models ${company}`, server, "wrong");
+        assert.isFalse(refused.worked);
+        assert.include(refused.events[0]?.text, "not accepted");
+        assert.notInclude(JSON.stringify(refused.events), "wrong");
+      }
+      assert.deepStrictEqual((yield* eventsOf("models openai", server)).kinds, ["failed"]);
+      assert.deepStrictEqual((yield* eventsOf("nonsense", server)).kinds, ["failed"]);
     }),
   );
 });
