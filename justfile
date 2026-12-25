@@ -18,6 +18,7 @@ setup:
     scripts/bootstrap-tools.sh
     rustup show active-toolchain >/dev/null || rustup toolchain install
     scripts/vendor-sources.sh
+    cd blood && blood pkg fetch
     bun run hooks:install
 
 # Report tool versions; fails if anything required is missing.

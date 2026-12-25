@@ -101,6 +101,8 @@ jobs:
           bun-version-file: package.json
       # The C sources that Blood links come from the Cargo registry.
       - run: scripts/vendor-sources.sh
+      - run: blood pkg fetch
+        working-directory: blood
       - run: blood check $PACKAGES
         working-directory: blood
       - run: blood lint $PACKAGES
