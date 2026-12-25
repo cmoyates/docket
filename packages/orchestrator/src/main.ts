@@ -1,5 +1,6 @@
 import { Effect, Layer, Logger, Schema, Stream } from "effect";
 
+import { layerLocalProvider } from "./local-provider.ts";
 import { layerMockProvider, MockFault } from "./mock-provider.ts";
 import { runSession } from "./session.ts";
 
@@ -19,9 +20,17 @@ const write = (message: unknown) =>
   });
 
 const main = Effect.gen(function* () {
+  const [mode = "none", server, model] = process.argv.slice(2);
+  if (mode === "local" && server !== undefined && model !== undefined) {
+    return yield* runSession(lines, write).pipe(
+      Effect.provide(layerLocalProvider({ server, model })),
+    );
+  }
   // The fault to act out, for tests of Docket's side.
-  const fault = yield* Schema.decodeUnknownEffect(MockFault)(process.argv[2] ?? "none");
-  yield* runSession(lines, write).pipe(Effect.provide(layerMockProvider({ fault, pace: 40 })));
+  const fault = yield* Schema.decodeUnknownEffect(MockFault)(mode);
+  return yield* runSession(lines, write).pipe(
+    Effect.provide(layerMockProvider({ fault, pace: 40 })),
+  );
 }).pipe(Effect.provide(Layer.mergeAll(layerLogs)));
 
 const exit = await Effect.runPromiseExit(main);

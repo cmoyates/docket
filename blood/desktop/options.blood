@@ -15,11 +15,20 @@ pub struct Options {
     pub mock: analysis.MockBehavior
     /// The orchestrator to use instead of the built-in mock provider.
     pub orchestrator: Option<str>
+    /// The model on this computer that the orchestrator asks, instead of replaying the demo's review.
+    pub model: Option<LocalModel>
     /// Print a report about this installation instead of opening a window.
     pub diagnostics: bool
     /// Start with this on screen, for a screenshot.
     pub scene: Option<Scene>
 }
+
+/// A model that a server on this computer runs. The orchestrator refuses any other server.
+@derive(Eq, Show)
+pub struct LocalModel { pub name: str, pub server: str }
+
+/// Where Ollama listens.
+const MODEL_SERVER: str = "http://127.0.0.1:11434"
 
 /// The command line can't be used.
 @derive(Eq, Show)
@@ -28,6 +37,7 @@ pub enum InvalidOptions {
     MissingValue(str)
     InvalidValue { option: str, value: str }
     IncompleteChange
+    ModelWithoutOrchestrator
     NoHome
 }
 
@@ -45,6 +55,9 @@ const USAGE: str = """
                              crash, nonsense, flood, repeat or bad-panel
       --orchestrator FILE    run analyses in this program instead: packages/orchestrator/src/main.ts
                              (needs bun), or the output of `just build-orchestrator`
+        --model NAME           review with this model, which runs on this computer in Ollama,
+                               LM Studio or llama.cpp
+        --model-server URL     where that listens (default: http://127.0.0.1:11434, Ollama's)
     """
 
 pub fn InvalidOptions.message(problem: InvalidOptions) -> str {
@@ -53,6 +66,7 @@ pub fn InvalidOptions.message(problem: InvalidOptions) -> str {
         .MissingValue(option) => "$option needs a value\n\n$USAGE"
         .InvalidValue { option, value } => "$value is not a value for $option\n\n$USAGE"
         .IncompleteChange => "--repository and --head go together\n\n$USAGE"
+        .ModelWithoutOrchestrator => "--model needs --orchestrator\n\n$USAGE"
         .NoHome => "there is no home folder; pass --data-folder"
     }
 }
@@ -89,12 +103,14 @@ priv fn parse_mock(value: str) -> analysis.MockBehavior fails { InvalidOptions }
 /// `home` is the reviewer's home folder, if there is one.
 pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { InvalidOptions } {
     let options = Options {
-        data_folder: "", first: .None, dark: .None, mock: .Normal, orchestrator: .None, diagnostics: false, scene: .None
+        data_folder: "", first: .None, dark: .None, mock: .Normal, orchestrator: .None, model: .None, diagnostics: false, scene: .None
     }
     let demo = false
     let repository: Option<str> = .None
     let head: Option<str> = .None
     let target = "main"
+    let model: Option<str> = .None
+    let model_server = MODEL_SERVER.clone()
     let at: u64 = 0
     while at < arguments.len() {
         let taken: u64 = 2
@@ -108,12 +124,18 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
             "--theme" => options.dark = .Some(parse_theme(value_after(arguments, at)?)?)
             "--mock" => options.mock = parse_mock(value_after(arguments, at)?)?
             "--orchestrator" => options.orchestrator = .Some(value_after(arguments, at)?)
+            "--model" => model = .Some(value_after(arguments, at)?)
+            "--model-server" => model_server = value_after(arguments, at)?
             "--scene" => options.scene = .Some(parse_scene(value_after(arguments, at)?)?)
             // Blood UI's own: they draw into a file, without a window.
             "--headless-render" | "--frames" => { let _ = value_after(arguments, at)? }
             _ => fail .Unknown(arguments[at].clone())
         }
         at += taken
+    }
+    if model is .Some(name) {
+        if options.orchestrator.is_none() { fail .ModelWithoutOrchestrator }
+        options.model = .Some(LocalModel { name: name.clone(), server: model_server.clone() })
     }
     if repository.is_some() != head.is_some() { fail .IncompleteChange }
     if repository is .Some(folder) && head is .Some(reference) {
@@ -135,11 +157,15 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
 
 /// How to start the orchestrator in `file`: a TypeScript file needs Bun, anything else is a
 /// program.
-fn orchestrator_command(file: str) -> analysis.SidecarCommand {
+fn orchestrator_command(file: str, model: Option<LocalModel>) -> analysis.SidecarCommand {
     let script = file.ends_with(".ts")
+    let arguments: Vec<str> = if script { [file.clone()] } else { [] }
+    if model is .Some(local) {
+        for argument in ["local", local.server, local.name] { arguments.push(argument.clone()) }
+    }
     analysis.SidecarCommand {
         program: if script { "bun" } else { file.clone() }
-        arguments: if script { [file.clone()] } else { [] }
+        arguments: move arguments
         greeting_limit: 10_000
         exit_limit: 2_000
     }
