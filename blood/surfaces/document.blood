@@ -73,7 +73,7 @@ pub struct MatrixRow<E> {
     pub cells: Vec<MatrixCell<E>>
 }
 
-@derive(Eq, Show, std.Json)
+@derive(Copy, Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields)
 pub struct MatrixCell<E> {
     pub status: CoverageStatus
@@ -93,7 +93,7 @@ pub enum CoverageStatus {
 }
 
 /// What a button can do. All of it moves around in Docket; nothing decides, writes or publishes.
-@derive(Eq, Show, std.Json)
+@derive(Copy, Eq, Show, std.Json)
 @std.Json(tag: "name", rename_all: "kebab-case", rename_all_fields: "camelCase", deny_unknown_fields)
 pub enum Action<E, F> {
     NavigateToEvidence { evidence: E }

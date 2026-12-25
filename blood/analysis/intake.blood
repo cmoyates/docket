@@ -159,7 +159,7 @@ priv fn RunIntake.admit_evidence(mut intake: RunIntake, proposal: domain.Evidenc
             intake.evidence.insert(move id, resolved.clone())
             .Evidence(resolved.clone())
         }
-        .Err(rejection) => .EvidenceRejected(rejection.clone())
+        .Err(rejection) => .EvidenceRejected(rejection)
     }
 }
 

@@ -52,7 +52,7 @@ priv fn migrate(database: Database, path: str, migrations: [str]) needs { Sqlite
     for i in current..migrations.len() { script.push(migrations[i].clone()) }
     script.push("PRAGMA user_version = ${migrations.len()}; COMMIT;")
     if (try database.run_script(std.text.join(script, "\n"))) is .Err(error) {
-        let _ = try database.run_script("ROLLBACK")
+        let _ = database.roll_back()
         fail error
     }
 }

@@ -88,6 +88,7 @@ fn Database.close(move database: Database) needs { Sqlite } {
 }
 
 /// A prepared statement, or 0 if `text` holds none, and where the next one starts.
+@derive(Copy)
 priv struct Prepared { statement: u64, rest: u64 }
 
 priv fn prepare(connection: u64, text: [u8]) -> Prepared needs { Sqlite } fails { StoreError } {
@@ -180,6 +181,10 @@ priv fn run_writes(database: Database, writes: [Write]) needs { Sqlite } fails {
     }
 }
 
+/// Gives up the open transaction, and says whether that worked. It is called with an error at hand,
+/// which is the one to report.
+fn Database.roll_back(database: Database) -> bool needs { Sqlite } { (try database.run_script("ROLLBACK")) is .Ok(_) }
+
 /// Runs `writes` in a transaction that is kept only if all of them work.
 fn Database.write(database: Database, writes: [Write]) needs { Sqlite } fails { StoreError } {
     database.run_script("BEGIN IMMEDIATE")?
@@ -187,7 +192,7 @@ fn Database.write(database: Database, writes: [Write]) needs { Sqlite } fails { 
     if outcome is .Ok(_) { outcome = try database.run_script("COMMIT") }
     if outcome is .Err(error) {
         // SQLite may have rolled back already. The first error is the one to report.
-        if Sqlite.in_transaction(database.handle) != 0 { let _ = try database.run_script("ROLLBACK") }
+        if Sqlite.in_transaction(database.handle) != 0 { let _ = database.roll_back() }
         fail error
     }
 }

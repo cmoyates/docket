@@ -160,7 +160,9 @@ test "arbitrary patches never trap" (seed: u64, mut tape: std.Tape) {
     let pieces = ["diff --git x", "@@ -1,2 +1 @@", "@@ -99999999999,1 +1 @@", " a", "+a", "-a", "\\", "\n", "\n", "@@ -"]
     let input = ""
     for _ in 0..tape.pick(30) { input.push(pieces[tape.pick(pieces.len())]) }
+    let most_hunks: u64 = 0
     if (try parse_patch(std.bytes.of_str(input))) is .Ok(files) {
-        for file in files { assert file.hunks.len() <= 30 }
+        for file in files { if file.hunks.len() > most_hunks { most_hunks = file.hunks.len() } }
     }
+    assert most_hunks <= 30
 }

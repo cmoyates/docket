@@ -70,11 +70,11 @@ test "paths can't leave the repository" {
 }
 
 test "accepted paths never climb" (seed: u64, mut tape: std.Tape) {
-    if (try RepoPath.new(draw_text(mut tape, "ab./", 24))) is .Ok(path) {
-        let text = path.as_str().to_owned()
-        for segment in text.split("/") { assert segment != ".." && segment != "." && segment != "" }
-        assert !text.starts_with("/")
-    }
+    let text = draw_text(mut tape, "ab./", 24)
+    let climbs = text.starts_with("/")
+    for segment in text.split("/") { if segment == ".." || segment == "." || segment == "" { climbs = true } }
+    let accepted = (try RepoPath.new(text)) is .Ok(_)
+    assert !(accepted && climbs)
 }
 
 test "a path names its file and extension" {

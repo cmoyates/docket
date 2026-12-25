@@ -9,6 +9,7 @@ const MAX_FINDINGS: u64 = 200
 
 /// One of Docket's own texts broke a text rule. Text from the change is made presentable first, so
 /// it can't.
+@derive(Copy)
 struct Unusable {}
 
 fn reference(text: str) -> domain.ProviderRef fails { Unusable } {

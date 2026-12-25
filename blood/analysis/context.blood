@@ -17,6 +17,7 @@ const MAX_UNENDED_KEY_LINES: u32 = 400
 pub struct ProviderContext { pub files: Vec<domain.FileContext>, pub redacted_lines: u64 }
 
 /// How much more may be sent, and how many lines were replaced so far.
+@derive(Copy)
 priv struct Allowance { bytes: u64, redacted: u64 }
 
 /// Selects the context for a change.

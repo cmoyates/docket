@@ -87,6 +87,9 @@ test "an endless line is cut off at the limit" {
     }
 }
 
+/// These tests run a real process, so they wait in real time.
+priv fn pause() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(5)) }
+
 test "a process that ignores everything is killed" {
     provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
@@ -98,13 +101,13 @@ test "a process that ignores everything is killed" {
         let (review_id, run_id) = (domain.ReviewId.new("review_1")?, domain.RunId.new("run_1")?)
         let start = std.sys.Clock.now()
         let session = provider.start(change, review_id, run_id, milliseconds(start))
-        while !(std.sys.Fs.exists(pid_file) ?? false) && milliseconds(start).value < 5_000 { std.sys.Clock.sleep(std.time.millis(5)) }
+        while !(std.sys.Fs.exists(pid_file) ?? false) && milliseconds(start).value < 5_000 { pause() }
         let _ = session.poll(change, milliseconds(start))
         let cancelled = milliseconds(start)
         session.cancel(cancelled)
         let in_time = milliseconds(start).value - cancelled.value < 100
         let was_leaving = session.is_leaving(cancelled)
-        while session.is_leaving(milliseconds(start)) { std.sys.Clock.sleep(std.time.millis(5)) }
+        while session.is_leaving(milliseconds(start)) { pause() }
         session.close()
         // Cancelling doesn't wait for the process, which gets its time and is then killed.
         assert in_time && was_leaving
