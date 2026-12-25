@@ -77,22 +77,6 @@ test "an orchestrator in TypeScript runs in Bun, any other by itself" {
     assert program.program == "dist/orchestrator" && program.arguments.is_empty()
 }
 
-test "a model on this computer is handed to the orchestrator" {
-    assert problem_with(["--model", "small"]) == Option<InvalidOptions>.Some(.ModelWithoutOrchestrator)
-    let options = parse(["--orchestrator", "dist/orchestrator", "--model", "small"])?
-    assert orchestrator_command("dist/orchestrator", options.model, "/data").arguments == ["local", "http://127.0.0.1:11434", "small", "/data/answers.sqlite"]
-    let elsewhere = parse(["--orchestrator", "x.ts", "--model", "small", "--model-server", "http://127.0.0.1:1234"])?
-    assert orchestrator_command("x.ts", elsewhere.model, "/data").arguments == ["--no-env-file", "--config=/dev/null", "x.ts", "local", "http://127.0.0.1:1234", "small", "/data/answers.sqlite"]
-}
-
-test "a model in the cloud is handed over as one" {
-    let options = parse(["--orchestrator", "x", "--model", "Big:Cloud"])?
-    assert orchestrator_command("x", options.model, "/data").arguments[0] == "cloud"
-    assert provider_for(options).sends_code_to == .Some("Big:Cloud, through Ollama's cloud")
-    let local = parse(["--orchestrator", "x", "--model", "cloudy"])?
-    assert provider_for(local).sends_code_to.is_none()
-}
-
 test "a company's model gets its own key, and code only after a question" {
     let options = parse(["--orchestrator", "x", "--model", "claude-sonnet-5-6", "--provider", "anthropic"])?
     let command = orchestrator_command("x", options.model, "/data")
@@ -103,9 +87,9 @@ test "a company's model gets its own key, and code only after a question" {
     assert orchestrator_command("x", other.model, "/data").arguments[0] == "openai"
     assert orchestrator_command("x", other.model, "/data").secret == .Some("OPENAI_API_KEY")
     assert orchestrator_command("x", .None, "/data").secret.is_none()
-    assert problem_with(["--provider", "openai"]) == Option<InvalidOptions>.Some(.ProviderWithoutModel)
-    let both = ["--orchestrator", "x", "--model", "m", "--provider", "openai", "--model-server", "http://127.0.0.1:1"]
-    assert problem_with(both) == Option<InvalidOptions>.Some(.ServerOfProvider)
+    let halves: Vec<Vec<str>> = [["--provider", "openai"], ["--orchestrator", "x", "--model", "m"]]
+    for half in halves { assert problem_with(half) == Option<InvalidOptions>.Some(.ProviderAndModel) }
+    assert problem_with(["--provider", "openai", "--model", "m"]) == Option<InvalidOptions>.Some(.ModelWithoutOrchestrator)
 }
 
 test "a company's model doesn't start without its key" {

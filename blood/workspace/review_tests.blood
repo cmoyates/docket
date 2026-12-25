@@ -468,7 +468,7 @@ test "code goes elsewhere only after the reviewer was told what and agreed" {
     provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
-        let remote = analysis.Provider { source: .Checks, sends_code_to: .Some("big:cloud") }
+        let remote = analysis.Provider { source: .Checks, sends_code_to: .Some("claude-sonnet-5-6, by Anthropic") }
         let model = Model.open(folder.path(), remote, at(0))?
         defer model.close()
         model.dispatch(.OpenDemo)
@@ -477,7 +477,7 @@ test "code goes elsewhere only after the reviewer was told what and agreed" {
         assert review(model)?.status == "New"
         model.dispatch(.StartAnalysis)
         let .Some(question) = review(model)?.consent else { fail NothingSelected {} }
-        assert question.recipient == "big:cloud"
+        assert question.recipient == "claude-sonnet-5-6, by Anthropic"
         assert question.sent.contains("src/api/projects.ts")
         assert question.withheld == ["assets/logo.bin"]
         assert review(model)?.status == "New" && !model.workspace.is_busy()

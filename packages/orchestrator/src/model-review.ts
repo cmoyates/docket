@@ -93,10 +93,7 @@ const proposalsFor = (part: Part, partIndex: number, findings: readonly ModelFin
 
 /** The findings in an answer, or nothing if it can't be read. */
 const findingsIn = (answer: string) =>
-  // Models in the cloud are not held to the form, and some put a fence around the JSON.
-  Schema.decodeEffect(Schema.fromJsonString(ModelAnswer))(
-    answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1),
-  ).pipe(
+  Schema.decodeEffect(Schema.fromJsonString(ModelAnswer))(answer).pipe(
     Effect.map(({ findings }) => findings),
     Effect.catchTag("SchemaError", () => Effect.undefined),
   );

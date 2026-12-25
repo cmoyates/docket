@@ -11,7 +11,7 @@ import type { AnswerCache } from "./answer-cache.ts";
 import { INSTRUCTIONS, ModelAnswer, rejected, reviewWith } from "./model-review.ts";
 import { AnalysisProvider, ProviderFailure } from "./provider.ts";
 
-/** These models read far more than one on this computer. */
+/** About how much of a change is one question. */
 const PART_CHARACTERS = 40_000;
 /** Room for the model's thoughts and its answer. Without a limit, some may use far more. */
 const MAX_ANSWER_TOKENS = 16_000;

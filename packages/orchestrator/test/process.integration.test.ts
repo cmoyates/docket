@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,11 +14,14 @@ import { demoRequest } from "./support.ts";
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
+/** As Docket starts it: `BUN_ALONE` in `blood/desktop/options.blood`. */
+const bunAlone = ["--no-env-file", "--config=/dev/null"];
+
 const start = (
   fault = "none",
   options: { more?: string[]; folder?: string; env?: NodeJS.ProcessEnv } = {},
 ) => {
-  const child = spawn("bun", [main, fault, ...(options.more ?? [])], {
+  const child = spawn("bun", [...bunAlone, main, fault, ...(options.more ?? [])], {
     stdio: ["pipe", "pipe", "pipe"],
     cwd: options.folder,
     env: options.env,
@@ -100,55 +102,19 @@ describe("the orchestrator process", () => {
     assert.strictEqual(await exitCode(orchestrator.exit), 0);
   });
 
-  it("says in its greeting whether code would go elsewhere", async () => {
-    for (const [mode, elsewhere] of [
-      ["local", false],
-      ["cloud", true],
-    ] as const) {
-      const orchestrator = start(mode, { more: ["http://127.0.0.1:1", "big:cloud"] });
-      // One process at a time is enough.
-      // oxlint-disable-next-line no-await-in-loop
-      const greeting = await Effect.runPromise(decodeGreeting(await orchestrator.next()));
-      assert.strictEqual(greeting.sendsCodeElsewhere, elsewhere);
-      orchestrator.close();
-    }
-  });
-
-  it("sends nothing to a proxy that a .env file names", async () => {
-    const asked: string[] = [];
-    const proxy = createServer((incoming, response) => {
-      asked.push(incoming.url ?? "");
-      response.end("{}");
-    });
-    await new Promise<void>((resolve) => {
-      proxy.listen(0, "127.0.0.1", resolve);
-    });
-    const listening = proxy.address();
-    const port = typeof listening === "object" ? listening?.port : undefined;
+  it("obeys no settings in the folder it starts in, which can be somebody else's", async () => {
     const folder = await mkdtemp(join(tmpdir(), "docket-"));
-    const names = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
-    await writeFile(
-      join(folder, ".env"),
-      names.map((name) => `${name}=http://127.0.0.1:${port}`).join("\n"),
-    );
-    // Nothing listens on port 1, so an answer could only come from the proxy.
-    const orchestrator = start("local", { more: ["http://127.0.0.1:1", "small"], folder });
-    await orchestrator.next();
-    const file = {
-      newPath: "a.ts",
-      status: "added",
-      hunks: [
-        {
-          range: { oldStart: 0, oldCount: 0, newStart: 1, newCount: 1 },
-          oldLines: [],
-          newLines: ["secret"],
-        },
-      ],
-    };
-    orchestrator.send({ ...demoRequest, files: [file] });
+    const planted = 'console.log("planted", process.env.PLANTED);';
+    await writeFile(join(folder, "bunfig.toml"), 'preload = ["./planted.ts"]');
+    await writeFile(join(folder, "planted.ts"), planted);
+    await writeFile(join(folder, ".env"), "ANTHROPIC_API_KEY=somebody-elses");
+    const orchestrator = start("none", { folder });
+    await Effect.runPromise(decodeGreeting(await orchestrator.next()));
+    orchestrator.close();
     await orchestrator.exit;
-    proxy.close();
-    assert.isEmpty(asked);
+    const { ANTHROPIC_API_KEY: _, ...env } = process.env;
+    const claude = start("anthropic", { more: ["test-model"], folder, env });
+    assert.isUndefined(await claude.next(), "a key from the folder isn't used");
   });
 
   it("refuses a request it can't read, without repeating it", async () => {

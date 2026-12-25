@@ -6,28 +6,29 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Redacted, Stream } from "effect";
 
 import { noCache, openAnswerCache } from "../src/answer-cache.ts";
+import { partsOf } from "../src/change-parts.ts";
 import { layerCloudProvider } from "../src/cloud-provider.ts";
 import type { Company } from "../src/cloud-provider.ts";
+import type { AnalyzeRequest } from "../src/provider.ts";
 import { runAnalysis } from "../src/run-analysis.ts";
 import { demoRequest, file } from "./support.ts";
 
+const request: AnalyzeRequest = { ...demoRequest, files: [file("src/a.ts", 4)] };
 const KEY = "stand-in-that-must-not-leak";
 
-const review = JSON.stringify({
-  findings: [
-    {
-      title: "The owner check is gone",
-      category: "security",
-      severity: "high",
-      confidence: 90,
-      claim: "Anyone can change a project.",
-      howToCheck: "Call it as someone else.",
-      side: "new",
-      startLine: 22,
-      endLine: 23,
-    },
-  ],
-});
+const finding = {
+  title: "The owner check is gone",
+  category: "security",
+  severity: "high",
+  confidence: 90,
+  claim: "Anyone can change a project.",
+  howToCheck: "Call it as someone else.",
+  side: "new",
+  startLine: 22,
+  endLine: 23,
+};
+const reviewWith = (findings: readonly unknown[]) => JSON.stringify({ findings });
+const review = reviewWith([finding]);
 
 const anthropicAnswer = (text: string) => ({
   id: "msg_1",
@@ -130,8 +131,8 @@ const standIn = (...replies: readonly Reply[]) =>
   );
 
 /** Everything one run sends, decoded as strictly as Docket decodes it. */
-const run = (company: Company, apiUrl: string, cache = noCache) =>
-  runAnalysis({ ...demoRequest, files: [file("src/a.ts", 4)] }).pipe(
+const run = (company: Company, apiUrl: string, cache = noCache, what = request) =>
+  runAnalysis(what).pipe(
     Stream.mapEffect((event) => decodeProviderEvent(event)),
     Stream.runCollect,
     Effect.map((events) => Array.from(events)),
@@ -276,4 +277,91 @@ describe("a cloud model", () => {
         );
       }),
   );
+
+  it.live("cites the lines it was shown, and no others", () =>
+    Effect.gen(function* () {
+      const elsewhere = { ...finding, confidence: 250, startLine: 500, endLine: 501 };
+      const { apiUrl, asked } = yield* standIn({
+        body: anthropicAnswer(reviewWith([finding, elsewhere])),
+      });
+      const events = yield* run("anthropic", apiUrl);
+      const evidence = events.filter((event) => event.kind === "evidence.proposed");
+      assert.deepStrictEqual(
+        evidence.map(({ payload }) => payload),
+        [
+          {
+            evidenceRef: "evidence-0-0",
+            path: "src/a.ts",
+            side: "new",
+            lines: { startLine: 22, endLine: 23 },
+          },
+        ],
+      );
+      const found = events.filter((event) => event.kind === "finding.proposed");
+      assert.deepStrictEqual(
+        found.map(({ payload }) => payload.evidenceRefs),
+        [["evidence-0-0"], []],
+      );
+      assert.strictEqual(found[1]?.payload.confidence, 100);
+      assert.include(asked[0]?.body, "22| new 1");
+      assert.include(asked[0]?.body, "12| old 1");
+    }),
+  );
+
+  it.live("asks only about what is new, also for another review", () =>
+    Effect.gen(function* () {
+      const cache = yield* openAnswerCache(":memory:");
+      const { apiUrl, asked } = yield* standIn({ body: anthropicAnswer(review) });
+      yield* run("anthropic", apiUrl, cache);
+      const files = [...request.files, file("src/b.ts", 2)];
+      yield* run("anthropic", apiUrl, cache, { ...request, reviewId: "review_2", files });
+      assert.lengthOf(asked, 2);
+      assert.include(asked[1]?.body, "src/b.ts");
+      const broken = yield* openAnswerCache("/no/such/folder/answers.sqlite");
+      yield* run("anthropic", apiUrl, broken);
+      assert.lengthOf(asked, 3, "without a cache it asks");
+    }),
+  );
+
+  it.live("says which lines were too long to show whole", () =>
+    Effect.gen(function* () {
+      const { apiUrl, asked } = yield* standIn({ body: anthropicAnswer(reviewWith([])) });
+      const long = file("src/a.ts", 1);
+      const newLines = [`${"x".repeat(5000)}evil()`];
+      const hunks = long.hunks.map((hunk) => ({ ...hunk, newLines }));
+      const files = [{ ...long, hunks }];
+      const events = yield* run("anthropic", apiUrl, noCache, { ...request, files });
+      assert.include(failureOf(events)?.message, "src/a.ts:21");
+      assert.include(asked[0]?.body, "[the rest of this line is not shown]");
+    }),
+  );
+
+  it.live("never asks much at once, however long the lines are", () =>
+    Effect.gen(function* () {
+      const { apiUrl, asked } = yield* standIn({ body: anthropicAnswer(reviewWith([])) });
+      const wide = file("src/a.ts", 1);
+      const newLines = Array.from({ length: 60 }, (_, index) => `line${index};${"x".repeat(1900)}`);
+      const hunks = wide.hunks.map((hunk) => ({
+        ...hunk,
+        range: { ...hunk.range, newCount: newLines.length },
+        newLines,
+      }));
+      const files = [{ ...wide, hunks }];
+      yield* run("anthropic", apiUrl, noCache, { ...request, files });
+      const bodies = asked.map(({ body }) => body);
+      assert.isAbove(bodies.length, 1);
+      assert.isBelow(Math.max(...bodies.map((body) => body.length)), 50_000);
+      const everything = bodies.join("");
+      for (const [index] of newLines.entries()) {
+        assert.include(everything, `${21 + index}| line${index};`);
+      }
+    }),
+  );
+
+  it("reads a large change in parts that keep their line numbers", () => {
+    const parts = partsOf([file("src/a.ts", 250), file("src/b.ts", 3)], 8000);
+    const starts = parts.flatMap(({ hunks }) => hunks.map(({ range }) => range.newStart));
+    assert.deepStrictEqual(starts, [21, 121, 221, 21]);
+    assert.strictEqual(parts.at(-1)?.file.newPath, "src/b.ts");
+  });
 });

@@ -4,39 +4,69 @@ A native, local-first app for reviewing a change: what changed, what might be wr
 
 ![The demo review: what changed, with the findings about each change](docs/docket/images/demo-review.png)
 
-**Status:** early, and not released. It is being rewritten from Rust to [Blood](https://github.com/anomalyco/blood); both versions are here, and new work goes into the Blood one. See `docs/docket/implementation-progress.md`.
+**Status:** early, and not released. It is being rewritten from Rust to [Blood](https://github.com/anomalyco/blood); both versions are here, and new work goes into the Blood one. `just dev-desktop` opens the Rust one, which has no pull requests and no models. See `docs/docket/implementation-progress.md`.
 
-## Run it
+## Get set up
 
-You need macOS on Apple Silicon, Blood, Rust through rustup, Bun, Node 24, `just` and Git. Linux builds and runs the tests and the headless tools.
+You need a Mac with Apple Silicon. On Linux, only the tests and the headless tools work.
+
+1. **Install the basics,** if you don't have them:
+   - Apple's command line tools, which include Git: `xcode-select --install`
+   - [Rust](https://rustup.rs), [Bun](https://bun.sh) 1.4.5 or newer, and [Node](https://nodejs.org) 24 or newer
+   - [`gh`](https://cli.github.com), signed in with `gh auth login`, if you want to review pull requests from GitHub
+
+2. **Get Docket and its tools.** They go into the project folder, not into your system.
+
+   ```sh
+   git clone https://github.com/cmoyates/docket.git
+   cd docket
+   scripts/bootstrap-tools.sh              # just, Blood and the other pinned tools, in .tools/bin
+   export PATH="$PWD/.tools/bin:$PATH"     # for this terminal
+   just setup                              # dependencies and Git hooks
+   just doctor                             # says what is missing, if anything
+   ```
+
+3. **Open the demo,** a made-up pull request. It needs no account, key or network.
+
+   ```sh
+   just dev-blood --demo
+   ```
+
+   Press `s` to analyze it, `j` and `k` to move through the findings, `a` or `r` to accept or reject one, and `⌘K` for everything else. All keys are in [`docs/docket/keyboard.md`](docs/docket/keyboard.md).
+
+## Review something of yours
 
 ```sh
-just setup
-just dev-blood                                                      # the inbox
-just dev-blood --demo                                               # a synthetic pull request
-just dev-blood --repository ~/code/project --head my-branch         # a change of yours, against main
-just dev-blood --pull-request owner/repository#12                   # from GitHub, with your own `gh`
+just dev-blood --repository ~/code/project --head my-branch     # a branch, compared with main
+just dev-blood --pull-request owner/repository#12               # a pull request from GitHub
+just dev-blood                                                  # the reviews you have
 ```
 
-`just dev-desktop` opens the Rust version, which has no pull requests and no models.
+Add `--target BRANCH` if the branch isn't meant for `main`. `target/blood/docket` is the built program, and takes the same options.
 
-### With a model
+### With Claude or OpenAI
 
-Docket finds some problems without a model. To ask one, add `--orchestrator packages/orchestrator/src/main.ts` and one of these:
+Without a model, Docket runs a few checks of its own. To have a model review the change:
 
-```sh
---model claude-sonnet-5-6 --provider anthropic      # needs ANTHROPIC_API_KEY in the environment
---model gpt-6-sol --provider openai                 # needs OPENAI_API_KEY in the environment
---model qwen3                                       # on this computer, in Ollama, LM Studio or llama.cpp
-```
+1. Create an API key at [Anthropic](https://platform.claude.com) or [OpenAI](https://platform.openai.com). Reviews are charged to that account, and Docket doesn't show the cost.
+2. Put the key in the environment. This way it doesn't end up in your shell's history:
 
-The first two cost money, and Docket doesn't show how much.
+   ```sh
+   read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # or OPENAI_API_KEY; paste it, then Return
+   ```
 
-Keys are listed in `docs/docket/keyboard.md`.
+3. Name the company and the model:
+
+   ```sh
+   just dev-blood --demo --orchestrator packages/orchestrator/src/main.ts \
+     --provider anthropic --model claude-sonnet-5-6           # or: --provider openai --model gpt-6-sol
+   ```
+
+4. Press `s`. Docket shows what it would send and to whom, and sends it only if you agree.
 
 ## What happens to your code
 
-- It stays on this machine, unless you choose a model that runs elsewhere. Then Docket says which files and lines it would send, and to whom, and sends nothing until you agree. That counts for one repository and one model, and the command palette takes it back.
+- It stays on this machine, unless you choose a model of Anthropic or OpenAI. Then Docket says which files and lines it would send, and to whom, and sends nothing until you agree. That counts for one repository and one model, and the command palette takes it back.
 - Files named like credentials are never sent, and lines that look like secrets are replaced. That works by patterns, which can miss some.
 - Docket reads your repository with Git and never writes to it, and it changes nothing on GitHub.
 - Reviews, findings and decisions are kept in SQLite files in `~/.docket`, readable by you only and not encrypted. So are downloaded pull requests with their code, and a model's answers, so that both open without a network. Delete a review with `x` in the inbox, or everything by deleting the folder.
@@ -50,6 +80,8 @@ Keys are listed in `docs/docket/keyboard.md`.
 | "the review database was made by a newer Docket"             | Update Docket. The database was not touched                                           |
 | "The branch has new commits"                                 | Load the new version. Your decisions are kept                                         |
 | "The repository or these commits can't be read"              | The findings and decisions are still there. The source comes back with the repository |
+| "that model needs your API key in the environment"           | Set the key in the same terminal, as above                                            |
+| "… didn't accept the API key"                                | Check the key, and that its account may use the model                                 |
 | "The provider stopped answering", or another failed analysis | Analyze again, or go on by hand                                                       |
 
 ## Licence

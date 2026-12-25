@@ -15,8 +15,8 @@ A review should open in an instant and without a network, also when it is about 
 
 ## Decision: models
 
-- Without `--model`, nothing leaves this computer.
-- A model runs on this computer (Ollama, LM Studio or llama.cpp), in Ollama's cloud, at Anthropic or at OpenAI.
+- Without `--provider` and `--model`, no code leaves this computer.
+- A model is one of Anthropic's or OpenAI's. Models on this computer, through Ollama and the like, were built first and taken out again: two companies are enough for now, and that code needed its own checks that a model which looks local is.
 - Anthropic and OpenAI are reached through `@effect/ai-anthropic` and `@effect/ai-openai`. They match the Effect version that the orchestrator is written in, so there is no second way to handle failures, time limits and schemas, as Vercel's AI SDK would bring.
 - Before code leaves this computer, Docket names the model, its company, the files, the number of lines and what is kept back. The answer counts for one repository and one model, and can be taken back.
 - The API key comes from the environment. Only the chosen company's reaches the orchestrator. It is never an argument, never logged and never stored.

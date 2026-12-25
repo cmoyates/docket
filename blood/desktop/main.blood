@@ -51,7 +51,7 @@ priv fn provider_for(options: Options) -> analysis.Provider {
         .Some(file) => .Orchestrator(orchestrator_command(file, options.model, options.data_folder))
         .None => .Local(analysis.Mock { behavior: options.mock, pace: MOCK_PACE })
     }
-    let recipient: Option<str> = if options.model is .Some(model) { model.recipient() } else { .None }
+    let recipient: Option<str> = if options.model is .Some(model) { .Some(model.recipient()) } else { .None }
     analysis.Provider { source: move source, sends_code_to: move recipient }
 }
 

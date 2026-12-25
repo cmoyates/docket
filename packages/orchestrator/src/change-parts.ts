@@ -4,7 +4,7 @@ const MAX_LINES_AT_ONCE = 100;
 const MAX_LINE_CHARACTERS = 2000;
 /** Room for a line's number. */
 const LINE_LABEL_CHARACTERS = 8;
-/** What a hunk is cut into at most, so that it fits in the smallest part. */
+/** What a hunk is cut into at most, so that its pieces fill the parts well. */
 const MAX_HUNK_CHARACTERS = 8000;
 
 type FileContext = AnalyzeRequest["files"][number];
