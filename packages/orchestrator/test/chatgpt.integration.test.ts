@@ -10,7 +10,13 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Redacted, Schema, Stream } from "effect";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
-import { accessToken, PLAN_SCOPE, readAccount, writeAccount } from "../src/chatgpt-account.ts";
+import {
+  accessToken,
+  listModels,
+  PLAN_SCOPE,
+  readAccount,
+  writeAccount,
+} from "../src/chatgpt-account.ts";
 import type { Account, Addresses } from "../src/chatgpt-account.ts";
 import { signIn, signOut } from "../src/chatgpt-sign-in.ts";
 import { layerCloudProvider } from "../src/cloud-provider.ts";
@@ -29,6 +35,7 @@ interface Behavior {
   /** Signs with a key that OpenAI doesn't publish. */
   forged?: boolean;
   denied?: boolean;
+  models?: unknown;
   /** The answer to a renewal. */
   renewal?: { status: number; body: unknown };
 }
@@ -97,20 +104,26 @@ const signInServer = (behavior: Behavior = {}) =>
           ? { status: 200, body: await tokens(form) }
           : { status: 400, body: { error: "invalid_grant" } };
       };
+      const authorize = (searchParams: URLSearchParams, response: ServerResponse) => {
+        asked.push(searchParams);
+        const back = new URL(searchParams.get("redirect_uri") ?? "");
+        back.search = new URLSearchParams({
+          state: searchParams.get("state") ?? "",
+          ...(behavior.denied === true
+            ? { error: "access_denied" }
+            : { code: "a-code", client_id: CLIENT }),
+        }).toString();
+        response.writeHead(302, { location: back.href }).end();
+      };
       const respond = async (incoming: IncomingMessage, response: ServerResponse) => {
         const { pathname, searchParams } = new URL(incoming.url ?? "/", "http://127.0.0.1");
         if (pathname === "/authorize") {
-          asked.push(searchParams);
-          const back = new URL(searchParams.get("redirect_uri") ?? "");
-          back.search = new URLSearchParams({
-            state: searchParams.get("state") ?? "",
-            ...(behavior.denied === true
-              ? { error: "access_denied" }
-              : { code: "a-code", client_id: CLIENT }),
-          }).toString();
-          response.writeHead(302, { location: back.href }).end();
+          authorize(searchParams, response);
         } else if (pathname === "/keys") {
           response.end(JSON.stringify({ keys: [key] }));
+        } else if (pathname === "/models") {
+          const allowed = incoming.headers.authorization === "Bearer old";
+          response.writeHead(allowed ? 200 : 401).end(JSON.stringify(behavior.models ?? {}));
         } else if (pathname === "/revoke") {
           forms.push(await readForm(incoming));
           response.end();
@@ -134,6 +147,7 @@ const signInServer = (behavior: Behavior = {}) =>
         token: `${base}/token`,
         revoke: `${base}/revoke`,
         keys: `${base}/keys`,
+        models: `${base}/models`,
       };
       const path = join(await mkdtemp(join(tmpdir(), "docket-")), "home", "chatgpt.json");
       return { addresses, asked, forms, path, server };
@@ -263,6 +277,20 @@ describe("the token for a ChatGPT plan", () => {
       const failure = yield* Effect.flip(accessToken(path, addresses));
       assert.include(failure.message, "invalid_grant");
       assert.notInclude(failure.message, "old-refresh");
+    }),
+  );
+
+  it.live("finds the models that the plan offers", () =>
+    Effect.gen(function* () {
+      const models = [
+        { slug: "gpt-new", visibility: "list", display_name: "New" },
+        { slug: "gpt-internal", visibility: "hide" },
+        { slug: "\u001B[31mred", visibility: "list" },
+        { slug: "gpt-old", visibility: "list" },
+      ];
+      const { addresses, path } = yield* signInServer({ models: { models } });
+      yield* writeAccount(path, signedIn(60));
+      assert.deepStrictEqual(yield* listModels(path, addresses), ["gpt-new", "gpt-old"]);
     }),
   );
 

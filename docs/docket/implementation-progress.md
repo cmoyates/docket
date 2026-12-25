@@ -6,7 +6,7 @@ Branch `feat/blood-rewrite`. Decisions: ADRs 0012 and 0013. Checked on one Mac (
 
 - **Ported:** every Rust crate, with the same digests, identifiers, JSON and database schema, and the whole interface: inbox, breakdown, diff, findings, panel, activity, comment preview, command palette. New is the decision queue on the left of every screen.
 - **Used by hand in a real window,** on the demo only: an analysis, decisions, a note, the diff with a selection dragged over code, and a restart that kept the review.
-- **Added since:** pull requests from GitHub, kept to be read offline; models of Anthropic and OpenAI, with a question before code is sent; a store of their answers; Blood's own SQLite. See ADR 0014.
+- **Added since:** pull requests from GitHub, kept to be read offline; models of Anthropic and OpenAI, with a question before code is sent; a store of their answers; Blood's own SQLite. See ADR 0014. A ChatGPT plan can be used in place of an API key (ADR 0015); **nobody has signed in with a real account yet**.
 - **Tried on a Mac:** the Rust and the Blood version read each other's database. A change of 200 files and 20,000 lines opens in about a second, and an arrow key takes about 10 ms. The orchestrator with the mock provider gives its four findings in the window and leaves no process behind.
 - **Tried with models:** pretend servers for each. The real Anthropic and OpenAI refused a made-up key, and Docket said so. **No real model has reviewed anything yet.**
 - **Not done:** the cost of a review, right-click, selecting text outside the diff, following a change of the system's appearance, `bench-review`, packaging and signing.

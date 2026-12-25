@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 
 import { Effect } from "effect";
 
-import { accountPath } from "./chatgpt-account.ts";
+import { accountPath, listModels } from "./chatgpt-account.ts";
 import { signIn, signOut } from "./chatgpt-sign-in.ts";
 import { rejected } from "./model-review.ts";
 
@@ -43,6 +43,13 @@ const enter = Effect.fnUntraced(function* (another: boolean) {
   const name = yield* signIn({ path, open: openInBrowser });
   yield* say(
     `Signed in as ${name}. Reviews with \`--provider chatgpt\` now use your ChatGPT plan.\nSee and limit what Docket uses at https://chatgpt.com/settings/usage`,
+  );
+  // Without the list the reviewer is signed in all the same.
+  const models = yield* listModels(path).pipe(Effect.orElseSucceed(() => []));
+  yield* say(
+    models.length > 0
+      ? `Models for \`--model\`: ${models.join(", ")}`
+      : "OpenAI didn't say which models your plan offers.",
   );
 });
 

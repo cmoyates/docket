@@ -34,7 +34,18 @@ Added with pull requests and models ([ADR 0014](../decisions/0014-local-first-wi
 | 19  | A repository under review configures Bun, and so runs its code | Bun reads no `.env` and no `bunfig.toml`, both as a script and in the build                                                                     | "obeys no settings in the folder it starts in"; the build was tried by hand               |
 | 20  | A pull request makes `gh` or `git` do more than read           | Fixed commands with a cleared environment, no hooks, none of the reviewer's Git settings, and limits on size and time                           | `github/download_tests.blood`                                                             |
 
+Added with the sign-in to ChatGPT ([ADR 0015](../decisions/0015-sign-in-with-chatgpt.md)). The tests are in `chatgpt.integration.test`:
+
+| #   | Risk                                                                    | Control                                                                                                                       | Test                                                                    |
+| --- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 21  | Another page or program finishes the sign-in with an account of its own | The way back is on 127.0.0.1 and needs this attempt's random state. PKCE, a nonce and OpenAI's signature tie the tokens to it | "ignores visitors that don't know the attempt", "keeps nothing after …" |
+| 22  | Another user on the machine reads the tokens                            | The file has mode 0600 and is replaced in one step                                                                            | "registers Docket once, and keeps the tokens for the reviewer only"     |
+| 23  | Two processes renew at once, and OpenAI ends the sign-in                | One renews at a time, and the other takes its result                                                                          | "is renewed before it ends, once for everybody who asks"                |
+| 24  | A review is paid with another account than the reviewer thinks          | Changing accounts takes `--another`                                                                                           | "doesn't change to another account by accident"                         |
+
 ## Residual risk
+
+- **The ChatGPT tokens are not encrypted.** A program that runs as the reviewer can read them. Signing out, or disconnecting Docket in ChatGPT's settings, ends them.
 
 - **Somebody else's computer keeps what it wants.** OpenAI is asked not to store requests; what a company does is up to its terms.
 - **The other orchestrators are trusted.** `--orchestrator FILE` runs any program. Docket believes what it says about sending code.

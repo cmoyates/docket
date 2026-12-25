@@ -1,6 +1,6 @@
 # 14. Everything is kept on this computer, and a model is the reviewer's choice
 
-Status: accepted (2026-12-25). Replaces the model half of [ADR 0009](0009-model-privacy-and-blood-isolation.md).
+Status: accepted (2026-12-25). Replaces the model half of [ADR 0009](0009-model-privacy-and-blood-isolation.md). [ADR 0015](0015-sign-in-with-chatgpt.md) adds a sign-in as another way to reach OpenAI.
 
 ## Context
 

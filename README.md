@@ -44,9 +44,30 @@ just dev-blood                                                  # the reviews yo
 
 Add `--target BRANCH` if the branch isn't meant for `main`. `target/blood/docket` is the built program, and takes the same options.
 
-### With Claude or OpenAI
+### With your ChatGPT plan
 
-Without a model, Docket runs a few checks of its own. To have a model review the change:
+Without a model, Docket runs a few checks of its own. To have a model review the change, you can use a ChatGPT Plus or Pro plan. It needs no API key.
+
+1. Sign in. Your browser opens, and OpenAI asks whether Docket may use your plan. The terminal then lists the models that your plan offers.
+
+   ```sh
+   just sign-in
+   ```
+
+2. Name one of those models:
+
+   ```sh
+   just dev-blood --demo --orchestrator packages/orchestrator/src/main.ts \
+     --provider chatgpt --model gpt-6.1-sol
+   ```
+
+3. Press `s`. Docket shows what it would send and to whom, and sends it only if you agree.
+
+Reviews count against your plan's limits. You can see and limit what Docket uses, or disconnect it, in [ChatGPT's settings](https://chatgpt.com/settings/usage). `just sign-out` signs you out, and `just sign-in --another` changes to another account. This is a preview of OpenAI's, [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source), and can change.
+
+### With an API key from Anthropic or OpenAI
+
+Claude always needs an API key: Docket has no sign-in for Claude plans.
 
 1. Create an API key at [Anthropic](https://platform.claude.com) or [OpenAI](https://platform.openai.com). Reviews are charged to that account, and Docket doesn't show the cost.
 2. Put the key in the environment. This way it doesn't end up in your shell's history:
@@ -70,6 +91,7 @@ Without a model, Docket runs a few checks of its own. To have a model review the
 - Files named like credentials are never sent, and lines that look like secrets are replaced. That works by patterns, which can miss some.
 - Docket reads your repository with Git and never writes to it, and it changes nothing on GitHub.
 - Reviews, findings and decisions are kept in SQLite files in `~/.docket`, readable by you only and not encrypted. So are downloaded pull requests with their code, and a model's answers, so that both open without a network. Delete a review with `x` in the inbox, or everything by deleting the folder.
+- If you signed in with ChatGPT, `~/.docket/chatgpt.json` holds the tokens, readable by you only and not encrypted. Treat it like a password. Docket doesn't see your ChatGPT password or conversations.
 - The log holds identifiers and event names, and no code, paths or titles. `just dev-blood --diagnostics` prints a report to read before you share it.
 
 ## When something goes wrong
@@ -82,6 +104,8 @@ Without a model, Docket runs a few checks of its own. To have a model review the
 | "The repository or these commits can't be read"              | The findings and decisions are still there. The source comes back with the repository |
 | "that model needs your API key in the environment"           | Set the key in the same terminal, as above                                            |
 | "… didn't accept the API key"                                | Check the key, and that its account may use the model                                 |
+| "Docket isn't signed in to ChatGPT"                          | Run `just sign-in`                                                                    |
+| "… your ChatGPT plan, or Docket's share of it, is used up"   | Wait for the limit to reset, raise Docket's share in ChatGPT's settings, or use a key |
 | "The provider stopped answering", or another failed analysis | Analyze again, or go on by hand                                                       |
 
 ## Licence
