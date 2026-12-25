@@ -11,7 +11,7 @@ use super::widgets::{
 };
 use super::{breakdown, panel};
 use crate::app::{HostState, NOTE_FIELD};
-use crate::diff;
+use crate::{columns, diff};
 
 pub(crate) fn view(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
     let mut screen = col().w_full().h_full().child(header(state, review, kit));
@@ -43,16 +43,18 @@ pub(crate) fn view(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
         ReviewView::Breakdown => (
             workspace.child(middle("breakdown-pane").child(breakdown::view(review, kit))),
             "⌘/Ctrl+K commands · ↑/↓ change · j/k finding · Return code · a accept · r reject · \
-             i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · Esc reviews",
+             i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · q queue · Esc reviews",
         ),
         ReviewView::Diff => (
-            workspace.child(files(&review.files, kit)).child(
-                middle("diff-pane")
-                    .fill(kit.c.bg_base)
-                    .child(diff::view(state, kit)),
-            ),
+            workspace
+                .children(state.columns().files.then(|| files(&review.files, kit)))
+                .child(
+                    middle("diff-pane")
+                        .fill(kit.c.bg_base)
+                        .child(diff::view(state, kit)),
+                ),
             "⌘/Ctrl+K commands · Esc breakdown · j/k finding · Return evidence · a accept · \
-             r reject · i investigate · u undo · n note · c comment · [ ] files · v split",
+             r reject · i investigate · u undo · n note · c comment · [ ] files · v split · q queue",
         ),
     };
     screen
@@ -173,7 +175,7 @@ fn files(files: &[FileRow], kit: &Kit) -> El {
         .key("files")
         .role("listbox")
         .label("Changed files")
-        .w(280.0)
+        .w(columns::FILES)
         .h_full()
         .padding(12.0)
         .gap(4.0)
@@ -286,7 +288,7 @@ fn side_panel(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
     };
     col()
         .key("side")
-        .w(470.0)
+        .w(columns::PANEL)
         .h_full()
         .fill(kit.c.layer_01)
         .child(tabs)

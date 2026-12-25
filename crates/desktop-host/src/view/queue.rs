@@ -1,6 +1,7 @@
 //! The decision queue, beside every screen: a card for each open review, a line for each
 //! completed one.
 
+use docket_domain::finding::Severity;
 use docket_workspace::{Command, Queue, QueueRow, QueueSection};
 use rune::{El, ScrollSpec, col, oklch, row, text};
 use rune_kit_core::Kit;
@@ -9,8 +10,8 @@ use super::widgets::{detail, heading, severity_colors};
 use crate::app::{HostState, QUEUE, review_key};
 use crate::columns;
 
-/// How many severities fit on a card. The others are counted together.
-const MOST_SEVERITIES: usize = 3;
+/// How many severities fit on a card, if one of them is critical. The others are counted together.
+const MOST_WITH_CRITICAL: usize = 3;
 
 pub(crate) fn view(queue: &Queue, kit: &Kit) -> El {
     let waiting = match queue.undecided {
@@ -21,7 +22,6 @@ pub(crate) fn view(queue: &Queue, kit: &Kit) -> El {
         .key("queue/header")
         .w_full()
         .h(76.0)
-        .shrink_0()
         .px(20.0)
         .gap(8.0)
         .items_center()
@@ -49,7 +49,6 @@ pub(crate) fn view(queue: &Queue, kit: &Kit) -> El {
     col()
         .key("queue/sidebar")
         .w(columns::QUEUE)
-        .shrink_0()
         .h_full()
         .fill(kit.c.layer_01)
         .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
@@ -98,7 +97,11 @@ fn entry(review: &QueueRow, kit: &Kit) -> El {
 }
 
 fn card(review: &QueueRow, kit: &Kit) -> El {
-    let shown = review.undecided.iter().take(MOST_SEVERITIES);
+    let fits = match review.undecided.first() {
+        Some((Severity::Critical, _)) => MOST_WITH_CRITICAL,
+        _ => review.undecided.len(),
+    };
+    let shown = review.undecided.iter().take(fits);
     let mut waiting: Vec<(String, _)> = shown
         .map(|(severity, count)| {
             (
@@ -110,7 +113,7 @@ fn card(review: &QueueRow, kit: &Kit) -> El {
     let others: usize = review
         .undecided
         .iter()
-        .skip(MOST_SEVERITIES)
+        .skip(fits)
         .map(|(_, count)| count)
         .sum();
     if others > 0 {
@@ -142,7 +145,7 @@ fn card(review: &QueueRow, kit: &Kit) -> El {
                         .grow(1.0)
                         .min_w(0.0),
                 )
-                .child(detail(review.aside.clone(), kit).shrink_0()),
+                .child(detail(review.aside.clone(), kit)),
         )
         .child(
             text(review.title.clone())
@@ -181,7 +184,7 @@ fn line(review: &QueueRow, kit: &Kit) -> El {
                         .grow(1.0)
                         .min_w(0.0),
                 )
-                .child(detail(review.aside.clone(), kit).shrink_0()),
+                .child(detail(review.aside.clone(), kit)),
         )
 }
 
@@ -195,7 +198,6 @@ fn tile(repository: &str, kit: &Kit) -> El {
     row()
         .w(14.0)
         .h(14.0)
-        .shrink_0()
         .center()
         .radius(4.0)
         .fill(kit.alpha(color, 0.22))

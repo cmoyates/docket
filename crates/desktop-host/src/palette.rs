@@ -62,8 +62,10 @@ impl HostState {
 
     /// What the open palette lists.
     pub(crate) fn palette_results(&self) -> PaletteResults {
-        match (&self.palette, self.screen()) {
-            (Some(palette), Ok(screen)) => PaletteResults::search(&screen, &palette.search.text),
+        match (&self.palette, &self.docket) {
+            (Some(palette), Ok(model)) => {
+                PaletteResults::search(&model.screen(), &model.queue(), &palette.search.text)
+            }
             _ => PaletteResults::default(),
         }
     }
@@ -121,6 +123,7 @@ impl HostState {
             PaletteAction::Run(command) => self.dispatch(command),
             PaletteAction::WriteNote => self.write_note(tx),
             PaletteAction::ToggleSplit => self.diff.toggle_split(),
+            PaletteAction::ToggleQueue => self.toggle_queue(),
         }
     }
 

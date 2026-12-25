@@ -2,6 +2,7 @@
 //! and keys into its commands.
 
 pub mod app;
+mod columns;
 mod diagnostics;
 mod diff;
 mod journal;

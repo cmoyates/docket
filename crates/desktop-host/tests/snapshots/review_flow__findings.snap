@@ -3,6 +3,11 @@ source: crates/desktop-host/tests/review_flow.rs
 expression: window.outline()
 ---
 window "Docket"
+  heading "Decision queue"
+  status "4 to decide" ["live-polite"]
+  list-box "To decide"
+    label "To decide"
+    list-box-option "project-atlas now Let updateProject change the description 1 high 1 medium 1 low +1" ["selected"]
   button "Reviews"
   heading "Let updateProject change the description"
   label "project-atlas · main 53f616446c → update-project-details c403afba81"
@@ -95,4 +100,4 @@ window "Docket"
         label "Deleting still checks ownership."
         label "  requireOwner(context.session, project, context.now);"
       label "security · 92% by the provider's own estimate · Docket mock 1, prompt fixture-1"
-  label "⌘/Ctrl+K commands · ↑/↓ change · j/k finding · Return code · a accept · r reject · i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · Esc reviews"
+  label "⌘/Ctrl+K commands · ↑/↓ change · j/k finding · Return code · a accept · r reject · i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · q queue · Esc reviews"

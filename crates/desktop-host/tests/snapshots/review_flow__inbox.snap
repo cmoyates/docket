@@ -3,8 +3,13 @@ source: crates/desktop-host/tests/review_flow.rs
 expression: window.outline()
 ---
 window "Docket"
+  heading "Decision queue"
+  status "4 to decide" ["live-polite"]
+  list-box "To decide"
+    label "To decide"
+    list-box-option "project-atlas now Let updateProject change the description 1 high 1 medium 1 low +1" ["unselected"]
   heading "Reviews"
   button "Open the demo review"
   list-box "Reviews" ["clips"]
     list-box-option "Let updateProject change the description project-atlas · 7 files · 4 undecided Ready for review" ["selected"]
-  label "j/k select · Return open · d demo · x delete · ⌘/Ctrl+K commands"
+  label "j/k select · Return open · d demo · x delete · q queue · ⌘/Ctrl+K commands"

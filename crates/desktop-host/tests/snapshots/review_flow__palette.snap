@@ -9,3 +9,4 @@ window "Docket"
       list-box-option "Let updateProject change the description project-atlas · Ready for review · Reviews" ["selected"]
       list-box-option "Open the demo review · Actions" ["unselected"]
       list-box-option "Delete the selected review… Let updateProject change the description · Actions" ["unselected"]
+      list-box-option "Show or hide the decision queue · View" ["unselected"]
