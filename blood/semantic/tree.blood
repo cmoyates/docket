@@ -43,8 +43,9 @@ struct RawNode {
     flags: u32
 }
 
-/// The tree-sitter parser, in C.
-pub extern service Grammars {
+/// The tree-sitter parser, in C. Each call has a parser of its own and keeps nothing, so threads may
+/// share it.
+pub shareable extern service Grammars {
     fn parse(which: u32, text: [u8], mut out: [RawNode]) -> u64 = "docket_tree_parse"
     fn kind_count(which: u32) -> u32 = "docket_tree_kind_count"
     fn field_count(which: u32) -> u32 = "docket_tree_field_count"

@@ -6,7 +6,7 @@ pub linear struct Store { priv database: Database }
 
 /// Creates `folder`, and the folders above it that are missing, so that only their owner can look
 /// inside: the database will name private repositories.
-priv fn create_private_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn create_private_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let missing: Vec<str> = []
     let path = without_final_slash(folder)
     while !path.is_empty() && !std.sys.Fs.exists(path)? {
