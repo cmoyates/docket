@@ -1,0 +1,327 @@
+/// What an analysis provider may tell Docket, and nothing else.
+///
+/// Everything here is untrusted. A provider *proposes*: it names lines, and Docket reads them
+/// itself; it names a finding, and Docket decides its identity and support. Decoding is strict:
+/// unknown kinds, unknown fields and oversized messages are errors, not guesses.
+namespace domain
+
+/// The largest message, in bytes. It bounds what one line of provider output can allocate.
+pub const MAX_MESSAGE_BYTES: u64 = 262_144
+/// The most evidence one finding may cite.
+pub const MAX_EVIDENCE_PER_FINDING: u64 = 32
+/// The most events one run may send.
+pub const MAX_EVENTS_PER_RUN: u32 = 2_000
+
+/// A protocol version, written `major.minor`.
+@derive(Copy, Eq, Show)
+pub struct ProtocolVersion { pub major: u16, pub minor: u16 }
+
+/// The protocol this build speaks. A peer must have the same major version, and a minor version
+/// no newer than this one.
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 }
+
+@derive(Copy, Eq, Show)
+pub struct InvalidProtocolVersion {}
+
+priv fn version_number(part: str) -> u16 fails { InvalidProtocolVersion } {
+    let canonical = part == "0" || !part.starts_with("0")
+    if part.is_empty() || part.len() > 5 || !canonical { fail InvalidProtocolVersion {} }
+    let number: u64 = 0
+    for i in 0..part.len() {
+        let byte = part.byte(i)
+        if byte < '0' || byte > '9' { fail InvalidProtocolVersion {} }
+        number = number * 10 + (byte - '0').to_u64()
+    }
+    if number > 65_535 { fail InvalidProtocolVersion {} }
+    number.to_u16()
+}
+
+pub fn ProtocolVersion.parse(text: str) -> ProtocolVersion fails { InvalidProtocolVersion } {
+    let parts = text.split(".")
+    if parts.len() != 2 { fail InvalidProtocolVersion {} }
+    ProtocolVersion { major: version_number(parts[0])?, minor: version_number(parts[1])? }
+}
+
+pub fn ProtocolVersion.to_text(version: ProtocolVersion) -> str { "${version.major}.${version.minor}" }
+
+/// Whether a build that speaks `own` can read a peer that speaks `peer`.
+pub fn ProtocolVersion.accepts(own: ProtocolVersion, peer: ProtocolVersion) -> bool {
+    own.major == peer.major && peer.minor <= own.minor
+}
+
+impl std.Json for ProtocolVersion {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.to_text(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        if (try ProtocolVersion.parse(text)) is .Ok(version) { return version }
+        fail std.json.Bad { at: start, expected: "ProtocolVersion", found: .Str }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "ProtocolVersion", found: .Missing }
+    }
+}
+
+/// The commits an event is about. Docket drops a run whose commits aren't the ones it asked for.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct SnapshotRef { pub base_sha: ObjectId, pub head_sha: ObjectId }
+
+/// What a run is doing, for the progress line.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Stage { ReadingDiff, CollectingEvidence, Reviewing, ComposingSurface }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Progress { pub stage: Stage, pub completed: u32, pub total: u32 }
+
+/// Lines a provider wants to cite. It can't claim a test result or a tool run: there is no way to
+/// say so.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct EvidenceProposal {
+    pub evidence_ref: ProviderRef
+    pub path: RepoPath
+    pub side: Side
+    pub lines: LineRange
+    /// What the provider believes the lines say. Docket compares it with the real text.
+    @std.Json(omit_empty) pub quote: Option<Prose>
+    @std.Json(omit_empty) pub note: Option<Prose>
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct FindingProposal {
+    pub finding_ref: ProviderRef
+    pub title: Title
+    pub category: FindingCategory
+    pub severity: Severity
+    pub confidence: ConfidencePercent
+    pub claim: Prose
+    @std.Json(omit_empty) pub hypothesis: Option<Prose>
+    /// Evidence proposed earlier in the run, the most important first.
+    pub evidence_refs: Vec<ProviderRef>
+    @std.Json(omit_empty) pub suggested_verification: Option<Prose>
+}
+
+/// A generated panel. The document is opaque JSON text here; the surface catalog validates it.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct SurfaceProposal {
+    pub surface_ref: ProviderRef
+    @std.Json(raw) pub document: str
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Completion { @std.Json(omit_empty) pub usage: Option<Usage> }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Failure { pub category: FailureCategory, pub message: Prose, pub retryable: bool }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Cancellation {}
+
+/// What a provider can say.
+@derive(Eq, Show)
+pub enum EventBody {
+    /// Always first.
+    RunStarted(ProviderIdentity)
+    RunProgress(Progress)
+    EvidenceProposed(EvidenceProposal)
+    FindingProposed(FindingProposal)
+    SurfaceProposed(SurfaceProposal)
+    /// One of the last three is always the last event.
+    RunCompleted(Completion)
+    RunFailed(Failure)
+    RunCancelled(Cancellation)
+}
+
+pub fn EventBody.kind(body: EventBody) -> str {
+    match body {
+        .RunStarted(_) => "run.started"
+        .RunProgress(_) => "run.progress"
+        .EvidenceProposed(_) => "evidence.proposed"
+        .FindingProposed(_) => "finding.proposed"
+        .SurfaceProposed(_) => "surface.proposed"
+        .RunCompleted(_) => "run.completed"
+        .RunFailed(_) => "run.failed"
+        .RunCancelled(_) => "run.cancelled"
+    }
+}
+
+/// Whether the run is over after this event.
+pub fn EventBody.is_terminal(body: EventBody) -> bool { body is .RunCompleted(_) | .RunFailed(_) | .RunCancelled(_) }
+
+/// One message from a provider.
+@derive(Eq, Show)
+pub struct ProviderEvent {
+    pub protocol_version: ProtocolVersion
+    pub event_id: EventId
+    pub review_id: ReviewId
+    pub run_id: RunId
+    /// Counts from 0 without gaps.
+    pub sequence: u32
+    pub snapshot: SnapshotRef
+    pub body: EventBody
+}
+
+/// Why a message was refused. It never repeats the message, which may hold private code.
+@derive(Eq, Show)
+pub enum DecodeError {
+    TooLarge { actual: u64 }
+    MalformedEnvelope { line: u64, column: u64 }
+    UnsupportedVersion { major: u16, minor: u16 }
+    UnknownKind
+    InvalidPayload { kind: str }
+}
+
+pub fn DecodeError.message(error: DecodeError) -> str {
+    match error {
+        .TooLarge(actual) => "the message is ${actual} bytes; the limit is ${MAX_MESSAGE_BYTES}"
+        .MalformedEnvelope { line, column } => "the message is not a JSON envelope (line ${line}, column ${column})"
+        .UnsupportedVersion { major, minor } => "the message speaks protocol ${major}.${minor}, which this build can't read"
+        .UnknownKind => "the message kind is unknown"
+        .InvalidPayload(kind) => "the payload of ${kind} is invalid"
+    }
+}
+
+/// The version alone, read first so a newer peer gets a version error and not a field error.
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct VersionProbe { protocol_version: ProtocolVersion }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct RawEvent {
+    protocol_version: ProtocolVersion
+    event_id: EventId
+    review_id: ReviewId
+    run_id: RunId
+    sequence: u32
+    snapshot: SnapshotRef
+    kind: str
+    @std.Json(raw) payload: str
+}
+
+priv fn malformed(error: std.json.Bad, bytes: [u8]) -> DecodeError {
+    let place = error.location(bytes)
+    .MalformedEnvelope { line: place.line, column: place.column }
+}
+
+priv fn read_payload<T: std.Json>(kind: str, text: str) -> T fails { DecodeError } {
+    try { std.json.decode<T>(text)? } catch { std.json.Bad { .. } => fail .InvalidPayload(kind.clone()) }
+}
+
+priv fn read_body(kind: str, payload: str) -> EventBody fails { DecodeError } {
+    if kind == "run.started" { return .RunStarted(read_payload<ProviderIdentity>(kind, payload)?) }
+    if kind == "run.progress" { return .RunProgress(read_payload<Progress>(kind, payload)?) }
+    if kind == "evidence.proposed" { return .EvidenceProposed(read_payload<EvidenceProposal>(kind, payload)?) }
+    if kind == "finding.proposed" {
+        let finding = read_payload<FindingProposal>(kind, payload)?
+        if finding.evidence_refs.len() > MAX_EVIDENCE_PER_FINDING { fail .InvalidPayload(kind.clone()) }
+        return .FindingProposed(move finding)
+    }
+    if kind == "surface.proposed" { return .SurfaceProposed(read_payload<SurfaceProposal>(kind, payload)?) }
+    if kind == "run.completed" { return .RunCompleted(read_payload<Completion>(kind, payload)?) }
+    if kind == "run.failed" { return .RunFailed(read_payload<Failure>(kind, payload)?) }
+    if kind == "run.cancelled" { return .RunCancelled(read_payload<Cancellation>(kind, payload)?) }
+    fail .UnknownKind
+}
+
+/// Decodes one message, checking size, version, kind and payload in that order.
+pub fn ProviderEvent.decode(bytes: [u8]) -> ProviderEvent fails { DecodeError } {
+    if bytes.len() > MAX_MESSAGE_BYTES { fail .TooLarge(bytes.len()) }
+    let probe = try { std.json.decode_bytes<VersionProbe>(bytes)? } catch { e => fail malformed(e, bytes) }
+    let version = probe.protocol_version
+    if !PROTOCOL_VERSION.accepts(version) {
+        fail .UnsupportedVersion { major: version.major, minor: version.minor }
+    }
+    let raw = try { std.json.decode_bytes<RawEvent>(bytes)? } catch { e => fail malformed(e, bytes) }
+    let body = read_body(raw.kind, raw.payload)?
+    ProviderEvent {
+        protocol_version: raw.protocol_version
+        event_id: raw.event_id.clone()
+        review_id: raw.review_id.clone()
+        run_id: raw.run_id.clone()
+        sequence: raw.sequence
+        snapshot: raw.snapshot.clone()
+        body: move body
+    }
+}
+
+/// The message as one line of JSON.
+pub fn ProviderEvent.encode(event: ProviderEvent) -> str {
+    let payload = match event.body {
+        .RunStarted(identity) => std.json.encode(identity)
+        .RunProgress(progress) => std.json.encode(progress)
+        .EvidenceProposed(evidence) => std.json.encode(evidence)
+        .FindingProposed(finding) => std.json.encode(finding)
+        .SurfaceProposed(surface) => std.json.encode(surface)
+        .RunCompleted(completion) => std.json.encode(completion)
+        .RunFailed(failure) => std.json.encode(failure)
+        .RunCancelled(cancellation) => std.json.encode(cancellation)
+    }
+    std.json.encode(RawEvent {
+        protocol_version: event.protocol_version
+        event_id: event.event_id.clone()
+        review_id: event.review_id.clone()
+        run_id: event.run_id.clone()
+        sequence: event.sequence
+        snapshot: event.snapshot.clone()
+        kind: event.body.kind()
+        payload: move payload
+    })
+}
+
+/// The orchestrator's first line. Nothing is sent to it before this has been checked.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Greeting {
+    pub protocol_version: ProtocolVersion
+    pub provider: Name
+    /// Whether the provider sends what it is given to another machine.
+    pub sends_code_elsewhere: bool
+}
+
+/// Why a file's content is not sent.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Withheld {
+    Binary
+    /// The request had reached its size limit.
+    OverLimit
+    /// The name says that it holds credentials.
+    Credentials
+}
+
+/// One hunk, with both sides' lines. Lines that look like secrets are replaced.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct HunkContext { pub range: HunkRange, pub old_lines: Vec<str>, pub new_lines: Vec<str> }
+
+/// The part of one changed file that a provider gets to see.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct FileContext {
+    @std.Json(omit_empty) pub old_path: Option<RepoPath>
+    @std.Json(omit_empty) pub new_path: Option<RepoPath>
+    pub status: FileStatus
+    pub hunks: Vec<HunkContext>
+    /// Why there are no hunks, if there would have been some.
+    @std.Json(omit_empty) pub withheld: Option<Withheld>
+}
+
+/// What Docket tells the orchestrator.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "kebab-case", rename_all_fields: "camelCase", deny_unknown_fields)
+pub enum HostMessage {
+    /// Analyse this change. A process gets one request.
+    Analyze { review_id: ReviewId, run_id: RunId, snapshot: SnapshotRef, files: Vec<FileContext> }
+    /// Stop. So does the end of the input.
+    Cancel
+}

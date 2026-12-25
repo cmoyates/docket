@@ -1,0 +1,78 @@
+/// The provider protocol, judged by the fixtures that the Rust and TypeScript versions share.
+namespace domain
+
+@derive(std.Json)
+priv struct ContractCase {
+    name: str
+    valid: bool
+    @std.Json(raw) value: str
+}
+
+test "every shared contract case decodes as its verdict says" {
+    provide { std.sys.Host } {
+        let cases = std.json.decode<Vec<ContractCase>>(std.sys.Fs.read_text("../fixtures/contract/provider-events.json")?)?
+        assert cases.len() == 40
+        let wrong: Vec<str> = []
+        for case in cases {
+            if (try ProviderEvent.decode(case.value)).is_ok() != case.valid { wrong.push(case.name.clone()) }
+        }
+        assert std.text.join(wrong, ", ") == ""
+    }
+}
+
+test "a valid message survives a round trip" {
+    provide { std.sys.Host } {
+        let cases = std.json.decode<Vec<ContractCase>>(std.sys.Fs.read_text("../fixtures/contract/provider-events.json")?)?
+        for case in cases {
+            if case.valid {
+                let event = ProviderEvent.decode(case.value)?
+                assert ProviderEvent.decode(event.encode())? == event
+            }
+        }
+    }
+}
+
+priv fn envelope(version: str, kind: str, payload: str, extra: str) -> str {
+    let base = std.text.repeat("a", 40)
+    let head = std.text.repeat("b", 40)
+    "{\"protocolVersion\":\"$version\",\"eventId\":\"evt_1\",\"reviewId\":\"review_1\",\"runId\":\"run_1\",\"sequence\":0,\"snapshot\":{\"baseSha\":\"$base\",\"headSha\":\"$head\"},\"kind\":\"$kind\",\"payload\":${payload}${extra}}"
+}
+
+test "a newer version is reported as such even with unknown fields" {
+    assert (try ProviderEvent.decode(envelope("1.1", "run.cancelled", "{}", ",\"newField\":true")))
+        == .Err(.UnsupportedVersion { major: 1, minor: 1 })
+    assert (try ProviderEvent.decode(envelope("2.0", "run.cancelled", "{}", "")))
+        == .Err(.UnsupportedVersion { major: 2, minor: 0 })
+}
+
+test "unknown kinds and a claimed test result are errors" {
+    assert (try ProviderEvent.decode(envelope("1.0", "shell.execute", "{}", ""))) == .Err(.UnknownKind)
+    let claim = "{\"evidenceRef\":\"e1\",\"path\":\"src/a.ts\",\"side\":\"new\",\"lines\":{\"startLine\":1,\"endLine\":1},\"kind\":\"test\"}"
+    assert (try ProviderEvent.decode(envelope("1.0", "evidence.proposed", claim, "")))
+        == .Err(.InvalidPayload("evidence.proposed"))
+}
+
+test "oversized messages are refused before parsing" {
+    let bytes = Vec.filled<u8>(MAX_MESSAGE_BYTES + 1, '{')
+    assert (try ProviderEvent.decode(bytes)) == .Err(.TooLarge(MAX_MESSAGE_BYTES + 1))
+}
+
+test "errors do not repeat message content" {
+    let payload = "{\"findingRef\":\"f1\",\"title\":{\"token\":\"do-not-leak\"}}"
+    let result = try ProviderEvent.decode(envelope("1.0", "finding.proposed", payload, ""))
+    let .Err(error) = result else { fail DecodeError.UnknownKind }
+    assert !error.message().contains("do-not-leak") && !std.text.show(error).contains("do-not-leak")
+}
+
+test "versions are canonical numbers" {
+    assert (try ProtocolVersion.parse("1.0")).is_ok()
+    for text in ["1", "01.0", "1.00", "1.0.0", "", ".", "a.b", "70000.0", "-1.0"] {
+        assert (try ProtocolVersion.parse(text)).is_err()
+    }
+}
+
+test "arbitrary bytes are refused without a trap" (seed: u64, mut tape: std.Tape) {
+    let bytes: Vec<u8> = []
+    for _ in 0..tape.pick(300) { bytes.push(tape.pick(256).to_u8()) }
+    assert (try ProviderEvent.decode(bytes)).is_err()
+}
