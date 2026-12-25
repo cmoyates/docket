@@ -21,8 +21,8 @@ pub(crate) fn view(panel: &PanelView, kit: &Kit) -> El {
             .role("alert")
             .label("The generated panel was refused")
             .w_full()
-            .padding(12.0)
-            .gap(6.0)
+            .padding(18.0)
+            .gap(10.0)
             .radius(8.0)
             .fill(kit.c.warning.bg)
             .child(heading("The generated panel was refused", kit))
@@ -40,10 +40,10 @@ pub(crate) fn view(panel: &PanelView, kit: &Kit) -> El {
             .role("group")
             .label(title.clone())
             .w_full()
-            .gap(12.0)
+            .gap(18.0)
             .child(
                 row()
-                    .gap(8.0)
+                    .gap(12.0)
                     .items_center()
                     .child(badge("Agent-generated view", &kit.c.info, kit))
                     .child(detail(source.clone(), kit)),
@@ -68,7 +68,7 @@ pub(crate) fn excerpt(source: Option<&str>, kit: &Kit) -> El {
     };
     let shown = col()
         .w_full()
-        .padding(8.0)
+        .padding(12.0)
         .radius(4.0)
         .fill(kit.c.bg_base)
         .children(source.lines().take(MAX_EXCERPT_LINES).map(line));
@@ -97,24 +97,24 @@ fn surface(view: &SurfaceView, path: &str, kit: &Kit) -> El {
             badge(text, colors, kit)
         }
         SurfaceView::Metric { label, value } => col()
-            .gap(2.0)
+            .gap(4.0)
             .child(detail(label.clone(), kit))
             .child(heading(value.clone(), kit)),
-        SurfaceView::Stack(children) => col().w_full().gap(10.0).children(nested(children)),
+        SurfaceView::Stack(children) => col().w_full().gap(14.0).children(nested(children)),
         SurfaceView::Row(children) => row()
             .w_full()
-            .gap(10.0)
+            .gap(14.0)
             .flex_wrap()
             .children(nested(children)),
         SurfaceView::Section { title, children } => col()
             .w_full()
-            .gap(8.0)
+            .gap(12.0)
             .child(heading(title.clone(), kit))
             .children(nested(children)),
         SurfaceView::Tabs(tabs) => {
             col()
                 .w_full()
-                .gap(10.0)
+                .gap(14.0)
                 .children(
                     tabs.iter()
                         .enumerate()
@@ -126,20 +126,20 @@ fn surface(view: &SurfaceView, path: &str, kit: &Kit) -> El {
                         }),
                 )
         }
-        SurfaceView::Findings(findings) => col().w_full().gap(4.0).children(
+        SurfaceView::Findings(findings) => col().w_full().gap(8.0).children(
             findings
                 .iter()
                 .map(|finding| finding_row(path, finding, kit)),
         ),
         SurfaceView::Excerpt { location, text } => col()
             .w_full()
-            .gap(4.0)
+            .gap(8.0)
             .child(detail(location.clone(), kit).truncate())
             .child(excerpt(text.as_deref(), kit)),
         SurfaceView::StatusList(items) => {
             col()
                 .w_full()
-                .gap(6.0)
+                .gap(10.0)
                 .children(
                     items
                         .iter()
@@ -152,7 +152,7 @@ fn surface(view: &SurfaceView, path: &str, kit: &Kit) -> El {
                             };
                             let item = row()
                                 .w_full()
-                                .gap(8.0)
+                                .gap(12.0)
                                 .items_center()
                                 .child(badge(word, colors, kit))
                                 .child(prose(label.clone(), kit).grow(1.0).min_w(0.0));
@@ -196,8 +196,8 @@ fn matrix(columns: &[String], rows: &[MatrixRowView], path: &str, kit: &Kit) -> 
         col()
             .grow(1.0)
             .min_w(0.0)
-            .padding(8.0)
-            .gap(4.0)
+            .padding(12.0)
+            .gap(8.0)
             .role("cell")
             .child(content)
     };
@@ -247,7 +247,7 @@ fn matrix(columns: &[String], rows: &[MatrixRowView], path: &str, kit: &Kit) -> 
     });
     col()
         .w_full()
-        .gap(4.0)
+        .gap(8.0)
         .child(
             col()
                 .key(format!("{path}/matrix"))

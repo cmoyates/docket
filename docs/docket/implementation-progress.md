@@ -55,7 +55,7 @@ One run each, so read them as orders of magnitude. A debug build is many times s
 
 ### Phase 1: native interface
 
-- **Works:** inbox, files, unified and split diff with syntax colours, findings with evidence, generated panel, activity, comment preview, light and dark, everything by keyboard. Try `just dev-desktop --demo`.
+- **Works:** inbox, a breakdown of what changed as the first thing in a review, files, unified and split diff with syntax colours, findings with evidence, generated panel, activity, comment preview, light and dark, everything by keyboard. Try `just dev-desktop --demo`.
 - **Artifacts:** `docs/docket/images/`, semantic trees in `crates/desktop-host/tests/snapshots/`.
 - **Checked:** every screen passes Rune's accessibility audit, with one exception inside Rune Kit's text field. No scene has content that overflows its parent.
 
@@ -96,6 +96,7 @@ One run each, so read them as orders of magnitude. A debug build is many times s
 | The Effect UI playground and the `rune-embed` spike are removed                                  | ADR 0004. They remain on `feat/rune-effect-ui-poc`                       |
 | `docket-ipc` is a module of `crates/analysis`                                                    | The transport has one user                                               |
 | No `setDisposition`, `prepareComment`, `openDiff`, `expandEvidence` or `copyReference` in panels | ADR 0007: a generated button must not decide. The rest wasn't needed yet |
+| The breakdown is in the middle of the review screen, and the diff is behind it                   | ADR 0011                                                                 |
 | No `DependencyGraph`                                                                             | ADR 0007                                                                 |
 | `just check` gained no new gate, and CI installs Bun in the Rust job                             | The IPC test starts the real orchestrator                                |
 | fallow's duplication check skips the generated contract file                                     | ADR 0005                                                                 |
@@ -115,7 +116,7 @@ just setup && just check                          # G0: note the time of the fir
 just dev-desktop --demo                           # G1: a window opens
 ```
 
-In the window, for G3: press `s`, wait for four findings, press `Return` (the diff marks lines 28 to 30 of `src/api/projects.ts`), `a`, `j`, `i`, then `3` for the panel. Quit, run `just dev-desktop`, press `Return`, and check that both decisions are there.
+In the window, for G3: press `s`, wait for four findings, press `Return` (the diff marks lines 28 to 30 of `src/api/projects.ts`), `Esc` for the breakdown, `a`, `j`, `i`, then `3` for the panel. Quit, run `just dev-desktop`, press `Return`, and check that both decisions are there.
 
 ```sh
 just dev-desktop --demo --orchestrator packages/orchestrator/src/main.ts     # G4, mock only

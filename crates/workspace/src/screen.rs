@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use docket_domain::anchor::{AnchorPrecision, CodeAnchor, Side};
+use docket_domain::anchor::{AnchorPrecision, CodeAnchor, LineRange, Side};
 use docket_domain::decision::{DecisionAction, Disposition};
 use docket_domain::evidence::{Evidence, EvidenceKind, Provenance};
 use docket_domain::finding::{Finding, Severity, Support};
@@ -17,7 +17,8 @@ use docket_domain::text::reveal_hidden_characters;
 use docket_store::{RunRecord, SurfaceContent};
 use docket_surfaces::{Action, Component, CoverageStatus, ItemStatus, SurfaceDocument};
 
-use crate::model::{Command, Model, ReviewTab};
+use crate::breakdown::{Breakdown, Reading, Section};
+use crate::model::{Command, Model, ReviewTab, ReviewView};
 use crate::open_review::{OpenReview, Sources};
 
 /// The whole window.
@@ -59,6 +60,8 @@ pub struct ReviewScreen {
     pub title: String,
     pub breadcrumb: String,
     pub status: &'static str,
+    pub view: ReviewView,
+    pub breakdown: BreakdownView,
     pub files: Vec<FileRow>,
     pub tab: ReviewTab,
     pub findings: Vec<FindingRow>,
@@ -75,6 +78,34 @@ pub struct ReviewScreen {
     pub actions: Vec<(&'static str, Command)>,
     /// How the selected finding can be judged now. Empty when it can't be.
     pub judgements: Vec<(&'static str, Command)>,
+}
+
+/// What the change does, item by item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BreakdownView {
+    /// It is still being read.
+    Reading,
+    /// It can't be made. The findings and decisions are still there.
+    Impossible,
+    Ready {
+        /// The sections that have items.
+        sections: Vec<(Section, Vec<BreakdownRow>)>,
+        /// How many items are only in the diff.
+        hidden: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BreakdownRow {
+    /// For [`Command::OpenItem`].
+    pub position: usize,
+    pub name: String,
+    pub what: String,
+    pub effects: Vec<String>,
+    pub location: String,
+    /// What was found there.
+    pub findings: Vec<FindingRow>,
+    pub selected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,17 +250,20 @@ fn shown(text: impl AsRef<str>) -> String {
 }
 
 fn location(anchor: &CodeAnchor) -> String {
-    let lines = anchor.lines;
+    lines_of(&anchor.path, anchor.side, anchor.lines)
+}
+
+fn lines_of(path: &RepoPath, side: Side, lines: LineRange) -> String {
     let range = if lines.line_count() == 1 {
         lines.start().to_string()
     } else {
         format!("{}–{}", lines.start(), lines.end())
     };
-    let side = match anchor.side {
+    let side = match side {
         Side::Old => "before",
         Side::New => "after",
     };
-    format!("{}:{range} ({side})", shown(anchor.path.as_str()))
+    format!("{}:{range} ({side})", shown(path.as_str()))
 }
 
 const fn status_label(status: ReviewStatus) -> &'static str {
@@ -363,6 +397,12 @@ impl Model {
                 open.snapshot.head.short(),
             ),
             status: status_label(status),
+            view: self.view,
+            breakdown: match &open.reading {
+                Reading::Underway(_) => BreakdownView::Reading,
+                Reading::Impossible => BreakdownView::Impossible,
+                Reading::Done(breakdown) => self.breakdown(open, breakdown),
+            },
             files: self.file_rows(open),
             tab: self.tab,
             findings,
@@ -400,6 +440,41 @@ impl Model {
             notice: self.notice.clone(),
             actions: actions(open),
             judgements: judgements(open, selected),
+        }
+    }
+
+    fn breakdown(&self, open: &OpenReview, breakdown: &Breakdown) -> BreakdownView {
+        let mut found: BTreeMap<usize, Vec<FindingRow>> = BTreeMap::new();
+        for finding in open.shown_run().into_iter().flat_map(|run| &run.findings) {
+            if let Some(position) = open.item_of(finding) {
+                let row = self.finding_row(open, finding);
+                found.entry(position).or_default().push(row);
+            }
+        }
+        let mut sections: Vec<(Section, Vec<BreakdownRow>)> = Vec::new();
+        for (position, item) in breakdown.items.iter().enumerate() {
+            let row = BreakdownRow {
+                position,
+                name: shown(&item.name),
+                what: shown(&item.what),
+                effects: item.effects.iter().map(shown).collect(),
+                location: item
+                    .target()
+                    .map_or_else(String::new, |target| match target.lines {
+                        Some(lines) => lines_of(&target.path, target.side, lines),
+                        None => shown(target.path.as_str()),
+                    }),
+                findings: found.remove(&position).unwrap_or_default(),
+                selected: self.selected_item == Some(position),
+            };
+            match sections.last_mut() {
+                Some((section, rows)) if *section == item.section => rows.push(row),
+                _ => sections.push((item.section, vec![row])),
+            }
+        }
+        BreakdownView::Ready {
+            sections,
+            hidden: breakdown.hidden,
         }
     }
 

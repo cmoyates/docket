@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use docket_domain::anchor::LineRange;
+use docket_domain::anchor::{LineRange, Side};
 use docket_domain::path::RepoPath;
+use docket_domain::snapshot::ChangedFile;
+use docket_domain::source::SourceText;
 
-use crate::symbols::{FileSymbols, Symbol, SymbolKind};
+use crate::language::Language;
+use crate::symbols::{FileSymbols, Symbol, SymbolKind, extract};
 
 /// What happened to a symbol. Changes to layout and comments alone are not listed at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -62,6 +65,20 @@ impl SymbolChange {
 pub struct FileVersions {
     pub old: Option<(RepoPath, FileSymbols)>,
     pub new: Option<(RepoPath, FileSymbols)>,
+}
+
+impl FileVersions {
+    /// Reads the versions of `file` that `source` has, if they are in a language Docket knows.
+    pub fn read<'a>(file: &ChangedFile, source: impl Fn(Side) -> Option<&'a SourceText>) -> Self {
+        let version = |side| {
+            let path = file.path(side)?;
+            Some((path.clone(), extract(source(side)?, Language::of(path)?)?))
+        };
+        Self {
+            old: version(Side::Old),
+            new: version(Side::New),
+        }
+    }
 }
 
 type Located = (Place, Symbol);

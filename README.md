@@ -2,7 +2,7 @@
 
 A native, local-first app for reviewing a change: what changed, what might be wrong with it, and the exact lines behind every claim.
 
-![The demo review, with a generated panel beside the diff](docs/docket/images/demo-review.png)
+![The demo review: what changed, with the findings about each change](docs/docket/images/demo-review.png)
 
 **Status:** early. The offline review works. There is no GitHub access and no live AI provider yet. See `docs/docket/implementation-progress.md`.
 

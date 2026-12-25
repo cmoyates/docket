@@ -22,8 +22,7 @@ use docket_domain::time::UnixMillis;
 use docket_evidence::MAX_EVIDENCE_LINES;
 use docket_git::LoadedSnapshot;
 use docket_semantic::{
-    ChangeKind, FileSymbols, FileVersions, Language, Place, Symbol, SymbolChange, SymbolKind,
-    compare, extract,
+    ChangeKind, FileVersions, Language, Place, Symbol, SymbolChange, SymbolKind, compare,
 };
 use serde_json::{Value, json};
 
@@ -239,18 +238,11 @@ struct Subject {
 
 impl Subject {
     fn new(change: &LoadedSnapshot) -> Self {
-        let read = |path: Option<&RepoPath>, source| -> Option<(RepoPath, FileSymbols)> {
-            let path = path?;
-            Some((path.clone(), extract(source?, Language::of(path)?)?))
-        };
         let files: Vec<FileVersions> = change
             .snapshot
             .files
             .iter()
-            .map(|file| FileVersions {
-                old: read(file.path(Side::Old), change.source(file, Side::Old)),
-                new: read(file.path(Side::New), change.source(file, Side::New)),
-            })
+            .map(|file| FileVersions::read(file, |side| change.source(file, side)))
             .collect();
         let changes = compare(&files);
         Self { files, changes }

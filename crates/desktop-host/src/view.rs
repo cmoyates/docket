@@ -1,6 +1,7 @@
 //! Docket's screens as Rune elements. No decision is made here: every word and every available
 //! action comes from the screen.
 
+mod breakdown;
 mod inbox;
 mod palette;
 mod panel;

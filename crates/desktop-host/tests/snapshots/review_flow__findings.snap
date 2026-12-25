@@ -7,18 +7,46 @@ window "Docket"
   heading "Let updateProject change the description"
   label "project-atlas · main 53f616446c → update-project-details c403afba81"
   label "Ready for review"
-  button "Split" ["focused"]
+  tab-list "View"
+    tab "Breakdown" ["selected"]
+    tab "Diff" ["focused", "unselected"]
   button "Analyze again"
   button "Complete review"
-  list-box "Changed files" ["clips"]
-    label "Changed files (7)"
-    list-box-option "logo.bin assets binary +0 −0" ["unselected"]
-    list-box-option "projects-api.md docs renamed +1 −1" ["unselected"]
-    list-box-option "legacy.ts src/api deleted +0 −4" ["unselected"]
-    list-box-option "projects.ts src/api modified +14 −3, 2 findings" ["unselected"]
-    list-box-option "session.ts src/auth whitespace only +6 −6" ["unselected"]
-    list-box-option "format.ts src/util modified +1 −5" ["unselected"]
-    list-box-option "projects.test.ts test modified +5 −4, 1 finding" ["unselected"]
+  region "What changed" ["clips"]
+    heading "What changed"
+    label "7 changed files, +27 −23"
+    label "From comparing syntax trees. Docket reads names and not meanings, and ran nothing."
+    group "Interface changed"
+      heading "Interface changed (1)"
+      label "Exported code whose declaration is different. Check who uses it."
+      button "updateProject exported function · signature and body changed No longer calls requireOwner Now calls requireSession src/api/projects.ts:21–31 (after)" ["checked"]
+      list-box-option "high Any signed-in user can change any project cites code · undecided" ["selected"]
+      list-box-option "low A comment tries to instruct review tools cites code · undecided" ["unselected"]
+    group "Implementation changed"
+      heading "Implementation changed (1)"
+      label "Still there, with different code."
+      button "formatOwner exported function · body changed src/util/format.ts:1–3 (after)" ["unchecked"]
+    group "Removed"
+      heading "Removed (1)"
+      label "Gone from the changed files."
+      button "renameProject exported function · removed src/api/legacy.ts:1–4 (before)" ["unchecked"]
+    group "Added"
+      heading "Added (1)"
+      label "New in the changed files."
+      button "ProjectChanges exported type · added src/api/projects.ts:11–14 (after)" ["unchecked"]
+    group "Tests"
+      heading "Tests (3)"
+      label "Added, changed and removed tests. None was run."
+      button "the owner can rename a project test · body changed test/projects.test.ts:7–10 (after)" ["unchecked"]
+      button "the owner can describe a project test · added test/projects.test.ts:12–16 (after)" ["unchecked"]
+      button "someone else can't rename a project test · removed test/projects.test.ts:12–15 (before)" ["unchecked"]
+      list-box-option "medium No test covers an update by someone else cites code · undecided" ["unselected"]
+    group "Everything else"
+      heading "Everything else (3)"
+      label "Changes that belong to no function, type or test above. Read them in the diff."
+      button "assets/logo.bin binary file" ["unchecked"]
+      button "docs/projects-api.md renamed from docs/api.md · not a language that Docket breaks down" ["unchecked"]
+      button "src/auth/session.ts whitespace only" ["unchecked"]
   tab-list "Review"
     tab "Summary" ["unselected"]
     tab "Findings" ["selected"]
@@ -67,4 +95,4 @@ window "Docket"
         label "Deleting still checks ownership."
         label "  requireOwner(context.session, project, context.now);"
       label "security · 92% by the provider's own estimate · Docket mock 1, prompt fixture-1"
-  label "⌘/Ctrl+K commands · j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · [ ] files · v split · Esc back"
+  label "⌘/Ctrl+K commands · ↑/↓ change · j/k finding · Return code · a accept · r reject · i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · Esc reviews"

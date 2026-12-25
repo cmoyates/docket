@@ -134,7 +134,7 @@ snapshot-ui:
             --snap "$out/$name.png" --tree "$out/$name.json" "$@" 2>"$out/$name.log"
         echo "$out/$name.png"
     }
-    for scene in inbox diff analyzing finding panel comment; do
+    for scene in inbox breakdown diff analyzing finding panel comment; do
         for theme in light dark; do
             draw "$scene-$theme" --scene "$scene" --theme "$theme" &
         done

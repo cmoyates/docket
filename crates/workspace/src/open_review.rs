@@ -18,6 +18,8 @@ use docket_domain::time::UnixMillis;
 use docket_evidence::EvidenceSource;
 use docket_store::{AuditEntry, ReviewRecord, RunRecord};
 
+use crate::breakdown::Reading;
+
 /// What to review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewReview {
@@ -64,6 +66,8 @@ pub struct OpenReview {
     pub(crate) review: ReviewRecord,
     pub(crate) snapshot: ReviewSnapshot,
     pub(crate) sources: Sources,
+    /// What the snapshot changes, item by item.
+    pub(crate) reading: Reading,
     /// Finished runs over this snapshot, oldest first.
     pub(crate) runs: Vec<RunRecord>,
     pub(crate) active: Option<ActiveRun>,
@@ -120,6 +124,15 @@ impl OpenReview {
             .evidence
             .iter()
             .find(|evidence| evidence.id == *id)
+    }
+
+    /// The item of the breakdown that a finding is about: the first that its evidence touches.
+    pub(crate) fn item_of(&self, finding: &Finding) -> Option<usize> {
+        let breakdown = self.reading.done()?;
+        finding.evidence_ids.iter().find_map(|id| {
+            let anchor = &self.evidence(id)?.anchor;
+            breakdown.item_at(anchor.side, &anchor.path, anchor.lines)
+        })
     }
 
     /// The decisions on one finding, oldest first.

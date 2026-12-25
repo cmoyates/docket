@@ -161,3 +161,19 @@ fn types_nested_beyond_reason_are_not_listed() {
     let found = extract(&SourceText::new(text.into_bytes()), Language::Rust).expect("small");
     assert_eq!(found.symbols.len(), 16);
 }
+
+/// Looking at all of the line for each symbol would take minutes.
+#[test]
+fn a_minified_file_is_read_quickly() {
+    let text: String = "function a(){return 1}".repeat(40_000);
+    let start = std::time::Instant::now();
+    let found = extract(&SourceText::new(text.into_bytes()), Language::TypeScript).expect("small");
+    assert_eq!(found.symbols.len(), 40_000);
+    assert!(
+        found
+            .symbols
+            .iter()
+            .all(|symbol| !symbol.ends_line || !symbol.starts_line)
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(20));
+}

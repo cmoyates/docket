@@ -1,0 +1,14 @@
+---
+source: crates/workspace/src/breakdown/tests.rs
+expression: "described(&breakdown).join(\"\\n\")"
+---
+Interface changed | updateProject | exported function · signature and body changed | No longer calls requireOwner; Now calls requireSession | src/api/projects.ts:21-31
+Implementation changed | formatOwner | exported function · body changed |  | src/util/format.ts:1-3
+Removed | renameProject | exported function · removed |  | src/api/legacy.ts:1-4 before
+Added | ProjectChanges | exported type · added |  | src/api/projects.ts:11-14
+Tests | the owner can rename a project | test · body changed |  | test/projects.test.ts:7-10
+Tests | the owner can describe a project | test · added |  | test/projects.test.ts:12-16
+Tests | someone else can't rename a project | test · removed |  | test/projects.test.ts:12-15 before
+Everything else | assets/logo.bin | binary file |  | assets/logo.bin
+Everything else | docs/projects-api.md | renamed from docs/api.md · not a language that Docket breaks down |  | docs/projects-api.md
+Everything else | src/auth/session.ts | whitespace only |  | src/auth/session.ts
