@@ -1,0 +1,7 @@
+/// The catalog of what a generated panel can show, and the checks a panel has to pass.
+Package {
+    name: "surfaces"
+    caps: []
+    deps: [Dep { name: "domain" }]
+    test_caps: [.Fs]
+}

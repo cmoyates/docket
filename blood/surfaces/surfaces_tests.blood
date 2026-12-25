@@ -1,0 +1,102 @@
+/// Panels that fit the catalog and panels that don't, with the expectations of the Rust version.
+namespace surfaces
+
+@derive(std.Json)
+priv struct ContractCase {
+    name: str
+    valid: bool
+    @std.Json(raw) value: str
+}
+
+priv fn document(components: str) -> str {
+    "{\"catalogVersion\":\"1\",\"title\":\"Panel\",\"root\":\"root\",\"components\":[$components]}"
+}
+
+priv fn node(id: str, component: str) -> str { "{\"id\":\"$id\",\"component\":$component}" }
+
+priv fn leaf(id: str) -> str { node(id, "{\"type\":\"heading\",\"text\":\"x\"}") }
+
+priv fn stack(id: str, children: [str]) -> str {
+    let quoted: Vec<str> = []
+    for child in children { quoted.push("\"$child\"") }
+    node(id, "{\"type\":\"stack\",\"children\":[${std.text.join(quoted, ",")}]}")
+}
+
+priv fn reference(name: str) -> domain.ProviderRef fails { domain.InvalidIdentifier } { domain.ProviderRef.new(name)? }
+
+test "every shared contract case decodes as its verdict says" {
+    provide { std.sys.Host } {
+        let cases = std.json.decode<Vec<ContractCase>>(std.sys.Fs.read_text("../fixtures/contract/surface-documents.json")?)?
+        assert !cases.is_empty()
+        let wrong: Vec<str> = []
+        for case in cases {
+            if (try parse(case.value)).is_ok() != case.valid { wrong.push(case.name.clone()) }
+        }
+        assert std.text.join(wrong, ", ") == ""
+    }
+}
+
+test "accepts a small panel" {
+    let matrix = "{\"type\":\"test-matrix\",\"columns\":[\"Owner\",\"Someone else\"],\"rows\":[{\"label\":\"update\",\"cells\":[{\"status\":\"test-present\"},{\"status\":\"no-test-found\"}]}]}"
+    let panel = document("${stack("root", ["title", "matrix"])},${leaf("title")},${node("matrix", matrix)}")
+    assert parse(panel)?.components.len() == 3
+}
+
+test "code, markup, addresses and unknown properties have no place" {
+    for component in [
+        "{\"type\":\"script\",\"source\":\"alert(1)\"}",
+        "{\"type\":\"html\",\"html\":\"<b>\"}",
+        "{\"type\":\"heading\",\"text\":\"x\",\"onClick\":\"rm -rf\"}",
+        "{\"type\":\"heading\",\"text\":\"x\",\"color\":\"red\"}",
+        "{\"type\":\"action\",\"label\":\"x\",\"action\":{\"name\":\"open-url\",\"url\":\"https://evil.example\"}}",
+        "{\"type\":\"action\",\"label\":\"x\",\"action\":{\"name\":\"run-command\",\"command\":\"id\"}}",
+        "{\"type\":\"action\",\"label\":\"x\",\"action\":{\"name\":\"set-disposition\",\"finding\":\"f\",\"disposition\":\"rejected\"}}",
+    ] {
+        assert (try parse(document(node("root", component)))) == .Err(.NotInCatalog)
+    }
+}
+
+test "refuses graphs that are not trees" {
+    let cycle = document("${stack("root", ["a"])},${stack("a", ["root"])}")
+    assert (try parse(cycle)) == .Err(.ReusedComponent(reference("root")?))
+    let twice = document("${stack("root", ["a", "a"])},${leaf("a")}")
+    assert (try parse(twice)) == .Err(.ReusedComponent(reference("a")?))
+    assert (try parse(document(stack("root", ["gone"])))) == .Err(.MissingComponent(reference("gone")?))
+    assert (try parse(document("${leaf("root")},${leaf("spare")}"))) == .Err(.UnusedComponent(reference("spare")?))
+    assert (try parse(document("${leaf("root")},${leaf("root")}"))) == .Err(.DuplicateComponent(reference("root")?))
+}
+
+test "enforces every size limit" {
+    let deep: Vec<str> = [stack("root", ["n1"])]
+    for level in 1..=MAX_DEPTH { deep.push(stack("n$level", ["n${level + 1}"])) }
+    assert (try parse(document(std.text.join(deep, ",")))) == .Err(.TooDeep)
+    let many: Vec<str> = []
+    for i in 0..=MAX_COMPONENTS { many.push(leaf("c$i")) }
+    assert (try parse(document(std.text.join(many, ",")))) == .Err(.TooManyComponents)
+    let uneven = "{\"type\":\"test-matrix\",\"columns\":[\"a\",\"b\"],\"rows\":[{\"label\":\"r\",\"cells\":[{\"status\":\"test-present\"}]}]}"
+    assert (try parse(document(node("root", uneven)))) == .Err(.BadShape)
+    let huge = "{\"type\":\"paragraph\",\"text\":\"${std.text.repeat("x", 70_000)}\"}"
+    assert (try parse(document(node("root", huge)))) == .Err(.TooLarge)
+}
+
+test "a panel may cite only what Docket accepted" {
+    let panel = parse(document(node("root", "{\"type\":\"code-reference\",\"evidence\":\"e1\"}")))?
+    let accepted = Accepted { evidence: Map.new(), findings: Map.new() }
+    assert (try bind(panel, accepted)) == .Err(.UnknownEvidence(reference("e1")?))
+    accepted.evidence.insert("e1", domain.EvidenceId.new("evidence_1")?)
+    let bound = bind(panel, accepted)?
+    assert bound.components[0].component == .CodeReference(domain.EvidenceId.new("evidence_1")?)
+    assert std.json.decode<SurfaceDocument<domain.EvidenceId, domain.FindingId>>(std.json.encode(bound))? == bound
+}
+
+/// Whatever the links between components, checking ends, and an accepted panel is a tree.
+test "validation ends on any graph" (seed: u64, mut tape: std.Tape) {
+    let nodes: Vec<str> = []
+    for i in 0..tape.pick(11) + 1 {
+        let children: Vec<str> = []
+        for _ in 0..tape.pick(3) + 1 { children.push("n${tape.pick(12)}") }
+        nodes.push(stack(if i == 0 { "root" } else { "n$i" }, children))
+    }
+    // Every stack has a child, so a finite tree is impossible.
+    assert (try parse(document(std.text.join(nodes, ",")))).is_err()
+}

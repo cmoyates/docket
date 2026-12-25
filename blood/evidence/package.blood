@@ -1,0 +1,11 @@
+/// Turns what a provider cites into evidence Docket can stand behind.
+Package {
+    name: "evidence"
+    caps: []
+    deps: [Dep { name: "domain" }]
+    test_deps: [
+        Dep { name: "fixtures", caps: [.Fs, .Process, .Env] },
+        Dep { name: "repo", caps: [.Fs, .Process, .Env] },
+    ]
+    test_caps: [.Fs, .Process, .Env]
+}

@@ -1,0 +1,30 @@
+/// What a change does to functions, types and tests, read from syntax trees. It parses single files
+/// and resolves nothing, so it knows names, not meanings. Callers must say so.
+///
+/// Run `scripts/vendor-sources.sh` once to fetch the C sources in `vendor`.
+Package {
+    name: "semantic"
+    caps: []
+    deps: [Dep { name: "domain" }]
+    ffi: Ffi {
+        symbols: ["docket_tree_*"]
+        common: Link {
+            c_sources: [
+                "tree.c",
+                "vendor/tree-sitter/src/lib.c",
+                "vendor/tree-sitter-rust/src/parser.c",
+                "vendor/tree-sitter-rust/src/scanner.c",
+                "vendor/tree-sitter-typescript/typescript/src/parser.c",
+                "vendor/tree-sitter-typescript/typescript/src/scanner.c",
+                "vendor/tree-sitter-typescript/tsx/src/parser.c",
+                "vendor/tree-sitter-typescript/tsx/src/scanner.c",
+            ]
+            include_dirs: [
+                "vendor/tree-sitter/include",
+                "vendor/tree-sitter/src",
+                "vendor/tree-sitter-typescript/typescript/src",
+            ]
+            c_flags: ["-D_DARWIN_C_SOURCE", "-D_DEFAULT_SOURCE"]
+        }
+    }
+}

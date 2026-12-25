@@ -100,6 +100,30 @@ pub fn Name.new(text: str) -> Name fails { InvalidText } {
 }
 pub fn Name.as_str(value: Name) -> view str from { value } { lend(value.text) }
 
+type LabelText = str where is_bounded_text(self, 120)
+
+/// A short text of a panel: a column, a button, a metric. At most 120 characters.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct Label { priv text: LabelText }
+pub fn Label.new(text: str) -> Label fails { InvalidText } {
+    if text_problem(text, 120) is .Some(problem) { fail problem }
+    Label { text: LabelText(text.clone()) }
+}
+pub fn Label.as_str(value: Label) -> view str from { value } { lend(value.text) }
+
+type SurfaceTextText = str where is_bounded_text(self, 1000)
+
+/// A paragraph of a panel. At most 1000 characters.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct SurfaceText { priv text: SurfaceTextText }
+pub fn SurfaceText.new(text: str) -> SurfaceText fails { InvalidText } {
+    if text_problem(text, 1000) is .Some(problem) { fail problem }
+    SurfaceText { text: SurfaceTextText(text.clone()) }
+}
+pub fn SurfaceText.as_str(value: SurfaceText) -> view str from { value } { lend(value.text) }
+
 /// Characters that reorder or hide text ("Trojan Source"), and control characters other than
 /// newline and tab.
 priv fn is_deceptive(character: u32) -> bool {

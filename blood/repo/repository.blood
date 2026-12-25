@@ -21,9 +21,9 @@ pub struct LoadedSnapshot {
 }
 
 /// The text of `file` on `side`, if it exists and was loaded.
-pub fn LoadedSnapshot.source(loaded: LoadedSnapshot, file: domain.ChangedFile, side: domain.Side) -> Option<domain.SourceText> {
+pub fn LoadedSnapshot.source(loaded: LoadedSnapshot, file: domain.ChangedFile, side: domain.Side) -> Option<view domain.SourceText> from { loaded } {
     let .Some(blob) = file.blob(side) else { return .None }
-    if (try loaded.sources.get(blob.as_str().to_owned())) is .Ok(source) { .Some(source.clone()) } else { .None }
+    loaded.sources.get_view_str(blob.as_str())
 }
 
 priv fn folder_name(path: str) -> str {
@@ -192,8 +192,8 @@ priv fn is_whitespace(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte ==
 priv fn equal_without_whitespace(sources: Map<str, domain.SourceText>, old_id: Option<domain.ObjectId>, new_id: Option<domain.ObjectId>) -> bool {
     let .Some(old_blob) = old_id else { return false }
     let .Some(new_blob) = new_id else { return false }
-    let .Ok(old_source) = try sources.get(old_blob.as_str().to_owned()) else { return false }
-    let .Ok(new_source) = try sources.get(new_blob.as_str().to_owned()) else { return false }
+    let .Some(old_source) = sources.get_view_str(old_blob.as_str()) else { return false }
+    let .Some(new_source) = sources.get_view_str(new_blob.as_str()) else { return false }
     let old = old_source.bytes()
     let new = new_source.bytes()
     let i: u64 = 0

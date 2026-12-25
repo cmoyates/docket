@@ -1,0 +1,77 @@
+/// Citations of the auth-regression fixture, honest and otherwise.
+namespace evidence
+
+const PROJECTS: str = "src/api/projects.ts"
+
+priv fn load(head: str) -> repo.LoadedSnapshot
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError } {
+    let directory = std.test.TempDir.with_prefix("docket")?
+    defer std.test.TempDir.close_quiet(move directory)
+    fixtures.auth_regression.build("../fixtures", directory.path())?
+    repo.Repository.open(directory.path())?.snapshot("main", head, domain.UnixMillis { value: 0 })?
+}
+
+priv fn proposal(path: str, side: domain.Side, first: u32, last: u32, quote: Option<str>) -> domain.EvidenceProposal
+    fails { domain.InvalidIdentifier, domain.InvalidRepoPath, domain.InvalidLineRange, domain.InvalidText } {
+    let words: Option<domain.Prose> = match quote {
+        .Some(text) => .Some(domain.Prose.new(text)?)
+        .None => .None
+    }
+    domain.EvidenceProposal {
+        evidence_ref: domain.ProviderRef.new("e1")?
+        path: domain.RepoPath.new(path)?
+        side: side
+        lines: domain.LineRange.new(first, last)?
+        quote: move words
+        note: .None
+    }
+}
+
+priv fn cite(loaded: repo.LoadedSnapshot, proposal: domain.EvidenceProposal) -> domain.Evidence fails { EvidenceRejection } {
+    resolve(loaded.snapshot, loaded.sources, proposal, .Human, domain.UnixMillis { value: 0 })?
+}
+
+test "a correct quote is exact and pinned to the blob" {
+    provide { std.sys.Host } {
+        let loaded = load(fixtures.auth_regression.HEAD_BRANCH)?
+        let quote = "requireSession(context.session, context.now);"
+        let evidence = cite(loaded, proposal(PROJECTS, .New, 28, 28, .Some(quote.clone()))?)?
+        assert evidence.anchor.precision == .Exact && evidence.kind == .Diff
+        assert evidence.anchor.commit.as_str().to_owned() == fixtures.auth_regression.HEAD_SHA
+        assert excerpt(loaded.sources, evidence) == .Some("  $quote")
+    }
+}
+
+test "a wrong quote is only approximate" {
+    provide { std.sys.Host } {
+        let loaded = load(fixtures.auth_regression.HEAD_BRANCH)?
+        let evidence = cite(loaded, proposal(PROJECTS, .New, 28, 28, .Some("requireOwner()"))?)?
+        assert evidence.anchor.precision == .Approximate
+    }
+}
+
+test "citations of nothing are refused" {
+    provide { std.sys.Host } {
+        let loaded = load(fixtures.auth_regression.HEAD_BRANCH)?
+        assert (try cite(loaded, proposal("src/api/imaginary.ts", .New, 1, 1, .None)?)) == .Err(.UnknownFile)
+        // A deleted file has no new side.
+        assert (try cite(loaded, proposal("src/api/legacy.ts", .New, 1, 1, .None)?)) == .Err(.UnknownFile)
+        assert (try cite(loaded, proposal("assets/logo.bin", .New, 1, 1, .None)?)) == .Err(.UnreadableFile)
+        assert (try cite(loaded, proposal(PROJECTS, .New, 30, 90, .None)?)) == .Err(.LinesOutsideFile)
+        assert (try cite(loaded, proposal(PROJECTS, .New, 1, 5_000, .None)?)) == .Err(.TooManyLines)
+    }
+}
+
+test "a force push makes only the touched anchors stale" {
+    provide { std.sys.Host } {
+        let before = load(fixtures.auth_regression.HEAD_BRANCH)?
+        let after = load(fixtures.auth_regression.REWRITTEN_BRANCH)?
+        let new = cite(before, proposal(PROJECTS, .New, 1, 1, .None)?)?
+        let old = cite(before, proposal(PROJECTS, .Old, 1, 1, .None)?)?
+        let untouched = cite(before, proposal("test/projects.test.ts", .New, 1, 1, .None)?)?
+        assert anchor_state(new.anchor, after.snapshot) == .Stale
+        assert anchor_state(old.anchor, after.snapshot) == .Current
+        assert anchor_state(untouched.anchor, after.snapshot) == .Current
+    }
+}

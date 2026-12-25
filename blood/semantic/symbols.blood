@@ -1,0 +1,377 @@
+/// Finds the named things in a file, and what each one calls.
+namespace semantic
+
+/// The largest file that is parsed, in bytes. A larger one is most likely generated.
+const MAX_PARSED_BYTES: u64 = 1_048_576
+/// The longest single name that is kept, in bytes. A longer one is cut.
+const MAX_NAME_BYTES: u64 = 256
+/// Containers stop adding to a symbol's name once they are this long, in bytes.
+const MAX_CONTAINER_BYTES: u64 = 512
+/// How far to look for other code on the line of a symbol, in bytes. Further away counts as code.
+const MAX_AROUND: u64 = 512
+/// How deep types are listed within types. Reading a type reads all that is in it.
+const MAX_TYPE_DEPTH: u64 = 16
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum SymbolKind {
+    Function
+    Method
+    /// A class, interface, struct, enum, trait or type alias.
+    Type
+    Constant
+    Test
+}
+
+/// A call by name. What the name refers to is not known.
+@derive(Eq, Show)
+pub struct Call { pub name: str, pub line: u32 }
+
+/// One named thing.
+@derive(Eq)
+pub struct Symbol {
+    /// With its container, as `Store.save`.
+    pub name: str
+    pub kind: SymbolKind
+    /// Whether other files can use it.
+    pub exported: bool
+    pub lines: domain.LineRange
+    /// The code before the body, without comments and layout.
+    pub signature: domain.ContentDigest
+    /// The signature without the symbol's own name, to compare it after a rename.
+    pub declaration: domain.ContentDigest
+    /// Whether its first line holds no code before it.
+    pub starts_line: bool
+    /// Whether its last line holds no code after it.
+    pub ends_line: bool
+    /// The body, without comments and layout.
+    pub body: domain.ContentDigest
+    pub calls: Vec<Call>
+    /// Every name in it, whatever it refers to, sorted.
+    pub names: Vec<str>
+    /// The lines of `catch` blocks that hold no code.
+    pub empty_catches: Vec<u32>
+}
+
+@derive(Eq, Show)
+pub struct Comment { pub lines: domain.LineRange, pub text: str }
+
+/// What a file holds.
+pub struct FileSymbols {
+    pub symbols: Vec<Symbol>
+    pub comments: Vec<Comment>
+    /// The lines that hold a comment or an attribute and nothing else.
+    pub notes: Set<u32>
+    /// The parser had to skip something. What it found may be incomplete.
+    pub has_errors: bool
+}
+
+/// A node that is still to be read.
+@derive(Copy)
+priv struct Visit {
+    node: u64
+    /// Which of the containers it is in.
+    container: u64
+    /// How many types it is in.
+    type_depth: u64
+    exported: bool
+    /// The attribute before it marks it as a test.
+    is_test: bool
+}
+
+/// Reads a file's symbols. `None` means that it is too large.
+pub fn extract(source: domain.SourceText, language: Language) -> Option<FileSymbols> needs { Grammars } {
+    if source.bytes().len() > MAX_PARSED_BYTES { return .None }
+    let .Some(tree) = Tree.parse(source.bytes(), language) else { return .None }
+    let found = FileSymbols { symbols: [], comments: [], notes: Set.new(), has_errors: tree.has_errors() }
+    let containers: Vec<str> = [""]
+    // An explicit stack: a deeply nested file must not exhaust the thread's.
+    let pending: Vec<Visit> = [Visit { node: 0, container: 0, type_depth: 0, exported: false, is_test: false }]
+    while pending.try_pop() is .Some(visit) { read_node(tree, visit, mut found, mut containers, mut pending) }
+    found.symbols.sort_by(|left, right| left.lines.cmp(right.lines))
+    found.comments.sort_by(|left, right| left.lines.cmp(right.lines))
+    .Some(found)
+}
+
+priv fn read_node(tree: Tree, visit: Visit, mut found: FileSymbols, mut containers: Vec<str>, mut pending: Vec<Visit>) {
+    let node = visit.node
+    let is_comment = tree.is_comment(node)
+    if is_comment || tree.is(node, "attribute_item") || tree.is(node, "decorator") { add_notes(tree, node, mut found) }
+    if is_comment {
+        add_comment(tree, node, mut found)
+        return
+    }
+    if add_leaf(tree, visit, containers[visit.container], mut found) {
+        for inside in node..tree.end_of(node) {
+            if tree.is_comment(inside) { add_comment(tree, inside, mut found) }
+        }
+        return
+    }
+    let inner = scope_inside(tree, visit, mut found, mut containers)
+    let after_test_attribute = false
+    for child in tree.children(node) {
+        pending.push(Visit {
+            node: child
+            container: inner.container
+            type_depth: inner.type_depth
+            exported: inner.exported
+            is_test: after_test_attribute
+        })
+        if tree.is(child, "attribute_item") {
+            after_test_attribute = after_test_attribute || marks_test(tree.text_of(child))
+        } else if !tree.is_comment(child) {
+            after_test_attribute = false
+        }
+    }
+}
+
+priv fn add_comment(tree: Tree, node: u64, mut found: FileSymbols) {
+    if tree.lines(node) is .Some(lines) { found.comments.push(Comment { lines: lines, text: tree.text_of(node) }) }
+}
+
+/// Adds a function, constant or test. Nothing inside one is a symbol of its own, so its calls all
+/// count as its own. Returns whether the node was one.
+priv fn add_leaf(tree: Tree, visit: Visit, container: str, mut found: FileSymbols) -> bool {
+    let node = visit.node
+    match tree.kind(node) {
+        "function_declaration" | "generator_function_declaration" => {
+            add(tree, visit, container, tree.field(node, "body"), .Function, mut found)
+        }
+        "function_item" => {
+            let kind: SymbolKind = if visit.is_test { .Test } else if container.is_empty() { .Function } else { .Method }
+            add(tree, visit, container, tree.field(node, "body"), kind, mut found)
+        }
+        "method_definition" => add(tree, visit, container, tree.field(node, "body"), .Method, mut found)
+        "const_item" | "static_item" => add(tree, visit, container, tree.field(node, "value"), .Constant, mut found)
+        "variable_declarator" => {
+            let value = tree.field(node, "value")
+            if value is .Some(inner) && (tree.is(inner, "arrow_function") || tree.is(inner, "function_expression")) {
+                add(tree, visit, container, tree.field(inner, "body"), .Function, mut found)
+            } else {
+                add(tree, visit, container, value, .Constant, mut found)
+            }
+        }
+        "call_expression" => {
+            let .Some(name) = test_name(tree, node) else { return false }
+            add_named(tree, name, node, tree.field(node, "arguments"), .Test, false, mut found)
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Adds the type that a node declares, if it does, and returns what holds for the nodes inside it.
+priv fn scope_inside(tree: Tree, visit: Visit, mut found: FileSymbols, mut containers: Vec<str>) -> Visit {
+    let node = visit.node
+    let inner = visit
+    let name: Option<u64> = .None
+    match tree.kind(node) {
+        "class_declaration" | "abstract_class_declaration" | "interface_declaration" | "type_alias_declaration"
+            | "enum_declaration" | "struct_item" | "enum_item" | "trait_item" | "type_item" | "union_item" => {
+            let body = tree.field(node, "body")
+            if body is .None { body = tree.field(node, "value") }
+            if visit.type_depth < MAX_TYPE_DEPTH { add(tree, visit, containers[visit.container], body, .Type, mut found) }
+            inner.type_depth += 1
+            name = tree.field(node, "name")
+        }
+        "impl_item" => name = tree.field(node, "type")
+        "mod_item" => name = tree.field(node, "name")
+        _ => {}
+    }
+    inner.exported = visit.exported || tree.is(node, "export_statement") || is_public(tree, node)
+    if name is .Some(named) && containers[visit.container].len() < MAX_CONTAINER_BYTES {
+        containers.push(qualified(containers[visit.container], tree.text_of(named)))
+        inner.container = containers.len() - 1
+    }
+    inner
+}
+
+/// Whether a Rust item has a visibility.
+priv fn is_public(tree: Tree, node: u64) -> bool {
+    for child in tree.children(node) {
+        if tree.is(child, "visibility_modifier") { return true }
+    }
+    false
+}
+
+/// The beginning of `name`, if all of it is too long to be repeated.
+priv fn cut(name: str) -> str {
+    if name.len() <= MAX_NAME_BYTES { return name.clone() }
+    let end = MAX_NAME_BYTES
+    // Not in the middle of a character.
+    while end > 0 && name.byte(end) >= 128 && name.byte(end) < 192 { end -= 1 }
+    name[0..end].clone()
+}
+
+priv fn qualified(container: str, name: str) -> str {
+    if container.is_empty() { cut(name) } else { "$container.${cut(name)}" }
+}
+
+/// Notes the lines of a comment or attribute, unless it shares them with code.
+priv fn add_notes(tree: Tree, node: u64, mut found: FileSymbols) {
+    // Some comments include their line break.
+    let text = tree.text_of(node).trim_end()
+    let around = around(tree, tree.start(node), tree.start(node) + text.len())
+    if !around.before.trim().is_empty() || !around.after.trim().is_empty() { return }
+    let first = tree.nodes[node].start_row + 1
+    let breaks = text.count("\n").to_u32()
+    for line in first..first + breaks + 1 { found.notes.insert(line) }
+}
+
+priv struct Around { before: str, after: str }
+
+/// What is on the first line before `start`, and on the last line after `end`. Text that can't be
+/// read counts as code.
+priv fn around(tree: Tree, start: u64, end: u64) -> Around {
+    // All of a minified file can be on one line, so only the nearest part is looked at.
+    let first = start
+    while first > 0 && start - first < MAX_AROUND && tree.text[first - 1] != '\n' { first -= 1 }
+    let whole_before = first == 0 || tree.text[first - 1] == '\n'
+    let last = end
+    while last < tree.text.len() && last - end < MAX_AROUND && tree.text[last] != '\n' { last += 1 }
+    let whole_after = last == tree.text.len() || tree.text[last] == '\n'
+    let text = tree.text.view_of()
+    Around {
+        before: if whole_before { std.text.from_utf8_slice(text[first..start]) ?? "?" } else { "?" }
+        after: if whole_after { std.text.from_utf8_slice(text[end..last]) ?? "?" } else { "?" }
+    }
+}
+
+/// Whether a Rust attribute is `#[test]`, or one like `#[tokio::test]`.
+priv fn marks_test(attribute: str) -> bool {
+    let start: u64 = 0
+    while attribute.len() >= start + 2 && attribute.byte(start) == '#' && attribute.byte(start + 1) == '[' { start += 2 }
+    let end = start
+    while end < attribute.len() && attribute.byte(end) != '(' && attribute.byte(end) != ']' && attribute.byte(end) != '=' { end += 1 }
+    let path = attribute[start..end].trim()
+    path == "test" || path.ends_with("::test")
+}
+
+priv fn is_quote(byte: u8) -> bool { byte == '"' || byte == '\'' || byte == '`' }
+
+/// The name of a test that a call such as `test("…", …)` or `it.effect("…", …)` declares.
+priv fn test_name(tree: Tree, call: u64) -> Option<str> {
+    let .Some(function) = tree.field(call, "function") else { return .None }
+    let callee = tree.text_of(function)
+    if callee != "test" && callee != "it" && !callee.starts_with("test.") && !callee.starts_with("it.") { return .None }
+    let .Some(arguments) = tree.field(call, "arguments") else { return .None }
+    let children = tree.children(arguments)
+    if children.is_empty() { return .None }
+    if !tree.is(children[0], "string") && !tree.is(children[0], "template_string") { return .None }
+    .Some(cut(tree.text_of(children[0]).trim_bytes(is_quote)))
+}
+
+priv fn add(tree: Tree, visit: Visit, container: str, body: Option<u64>, kind: SymbolKind, mut found: FileSymbols) {
+    let .Some(name) = tree.field(visit.node, "name") else { return }
+    let exported = visit.exported || is_public(tree, visit.node)
+    add_named(tree, qualified(container, tree.text_of(name)), visit.node, body, kind, exported, mut found)
+}
+
+priv fn add_named(tree: Tree, name: str, node: u64, body: Option<u64>, kind: SymbolKind, exported: bool, mut found: FileSymbols) {
+    let .Some(lines) = tree.lines(node) else { return }
+    let body_start: u64 = 0
+    let body_end: u64 = 0
+    if body is .Some(inner) {
+        body_start = tree.start(inner)
+        body_end = tree.end(inner)
+    }
+    let own_name = tree.field(node, "name")
+    let signature: Vec<str> = []
+    let declaration: Vec<str> = []
+    let body_tokens: Vec<str> = []
+    let calls: Vec<Call> = []
+    let names: Set<str> = Set.new()
+    let empty_catches: Vec<u32> = []
+    for inside in node..tree.end_of(node) {
+        let start = tree.start(inside)
+        // Tokens that a formatter adds and removes don't count.
+        if tree.is_leaf(inside) && !tree.is_comment(inside) && !tree.is(inside, ";") && !tree.is(inside, ",") {
+            let text = tree.text_of(inside)
+            if start >= body_start && start < body_end {
+                body_tokens.push(move text)
+            } else {
+                if own_name != .Some(inside) { declaration.push(text.clone()) }
+                signature.push(move text)
+            }
+        }
+        if called(tree, inside) is .Some(call) { calls.push(call) }
+        if tree.kind(inside).ends_with("identifier") { names.insert(tree.text_of(inside)) }
+        if tree.is(inside, "catch_clause") && is_empty_catch(tree, inside) { empty_catches.push(tree.nodes[inside].start_row + 1) }
+    }
+    let beside = around(tree, tree.start(node), tree.end(node))
+    let sorted_names = names.items()
+    sorted_names.sort()
+    found.symbols.push(Symbol {
+        name: name.clone()
+        kind: kind
+        exported: exported
+        lines: lines
+        signature: domain.ContentDigest.of_fields(signature)
+        declaration: domain.ContentDigest.of_fields(declaration)
+        starts_line: holds_only_declaration_words(beside.before)
+        ends_line: is_end_of_declaration(beside.after)
+        body: domain.ContentDigest.of_fields(body_tokens)
+        calls: move calls
+        names: move sorted_names
+        empty_catches: move empty_catches
+    })
+}
+
+priv fn is_empty_catch(tree: Tree, node: u64) -> bool {
+    let .Some(body) = tree.field(node, "body") else { return false }
+    for child in tree.children(body) {
+        if !tree.is_comment(child) { return false }
+    }
+    true
+}
+
+/// The last name of what a node calls, if it is a call.
+priv fn called(tree: Tree, node: u64) -> Option<Call> {
+    let callee_field = match tree.kind(node) {
+        "call_expression" => "function"
+        "new_expression" => "constructor"
+        "macro_invocation" => "macro"
+        _ => return .None
+    }
+    let .Some(callee) = tree.field(node, callee_field) else { return .None }
+    let name: Option<u64> = match tree.kind(callee) {
+        "member_expression" => tree.field(callee, "property")
+        "field_expression" => tree.field(callee, "field")
+        "scoped_identifier" => tree.field(callee, "name")
+        "generic_function" => generic_name(tree, callee)
+        "identifier" => .Some(callee)
+        _ => .None
+    }
+    let .Some(named) = name else { return .None }
+    .Some(Call { name: tree.text_of(named), line: tree.nodes[named].start_row + 1 })
+}
+
+priv fn generic_name(tree: Tree, callee: u64) -> Option<u64> {
+    let .Some(function) = tree.field(callee, "function") else { return .None }
+    if tree.field(function, "name") is .Some(name) { return .Some(name) }
+    if tree.field(function, "field") is .Some(field) { return .Some(field) }
+    .Some(function)
+}
+
+/// Whether `text` holds only words that belong to a declaration, although the parser puts them
+/// outside of it.
+priv fn holds_only_declaration_words(text: str) -> bool {
+    for word in text.replace("\t", " ").replace("\r", " ").split(" ") {
+        match word {
+            "" | "export" | "default" | "declare" | "const" | "let" | "var" => {}
+            _ => return false
+        }
+    }
+    true
+}
+
+/// Whether only the end of a declaration and a comment to the end of the line are in `text`.
+priv fn is_end_of_declaration(text: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        match text.byte(at) {
+            ';' | ',' | ' ' | '\t' | '\r' => at += 1
+            _ => return text.matches_at(at, "//")
+        }
+    }
+    true
+}

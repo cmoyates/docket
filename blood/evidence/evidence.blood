@@ -1,0 +1,109 @@
+/// Turns what a provider cites into evidence Docket can stand behind: it reads the cited lines from
+/// the snapshot itself and pins them to a blob and a digest.
+namespace evidence
+
+/// The most lines one piece of evidence may cover. "The whole file" is not a citation.
+pub const MAX_EVIDENCE_LINES: u64 = 200
+
+/// Why a citation was refused.
+@derive(Copy, Eq, Hash, Show)
+pub enum EvidenceRejection {
+    UnknownFile
+    UnreadableFile
+    LinesOutsideFile
+    TooManyLines
+}
+
+pub fn EvidenceRejection.message(rejection: EvidenceRejection) -> str {
+    match rejection {
+        .UnknownFile => "the change has no such file on that side"
+        .UnreadableFile => "the file is binary or too large to read"
+        .LinesOutsideFile => "the file has fewer lines"
+        .TooManyLines => "the citation covers more than $MAX_EVIDENCE_LINES lines"
+    }
+}
+
+/// Checks one citation against `snapshot` and turns it into evidence. `texts` holds the snapshot's
+/// file versions by blob ID.
+pub fn resolve(
+    snapshot: domain.ReviewSnapshot,
+    texts: Map<str, domain.SourceText>,
+    proposal: domain.EvidenceProposal,
+    provenance: domain.Provenance,
+    now: domain.UnixMillis,
+) -> domain.Evidence fails { EvidenceRejection } {
+    let side = proposal.side
+    let lines = proposal.lines
+    let .Some(index) = snapshot.file_index(side, proposal.path) else { fail .UnknownFile }
+    let file = snapshot.files[index]
+    let .Some(blob) = file.blob(side) else { fail .UnreadableFile }
+    let .Some(text) = texts.get_view_str(blob.as_str()) else { fail .UnreadableFile }
+    if lines.line_count() > MAX_EVIDENCE_LINES { fail .TooManyLines }
+    let .Some(excerpt) = text.excerpt(lines) else { fail .LinesOutsideFile }
+    let .Some(content_digest) = text.line_digest(lines) else { fail .LinesOutsideFile }
+    let precision: domain.AnchorPrecision = .Exact
+    if proposal.quote is .Some(quote) && !quotes(excerpt, quote.as_str()) { precision = .Approximate }
+    let kind: domain.EvidenceKind = .Source
+    for line in lines.start()..=lines.end() {
+        for hunk in file.hunks {
+            if hunk.contains(side, line) { kind = .Diff }
+        }
+    }
+    domain.Evidence {
+        id: evidence_id(proposal, blob)
+        kind: kind
+        anchor: domain.CodeAnchor {
+            path: proposal.path.clone()
+            side: side
+            commit: snapshot.commit(side)
+            blob: blob.clone()
+            lines: lines
+            precision: precision
+        }
+        content_digest: move content_digest
+        note: proposal.note.clone()
+        provenance: provenance.clone()
+        recorded_at: now
+        receipt: .None
+    }
+}
+
+/// Reads an anchor's lines again, and checks them against the digest taken when the evidence was
+/// recorded. `None` means the source is gone or isn't what was cited.
+pub fn excerpt(texts: Map<str, domain.SourceText>, evidence: domain.Evidence) -> Option<str> {
+    let .Some(text) = texts.get_view_str(evidence.anchor.blob.as_str()) else { return .None }
+    let .Some(digest) = text.line_digest(evidence.anchor.lines) else { return .None }
+    if digest != evidence.content_digest { return .None }
+    text.excerpt(evidence.anchor.lines)
+}
+
+/// `text` without the space at its lines' ends.
+priv fn without_trailing_space(text: str) -> str {
+    let lines: Vec<str> = []
+    for line in text.split("\n") { lines.push(line.trim_end()) }
+    std.text.join(lines, "\n")
+}
+
+/// Whether `quote` appears in `excerpt`, ignoring space at line ends.
+priv fn quotes(excerpt: str, quote: str) -> bool {
+    without_trailing_space(excerpt).contains(without_trailing_space(quote).trim())
+}
+
+/// The same citation of the same blob gets the same identifier in every run.
+priv fn evidence_id(proposal: domain.EvidenceProposal, blob: domain.ObjectId) -> domain.EvidenceId {
+    let note = if proposal.note is .Some(note) { note.as_str().to_owned() } else { "" }
+    domain.EvidenceId.from_digest("evidence", domain.ContentDigest.of_fields([
+        proposal.path.as_str().to_owned(),
+        proposal.side.as_str(),
+        blob.as_str().to_owned(),
+        "${proposal.lines.start()}",
+        "${proposal.lines.end()}",
+        note,
+    ]))
+}
+
+/// What a newer snapshot of the same review means for an anchor.
+pub fn anchor_state(anchor: domain.CodeAnchor, newer: domain.ReviewSnapshot) -> domain.AnchorState {
+    let .Some(index) = newer.file_index(anchor.side, anchor.path) else { return .Unmapped }
+    if newer.files[index].blob(anchor.side) == .Some(anchor.blob.clone()) { .Current } else { .Stale }
+}
