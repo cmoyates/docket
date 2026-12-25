@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -169,6 +169,10 @@ const signedIn = (minutes: number): Account => ({
   tokens: { access: "old", refresh: "old-refresh", expiresAt: Date.now() + minutes * 60_000 },
 });
 
+/** Whether the window would take the reviewer for signed in. */
+const isThere = (path: string) =>
+  Effect.promise(async () => (await readdir(join(path, ".."))).includes("chatgpt.json"));
+
 describe("signing in with ChatGPT", () => {
   it.live("registers Docket once, and keeps the tokens for the reviewer only", () =>
     Effect.gen(function* () {
@@ -246,6 +250,22 @@ describe("signing in with ChatGPT", () => {
       assert.deepStrictEqual(yield* readAccount(path), { hostId: "urn:uuid:1" });
     }),
   );
+
+  it.live("leaves the account's file only while somebody is signed in", () =>
+    Effect.gen(function* () {
+      const refused = yield* signInServer({ denied: true });
+      yield* Effect.flip(signIn({ ...refused, open: browse }));
+      assert.isFalse(yield* isThere(refused.path), "after a sign-in that wasn't finished");
+      const server = yield* signInServer();
+      yield* signIn({ ...server, open: browse });
+      assert.isTrue(yield* isThere(server.path));
+      yield* signOut(server, false);
+      assert.isFalse(yield* isThere(server.path), "after signing out");
+      const again = yield* signIn({ ...server, open: browse });
+      assert.strictEqual(again, "reviewer@example.com");
+      assert.strictEqual(server.asked[1]?.get("client_id"), CLIENT, "the registration is kept");
+    }),
+  );
 });
 
 describe("the token for a ChatGPT plan", () => {
@@ -279,6 +299,8 @@ describe("the token for a ChatGPT plan", () => {
       const failure = yield* Effect.flip(accessToken(path, addresses));
       assert.include(failure.message, "invalid_grant");
       assert.notInclude(failure.message, "old-refresh");
+      // What OpenAI has ended is of no more use.
+      assert.deepStrictEqual(yield* readAccount(path), { hostId: "urn:uuid:1", registration });
     }),
   );
 
@@ -498,6 +520,20 @@ describe("the accounts, for the window's settings", () => {
       const { events, worked } = yield* eventsOf("sign-in", yield* signInServer());
       assert.isTrue(worked);
       assert.deepStrictEqual(events.at(-1), { kind: "models", text: "", names: [] });
+    }),
+  );
+
+  it.live("asks to sign in again when OpenAI ended it, or the file is damaged", () =>
+    Effect.gen(function* () {
+      const ended = { status: 400, body: { error: "invalid_grant" } };
+      const server = yield* signInServer({ renewal: ended });
+      yield* writeAccount(server.path, signedIn(5));
+      const { events } = yield* eventsOf("models chatgpt", server);
+      assert.strictEqual(events[0]?.kind, "signed-out");
+      assert.include(events[0]?.text, "invalid_grant");
+      yield* Effect.promise(() => writeFile(server.path, "{"));
+      assert.deepStrictEqual((yield* eventsOf("models chatgpt", server)).kinds, ["signed-out"]);
+      assert.include((yield* eventsOf("sign-in", server)).kinds, "signed-in");
     }),
   );
 

@@ -53,10 +53,17 @@ fn is_key(company: Company, text: str) -> bool {
     }
 }
 
-/// Whether the reviewer has signed in to ChatGPT before. Only OpenAI can say if that still holds.
+/// Whether the reviewer is signed in to ChatGPT. The orchestrator keeps the file only while that
+/// holds, as far as OpenAI has said.
 priv fn has_signed_in() -> bool needs { std.sys.Env, std.sys.Fs } {
     let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return false }
     std.sys.Fs.exists("$home/.docket/chatgpt.json") ?? false
+}
+
+/// Notices that the sign-in with ChatGPT is gone. OpenAI can end it at any time, and the orchestrator
+/// finds out during an analysis.
+fn App.notice_signed_out(mut app: App) needs { std.sys.Env, std.sys.Fs } {
+    if app.settings.model is .Some(chosen) && chosen.company == .ChatGpt && !has_signed_in() { app.unready = true }
 }
 
 /// Has the chosen model do the next analyses, and finds out whether it can.
@@ -203,6 +210,8 @@ pub fn Backstage.listen(mut stage: Backstage, mut app: App, mut model: workspace
         for event in news.events {
             panel.hear(event)
             if event.kind is .SignedIn | .SignedOut { accounts_changed = true }
+            // The reviewer may have signed in in a terminal.
+            if event.kind is .Models && panel.company == .Some(.ChatGpt) { accounts_changed = true }
         }
         if news.ended { panel.hear_end() }
         app.panel = .Some(move panel)

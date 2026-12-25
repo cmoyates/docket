@@ -1,4 +1,4 @@
-import { Effect, Redacted } from "effect";
+import { Effect, Redacted, Result } from "effect";
 
 import { accessToken, OPENAI, readAccount } from "./chatgpt-account.ts";
 import type { Addresses } from "./chatgpt-account.ts";
@@ -37,12 +37,25 @@ interface Surroundings {
 const UNCONFIRMED =
   "OpenAI didn't confirm it. Disconnect Docket at https://chatgpt.com/settings/usage to be sure.";
 
+const isSignedIn = (path: string) =>
+  readAccount(path).pipe(
+    Effect.map((account) => account?.tokens !== undefined),
+    Effect.orElseSucceed(() => false),
+  );
+
 const planModels = Effect.fnUntraced(function* (surroundings: Surroundings) {
   const { addresses = OPENAI, catalogs = CATALOGS, path, report } = surroundings;
-  if ((yield* readAccount(path))?.tokens === undefined) {
+  if (!(yield* isSignedIn(path))) {
     return yield* report(event("signed-out"));
   }
-  const token = yield* accessToken(path, addresses);
+  const renewed = yield* Effect.result(accessToken(path, addresses));
+  if (Result.isFailure(renewed)) {
+    // The sign-in may have ended just now.
+    return (yield* isSignedIn(path))
+      ? yield* renewed.failure
+      : yield* report(event("signed-out", renewed.failure.message));
+  }
+  const token = renewed.success;
   return yield* report(event("models", "", yield* listModels("chatgpt", token, catalogs.chatgpt)));
 });
 

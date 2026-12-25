@@ -100,7 +100,8 @@ const verify = Effect.fnUntraced(function* (
 
 /** This computer's part of the account, kept from before the first sign-in. */
 const ensureAccount = Effect.fnUntraced(function* (path: string) {
-  const known = yield* readAccount(path);
+  // Signing in is also the way out of a damaged file.
+  const known = yield* readAccount(path).pipe(Effect.orElseSucceed(() => undefined));
   if (known !== undefined) {
     return known;
   }
@@ -183,6 +184,10 @@ export const signOut = Effect.fn("ChatGpt.signOut")(function* (
   forget: boolean,
 ) {
   const change = Effect.gen(function* () {
+    if (yield* Effect.isFailure(readAccount(path))) {
+      yield* ensureAccount(path);
+      return false;
+    }
     const account = yield* readAccount(path);
     if (account === undefined) {
       return true;
