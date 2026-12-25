@@ -84,8 +84,8 @@ One run each, so read them as orders of magnitude. A debug build is many times s
 
 ### Phase 7: reliability
 
-- **Works:** recovery after a crash, `--diagnostics`, deletion of a review with its history, a bounded log, the benchmark.
-- **Not done:** packaging, signing and notarization, a command palette, saved window state, automatic retention limits, contrast measurements.
+- **Works:** a command palette, recovery after a crash, `--diagnostics`, deletion of a review with its history, a bounded log, the benchmark.
+- **Not done:** packaging, signing and notarization, saved window state, automatic retention limits, contrast measurements.
 
 ## Deviations from the plan
 

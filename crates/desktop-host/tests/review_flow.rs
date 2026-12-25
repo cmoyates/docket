@@ -53,11 +53,26 @@ mod support {
         }
 
         pub(super) fn press(&mut self, key: Key) {
-            self.runtime.key(KeyEvent {
-                key,
-                mods: Mods::default(),
-            });
+            self.press_with(key, Mods::NONE);
+        }
+
+        fn press_with(&mut self, key: Key, mods: Mods) {
+            self.runtime.key(KeyEvent { key, mods });
             self.settle(0.2);
+        }
+
+        pub(super) fn toggle_palette(&mut self) {
+            self.press_with(Key::Text("k".to_owned()), Mods::CMD);
+        }
+
+        /// The accessible names of the palette's results, the selected one marked.
+        pub(super) fn palette(&self) -> Vec<String> {
+            self.outline()
+                .lines()
+                .skip_while(|line| !line.contains("\"Results\""))
+                .filter_map(|line| line.trim().strip_prefix("list-box-option "))
+                .map(ToOwned::to_owned)
+                .collect()
         }
 
         pub(super) fn type_text(&mut self, text: &str) {
@@ -230,6 +245,124 @@ fn a_run_can_be_cancelled_while_it_streams() {
     assert!(window.has("action/Analyze again"));
 }
 
+#[test]
+fn the_palette_finds_and_runs_a_command_by_keyboard() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    window.analyze_demo();
+    window.toggle_palette();
+    // Letters go to the search, not to the shortcuts behind it.
+    window.type_text("rej");
+    assert_eq!(
+        window.palette(),
+        [r#""Reject · Selected finding" ["selected"]"#]
+    );
+    window.press(Key::Enter);
+    assert!(!window.has("palette/search"));
+    assert_eq!(
+        window.review().findings[0].disposition,
+        Disposition::Rejected
+    );
+    // The shortcuts work again.
+    window.type_text("a");
+    assert_eq!(
+        window.review().findings[0].disposition,
+        Disposition::Accepted
+    );
+}
+
+#[test]
+fn the_palette_goes_to_a_file_with_the_arrow_keys_or_a_click() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    window.analyze_demo();
+    let shown_files = |window: &Window| -> Vec<String> {
+        let files = window.review().files.into_iter();
+        files
+            .filter(|file| file.selected)
+            .map(|file| file.path)
+            .collect()
+    };
+    window.toggle_palette();
+    window.type_text("projects");
+    let position = window
+        .palette()
+        .iter()
+        .position(|name| name.contains("test/projects.test.ts "))
+        .expect("listed");
+    assert!(position > 0);
+    for _ in 0..position {
+        window.press(Key::Down);
+    }
+    window.press(Key::Enter);
+    assert_eq!(shown_files(&window), ["test/projects.test.ts"]);
+    window.toggle_palette();
+    window.type_text("src/api/projects");
+    window.click("palette/item-0");
+    assert_eq!(shown_files(&window), ["src/api/projects.ts"]);
+}
+
+#[test]
+fn the_palette_opens_from_the_note_and_gives_the_cursor_back() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    window.analyze_demo();
+    window.type_text("n");
+    window.type_text("so");
+    window.toggle_palette();
+    window.type_text("zzz");
+    assert!(window.has("palette/empty"));
+    // There is nothing to run.
+    window.press(Key::Enter);
+    assert!(window.has("palette/empty"));
+    window.press(Key::Escape);
+    assert!(!window.has("palette/empty"));
+    window.type_text("lid");
+    window.toggle_palette();
+    window.toggle_palette();
+    window.type_text("!");
+    window.press(Key::Enter);
+    let history = window.review().finding.expect("selected").history;
+    assert_eq!(history, ["Note: solid!"]);
+}
+
+#[test]
+fn the_palette_can_start_a_note() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    window.analyze_demo();
+    window.type_text("1");
+    window.toggle_palette();
+    window.type_text("write");
+    window.press(Key::Enter);
+    window.type_text("check");
+    window.press(Key::Enter);
+    let history = window.review().finding.expect("selected").history;
+    assert_eq!(history, ["Note: check"]);
+}
+
+#[test]
+fn the_palette_keeps_its_selection_while_findings_arrive() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    window.click("open-demo");
+    window.click("action/Analyze");
+    window.toggle_palette();
+    let selected = |window: &Window| -> (usize, String) {
+        let names = window.palette().into_iter().enumerate();
+        let mut selected = names.filter(|(_, name)| name.ends_with(r#" ["selected"]"#));
+        selected.next().expect("one is selected")
+    };
+    while !selected(&window).1.contains("Show panel ") {
+        window.press(Key::Down);
+    }
+    let before = selected(&window);
+    window.settle(5.0);
+    let after = selected(&window);
+    assert_eq!(before.1, after.1);
+    assert_ne!(before.0, after.0, "the results above it changed");
+}
+
 /// The semantic tree of every screen. Review a change here as you would a change to the design.
 #[test]
 fn screen_readers_get_names_roles_and_states() {
@@ -243,6 +376,8 @@ fn screen_readers_get_names_roles_and_states() {
     window.press(Key::Escape);
     window.press(Key::Escape);
     insta::assert_snapshot!("inbox", window.outline());
+    window.toggle_palette();
+    insta::assert_snapshot!("palette", window.outline());
 }
 
 #[test]
@@ -255,6 +390,10 @@ fn every_screen_passes_runes_accessibility_audit() {
         window.type_text(tab);
         assert_eq!(window.audit(), [""; 0], "tab {tab}");
     }
+    window.toggle_palette();
+    assert!(window.has("palette/results"));
+    assert_eq!(window.audit(), [""; 0], "palette");
+    window.press(Key::Escape);
     window.press(Key::Escape);
     assert_eq!(window.audit(), [""; 0]);
 }

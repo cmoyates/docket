@@ -1,5 +1,15 @@
 # Keyboard
 
+## Command palette
+
+`⌘K` (`Ctrl+K` outside macOS) opens and closes the command palette, also from a text field. It lists what can be done on the current screen, with the shortcut for each command, and the findings and files of the review or the reviews in the inbox.
+
+- Type to search. Every word has to match. Beginnings of words work too: `anag` finds "Analyze again".
+- `↑` / `↓` select, `Return` runs, `Esc` closes and puts the cursor back where it was.
+- Deleting a review from the palette still asks first.
+
+## Shortcuts
+
 Single keys, active unless a text field has focus. Tab and Shift+Tab move through every control, and Return or Space activates one.
 
 | Key                  | In the inbox                           | In a review                                   |

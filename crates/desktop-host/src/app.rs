@@ -7,11 +7,12 @@ use docket_analysis::{
 };
 use docket_domain::decision::Disposition;
 use docket_domain::time::UnixMillis;
-use docket_workspace::{Command, Model, ReviewTab, Screen};
+use docket_workspace::{Command, Model, PaletteAction, ReviewTab, Screen};
 use rune::{App, AppSpec, Key, KeyEvent, TextEdit, Tx};
 
 use crate::diff::ReviewDiff;
 use crate::options::{First, Options, orchestrator_command};
+use crate::palette::Palette;
 use crate::view;
 
 /// The pause between the mock provider's events, in milliseconds.
@@ -28,6 +29,8 @@ pub struct HostState {
     pub(crate) docket: Result<Model, String>,
     pub(crate) diff: ReviewDiff,
     pub(crate) note: TextEdit,
+    /// The command palette, while it is open.
+    pub(crate) palette: Option<Palette>,
     /// `None` follows the system.
     pub(crate) dark: Option<bool>,
     /// The wall clock when the window's own clock read zero.
@@ -81,6 +84,7 @@ impl HostState {
             docket,
             diff: ReviewDiff::default(),
             note: TextEdit::default(),
+            palette: None,
             dark: options.dark,
             started_at,
             followed: 0,
@@ -163,7 +167,12 @@ impl HostState {
     }
 
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if tx.text_focused() || event.mods.alt || event.mods.cmd || event.mods.ctrl {
+        if self.palette.is_some()
+            || tx.text_focused()
+            || event.mods.alt
+            || event.mods.cmd
+            || event.mods.ctrl
+        {
             return false;
         }
         let in_review = matches!(self.screen(), Ok(Screen::Review(_)));
@@ -172,8 +181,7 @@ impl HostState {
         let Some(command) = command_for(&event.key, in_review, comment_open) else {
             return match &event.key {
                 Key::Text(text) if in_review && text == "n" => {
-                    self.dispatch(Command::ShowTab(ReviewTab::Findings));
-                    tx.focus_when_shown(NOTE_FIELD, true);
+                    self.write_note(tx);
                     true
                 }
                 Key::Text(text) if in_review && text == "v" => {
@@ -221,6 +229,31 @@ fn command_for(key: &Key, in_review: bool, comment_open: bool) -> Option<Command
     Some(command)
 }
 
+/// The key that does the same as `action` where the palette offers it.
+pub(crate) const fn shortcut_for(action: &PaletteAction) -> Option<&'static str> {
+    let command = match action {
+        PaletteAction::Run(command) => command,
+        PaletteAction::WriteNote => return Some("n"),
+        PaletteAction::ToggleSplit => return Some("v"),
+    };
+    Some(match command {
+        Command::OpenDemo => "d",
+        Command::AskToDelete => "x",
+        Command::StartAnalysis => "s",
+        Command::GoToFirstEvidence => "Return",
+        Command::PreviewComment | Command::CloseComment => "c",
+        Command::Decide(Disposition::Accepted) => "a",
+        Command::Decide(Disposition::Rejected) => "r",
+        Command::Decide(Disposition::NeedsInvestigation) => "i",
+        Command::Decide(Disposition::Undecided) => "u",
+        Command::ShowTab(ReviewTab::Summary) => "1",
+        Command::ShowTab(ReviewTab::Findings) => "2",
+        Command::ShowTab(ReviewTab::Panel) => "3",
+        Command::ShowTab(ReviewTab::Activity) => "4",
+        _ => return None,
+    })
+}
+
 /// The application, ready to open its window or to run headless.
 #[must_use]
 pub fn spec(options: Options) -> App<HostState> {
@@ -253,10 +286,59 @@ pub fn spec(options: Options) -> App<HostState> {
                 state.analyze_demo(60_000);
                 state.dispatch(Command::PreviewComment);
             }),
+            ("palette", |state: &mut HostState| {
+                state.analyze_demo(60_000);
+                state.open_palette();
+            }),
         ],
         poll: Some(HostState::poll),
         on_key: Some(HostState::key),
         ..AppSpec::without_init("Docket", (1360.0, 860.0), view::view)
     }
     .with_init(move || HostState::new(options))
+    .on_key_capture(HostState::palette_shortcut)
+}
+
+#[cfg(test)]
+mod tests {
+    use docket_workspace::PaletteResults;
+
+    use super::*;
+
+    /// The palette teaches the shortcuts, so they have to be the real ones.
+    #[test]
+    fn the_shortcuts_the_palette_shows_do_what_it_says() {
+        let folder = tempfile::tempdir().expect("temporary directory");
+        let mut state = HostState::new(Options {
+            data_folder: folder.path().to_owned(),
+            first: None,
+            dark: None,
+            mock: docket_analysis::MockBehavior::Normal,
+            orchestrator: None,
+            diagnostics: false,
+        });
+        let mut checked = 0;
+        for in_review in [true, false] {
+            if in_review {
+                state.analyze_demo(60_000);
+            } else {
+                state.dispatch(Command::CloseReview);
+            }
+            let screen = state.screen().expect("opens");
+            for item in PaletteResults::search(&screen, "").items {
+                let (PaletteAction::Run(command), Some(shortcut)) =
+                    (&item.action, shortcut_for(&item.action))
+                else {
+                    continue;
+                };
+                let key = match shortcut {
+                    "Return" => Key::Enter,
+                    letter => Key::Text(letter.to_owned()),
+                };
+                assert_eq!(command_for(&key, in_review, false).as_ref(), Some(command));
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 12);
+    }
 }
