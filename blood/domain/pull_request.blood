@@ -1,0 +1,138 @@
+/// A pull request on GitHub, as Docket keeps it on this computer.
+namespace domain
+
+/// The text names no pull request on github.com.
+@derive(Copy, Eq, Show)
+pub struct InvalidPullRequest {}
+
+const MOST_OWNER_CHARACTERS: u64 = 39
+const MOST_REPOSITORY_CHARACTERS: u64 = 100
+
+/// Which pull request. GitHub doesn't tell capital letters from small ones in names, so this holds
+/// small ones only. The names are safe as part of a path or an address.
+@derive(Eq, Ord, Hash, Show)
+pub struct PullRequestName { priv owner: str, priv repository: str, priv number: u64 }
+
+priv fn is_letter_or_digit(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') }
+
+priv fn is_owner(name: str) -> bool {
+    if name.is_empty() || name.len() > MOST_OWNER_CHARACTERS { return false }
+    // Accounts that a company manages have an underscore.
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if !is_letter_or_digit(byte) && (i == 0 || (byte != '-' && byte != '_')) { return false }
+    }
+    true
+}
+
+priv fn is_repository(name: str) -> bool {
+    if name.is_empty() || name.len() > MOST_REPOSITORY_CHARACTERS || name == "." || name == ".." { return false }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if !is_letter_or_digit(byte) && byte != '-' && byte != '_' && byte != '.' { return false }
+    }
+    true
+}
+
+priv fn after_prefix(text: str, prefix: str) -> str {
+    if text.starts_with(prefix) { text[prefix.len()..text.len()].clone() } else { text.clone() }
+}
+
+/// The digits at the start of `text`, if nothing but the rest of an address follows.
+priv fn leading_number(text: str) -> u64 fails { InvalidPullRequest } {
+    let end: u64 = 0
+    while end < text.len() && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+    if end < text.len() && text.byte(end) != '/' && text.byte(end) != '?' && text.byte(end) != '#' { fail InvalidPullRequest {} }
+    // More digits than any pull request has.
+    if end == 0 || end > 10 { fail InvalidPullRequest {} }
+    let number: u64 = 0
+    for i in 0..end { number = number * 10 + (text.byte(i) - '0').to_u64() }
+    if number == 0 { fail InvalidPullRequest {} }
+    number
+}
+
+/// Reads an address, such as `https://github.com/owner/repository/pull/12`, or the short form
+/// `owner/repository#12`.
+pub fn PullRequestName.parse(text: str) -> PullRequestName fails { InvalidPullRequest } {
+    let words = text.trim().lower()
+    let is_address = words.starts_with("https://") || words.starts_with("github.com/") || words.starts_with("www.github.com/")
+    let owner = ""
+    let repository = ""
+    let number: u64 = 0
+    if is_address {
+        let rest = after_prefix(after_prefix(words, "https://"), "www.")
+        let parts = rest.split("/")
+        if parts.len() < 5 || parts[0] != "github.com" || parts[3] != "pull" { fail InvalidPullRequest {} }
+        owner = parts[1].clone()
+        repository = parts[2].clone()
+        number = leading_number(parts[4])?
+    } else {
+        let halves = words.split("#")
+        if halves.len() != 2 { fail InvalidPullRequest {} }
+        let names = halves[0].split("/")
+        if names.len() != 2 || halves[1].contains("/") || halves[1].contains("?") { fail InvalidPullRequest {} }
+        owner = names[0].clone()
+        repository = names[1].clone()
+        number = leading_number(halves[1])?
+    }
+    if !is_owner(owner) || !is_repository(repository) { fail InvalidPullRequest {} }
+    PullRequestName { owner: move owner, repository: move repository, number: number }
+}
+
+/// `owner/repository`.
+pub fn PullRequestName.repository(name: PullRequestName) -> str { "${name.owner}/${name.repository}" }
+
+pub fn PullRequestName.number(name: PullRequestName) -> u64 { name.number }
+
+/// `owner/repository#12`.
+pub fn PullRequestName.label(name: PullRequestName) -> str { "${name.owner}/${name.repository}#${name.number}" }
+
+/// What GitHub says about a pull request. Everything but the commits is untrusted text.
+@derive(Eq, Show)
+pub struct PullRequest {
+    pub name: PullRequestName
+    pub title: str
+    pub body: str
+    pub author: str
+    /// `open`, `draft`, `closed` or `merged`.
+    pub state: str
+    /// The branch it is meant for, and that branch's commit as the pull request knows it.
+    pub base_name: str
+    pub base_commit: ObjectId
+    pub head_name: str
+    pub head_commit: ObjectId
+    /// Oldest first.
+    pub remarks: Vec<Remark>
+    /// When Docket downloaded this.
+    pub fetched_at: UnixMillis
+}
+
+/// Something somebody wrote on a pull request.
+@derive(Eq, Show, std.Json)
+pub struct Remark {
+    /// `comment`, or a review's verdict, such as `approved`.
+    pub kind: str
+    pub author: str
+    /// The file and line it is about, or nothing.
+    pub place: str
+    pub body: str
+    /// As GitHub writes it: 2026-12-25T10:00:00Z.
+    pub written_at: str
+}
+
+/// The title as Docket shows it: GitHub allows more characters than [[Title]].
+pub fn PullRequest.short_title(pull_request: PullRequest) -> Title fails { InvalidText } {
+    let words = reveal_hidden_characters(pull_request.title).trim()
+    if words.is_empty() { return Title.new(pull_request.name.label())? }
+    let short = ""
+    let count: u64 = 0
+    for character in words.chars() {
+        if count == 199 {
+            short.push("…")
+            break
+        }
+        std.text.push_scalar(mut short, character)
+        count += 1
+    }
+    Title.new(short)?
+}

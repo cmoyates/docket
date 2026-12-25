@@ -2,15 +2,16 @@
 /// a screen shows. A user interface only draws [[Screen]] and sends [[Command]].
 Package {
     name: "workspace"
-    caps: [.Fs, .Process, .Env, .Clock]
+    caps: [.Fs, .Process, .Env, .Clock, .Stdio]
     deps: [
         Dep { name: "analysis", caps: [.Fs, .Process, .Env], allow_ffi: true },
         Dep { name: "domain" },
         Dep { name: "evidence" },
         Dep { name: "fixtures", caps: [.Fs, .Process, .Env] },
+        Dep { name: "github", caps: [.Fs, .Process, .Env] },
         Dep { name: "repo", caps: [.Fs, .Process, .Env] },
         Dep { name: "semantic", allow_ffi: true },
-        Dep { name: "store", caps: [.Fs], allow_ffi: true },
+        Dep { name: "store", caps: [.Fs, .Clock, .Stdio] },
         Dep { name: "surfaces" },
     ]
 }

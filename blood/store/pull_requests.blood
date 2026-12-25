@@ -1,0 +1,168 @@
+/// Pull requests from GitHub, as they were when Docket last downloaded them, so that a review needs
+/// no network. They are in a file of their own: unlike reviews, they can be downloaded again.
+namespace store
+
+const PULL_REQUEST_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS pull_requests (
+    review_id TEXT PRIMARY KEY,
+    repository TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    author TEXT NOT NULL,
+    state TEXT NOT NULL,
+    base_name TEXT NOT NULL,
+    base_commit TEXT NOT NULL,
+    head_name TEXT NOT NULL,
+    head_commit TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    UNIQUE (repository, number)
+) STRICT;
+CREATE TABLE IF NOT EXISTS remarks (
+    review_id TEXT NOT NULL REFERENCES pull_requests (review_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    author TEXT NOT NULL,
+    place TEXT NOT NULL,
+    body TEXT NOT NULL,
+    written_at TEXT NOT NULL,
+    PRIMARY KEY (review_id, position)
+) STRICT;
+"#
+
+const PULL_REQUEST_COLUMNS: str = "review_id, repository, number, title, body, author, state, base_name, base_commit, head_name, head_commit, fetched_at"
+
+/// Where pull requests are kept in the data folder.
+pub fn pull_requests_path(folder: str) -> str { "$folder/pull-requests.sqlite" }
+
+priv fn open_pull_requests(folder: str) -> Database needs { std.sys.Fs } fails { StoreError } {
+    let database = Database.open(pull_requests_path(folder))?
+    if (try database.run_script(PULL_REQUEST_SCHEMA)) is .Err(error) {
+        database.close()
+        fail error
+    }
+    database
+}
+
+/// Keeps `pull_request` for the review `id`, in place of what was known about it.
+pub fn save_pull_request(folder: str, id: domain.ReviewId, pull_request: domain.PullRequest) needs { std.sys.Fs } fails { StoreError } {
+    let writes: Vec<Write> = [
+        Write {
+            text: "DELETE FROM pull_requests WHERE review_id = ?1 OR (repository = ?2 AND number = ?3)"
+            values: [text(id.as_str()), .Text(pull_request.name.repository()), .Integer(pull_request.name.number().to_i64())]
+            required: false
+        },
+        Write {
+            text: "INSERT INTO pull_requests ($PULL_REQUEST_COLUMNS) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+            values: [
+                text(id.as_str()),
+                .Text(pull_request.name.repository()),
+                .Integer(pull_request.name.number().to_i64()),
+                .Text(pull_request.title.clone()),
+                .Text(pull_request.body.clone()),
+                .Text(pull_request.author.clone()),
+                .Text(pull_request.state.clone()),
+                .Text(pull_request.base_name.clone()),
+                text(pull_request.base_commit.as_str()),
+                .Text(pull_request.head_name.clone()),
+                text(pull_request.head_commit.as_str()),
+                .Integer(pull_request.fetched_at.value),
+            ]
+            required: true
+        },
+    ]
+    for i in 0..pull_request.remarks.len() {
+        let remark = pull_request.remarks[i]
+        writes.push(Write {
+            text: "INSERT INTO remarks (review_id, position, kind, author, place, body, written_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+            values: [
+                text(id.as_str()),
+                .Integer(i.to_i64()),
+                .Text(remark.kind.clone()),
+                .Text(remark.author.clone()),
+                .Text(remark.place.clone()),
+                .Text(remark.body.clone()),
+                .Text(remark.written_at.clone()),
+            ]
+            required: true
+        })
+    }
+    let database = open_pull_requests(folder)?
+    let outcome = try database.write(writes)
+    database.close()
+    outcome?
+}
+
+/// A stored pull request, with the review it belongs to.
+pub struct StoredPullRequest { pub review_id: domain.ReviewId, pub pull_request: domain.PullRequest }
+
+/// The pull request that the review `id` is about, if it is about one.
+pub fn pull_request_of(folder: str, id: domain.ReviewId) -> Option<domain.PullRequest> needs { std.sys.Fs } fails { StoreError } {
+    let found = find_pull_request(folder, "review_id = ?1", [text(id.as_str())])?
+    if found is .Some(stored) { .Some(stored.pull_request.clone()) } else { .None }
+}
+
+/// What is known about the pull request `name`.
+pub fn known_pull_request(folder: str, name: domain.PullRequestName) -> Option<StoredPullRequest> needs { std.sys.Fs } fails { StoreError } {
+    find_pull_request(folder, "repository = ?1 AND number = ?2", [.Text(name.repository()), .Integer(name.number().to_i64())])?
+}
+
+/// Whether another review than `id` is about a pull request in `repository`.
+pub fn has_other_pull_requests(folder: str, repository: str, id: domain.ReviewId) -> bool needs { std.sys.Fs } fails { StoreError } {
+    find_pull_request(folder, "repository = ?1 AND review_id <> ?2", [.Text(repository.clone()), text(id.as_str())])?.is_some()
+}
+
+/// Forgets the pull request that the review `id` is about.
+pub fn forget_pull_request(folder: str, id: domain.ReviewId) needs { std.sys.Fs } fails { StoreError } {
+    if !(std.sys.Fs.exists(pull_requests_path(folder)) ?? true) { return }
+    let database = open_pull_requests(folder)?
+    let outcome = try database.execute("DELETE FROM pull_requests WHERE review_id = ?1", [text(id.as_str())])
+    database.close()
+    let _ = outcome?
+}
+
+priv fn find_pull_request(folder: str, condition: str, values: [Value]) -> Option<StoredPullRequest>
+    needs { std.sys.Fs }
+    fails { StoreError } {
+    if !(std.sys.Fs.exists(pull_requests_path(folder)) ?? true) { return .None }
+    let database = open_pull_requests(folder)?
+    let found = try read_pull_request(mut database, condition, values)
+    database.close()
+    found?
+}
+
+priv fn read_pull_request(mut database: Database, condition: str, values: [Value]) -> Option<StoredPullRequest>
+    needs { std.sys.Fs }
+    fails { StoreError } {
+    let rows = database.query("SELECT $PULL_REQUEST_COLUMNS FROM pull_requests WHERE $condition LIMIT 1", values)?
+    if rows.is_empty() { return .None }
+    let row = rows[0]
+    let what = "pull request"
+    let .Ok(review_id) = try domain.ReviewId.new(row[0].as_text(what)?) else { fail .Damaged(move what) }
+    let .Ok(name) = try domain.PullRequestName.parse("${row[1].as_text(what)?}#${row[2].as_integer(what)?}") else { fail .Damaged(move what) }
+    let .Ok(base_commit) = try domain.ObjectId.new(row[8].as_text(what)?) else { fail .Damaged(move what) }
+    let .Ok(head_commit) = try domain.ObjectId.new(row[10].as_text(what)?) else { fail .Damaged(move what) }
+    let remarks: Vec<domain.Remark> = []
+    for remark in database.query("SELECT kind, author, place, body, written_at FROM remarks WHERE review_id = ?1 ORDER BY position", [text(review_id.as_str())])? {
+        remarks.push(domain.Remark {
+            kind: remark[0].as_text(what)?, author: remark[1].as_text(what)?, place: remark[2].as_text(what)?
+            body: remark[3].as_text(what)?, written_at: remark[4].as_text(what)?
+        })
+    }
+    .Some(StoredPullRequest {
+        review_id: move review_id
+        pull_request: domain.PullRequest {
+            name: move name
+            title: row[3].as_text(what)?
+            body: row[4].as_text(what)?
+            author: row[5].as_text(what)?
+            state: row[6].as_text(what)?
+            base_name: row[7].as_text(what)?
+            base_commit: move base_commit
+            head_name: row[9].as_text(what)?
+            head_commit: move head_commit
+            remarks: move remarks
+            fetched_at: domain.UnixMillis { value: row[11].as_integer(what)? }
+        }
+    })
+}

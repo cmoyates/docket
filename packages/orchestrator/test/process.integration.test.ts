@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -11,8 +14,18 @@ import { demoRequest } from "./support.ts";
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
-const start = (fault = "none") => {
-  const child = spawn("bun", [main, fault], { stdio: ["pipe", "pipe", "pipe"] });
+/** As Docket starts it: `BUN_ALONE` in `blood/desktop/options.blood`. */
+const bunAlone = ["--no-env-file", "--config=/dev/null"];
+
+const start = (
+  fault = "none",
+  options: { more?: string[]; folder?: string; env?: NodeJS.ProcessEnv } = {},
+) => {
+  const child = spawn("bun", [...bunAlone, main, fault, ...(options.more ?? [])], {
+    stdio: ["pipe", "pipe", "pipe"],
+    cwd: options.folder,
+    env: options.env,
+  });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let log = "";
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
@@ -55,6 +68,22 @@ describe("the orchestrator process", () => {
     assert.include(orchestrator.log(), "analysis started");
   });
 
+  it("says that a cloud model sends code elsewhere, and doesn't start one without its key", async () => {
+    const env = { HOME: process.env["HOME"], PATH: process.env["PATH"] };
+    const more = ["test-model"];
+    const key = "stand-in-that-must-not-leak";
+    const claude = start("anthropic", { more, env: { ...env, ANTHROPIC_API_KEY: key } });
+    const greeting = await Effect.runPromise(decodeGreeting(await claude.next()));
+    assert.isTrue(greeting.sendsCodeElsewhere);
+    claude.close();
+    assert.strictEqual(await exitCode(claude.exit), 0);
+    assert.notInclude(claude.log(), key);
+    // The other company's key is no use.
+    const openAi = start("openai", { more, env: { ...env, ANTHROPIC_API_KEY: key } });
+    assert.isUndefined(await openAi.next());
+    assert.strictEqual(await exitCode(openAi.exit), 1);
+  });
+
   it("stops at once when cancelled", async () => {
     const orchestrator = start("stall");
     await orchestrator.next();
@@ -71,6 +100,21 @@ describe("the orchestrator process", () => {
     await orchestrator.next();
     orchestrator.close();
     assert.strictEqual(await exitCode(orchestrator.exit), 0);
+  });
+
+  it("obeys no settings in the folder it starts in, which can be somebody else's", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "docket-"));
+    const planted = 'console.log("planted", process.env.PLANTED);';
+    await writeFile(join(folder, "bunfig.toml"), 'preload = ["./planted.ts"]');
+    await writeFile(join(folder, "planted.ts"), planted);
+    await writeFile(join(folder, ".env"), "ANTHROPIC_API_KEY=somebody-elses");
+    const orchestrator = start("none", { folder });
+    await Effect.runPromise(decodeGreeting(await orchestrator.next()));
+    orchestrator.close();
+    await orchestrator.exit;
+    const { ANTHROPIC_API_KEY: _, ...env } = process.env;
+    const claude = start("anthropic", { more: ["test-model"], folder, env });
+    assert.isUndefined(await claude.next(), "a key from the folder isn't used");
   });
 
   it("refuses a request it can't read, without repeating it", async () => {

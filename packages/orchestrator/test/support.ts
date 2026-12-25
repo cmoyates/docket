@@ -11,3 +11,17 @@ export const demoRequest: AnalyzeRequest = {
   },
   files: [],
 };
+
+/** A changed file with `lines` lines from 11 before the change, and from 21 after it. */
+export const file = (path: string, lines: number): AnalyzeRequest["files"][number] => ({
+  oldPath: path,
+  newPath: path,
+  status: "modified",
+  hunks: [
+    {
+      range: { oldStart: 11, oldCount: lines, newStart: 21, newCount: lines },
+      oldLines: Array.from({ length: lines }, (_, index) => `old ${index}`),
+      newLines: Array.from({ length: lines }, (_, index) => `new ${index}`),
+    },
+  ],
+});

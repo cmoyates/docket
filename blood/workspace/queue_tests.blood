@@ -3,7 +3,7 @@ namespace workspace
 
 /// Opens the review of a small change in a repository of its own.
 priv fn open_small_change(mut model: Model, folder: str)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { fixtures.FixtureError, domain.InvalidText } {
     let repository = "$folder/small.git"
     let builder = fixtures.Builder.create(repository)?
@@ -47,7 +47,7 @@ test "ages are short and never negative" {
 }
 
 test "the queue follows the open review from new to completed" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path(), .Normal, 0)?
@@ -85,7 +85,7 @@ test "the queue follows the open review from new to completed" {
 }
 
 test "a restart and the inbox show the same queue" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let first = analyzed(folder.path(), .Normal)?
@@ -106,7 +106,7 @@ test "a restart and the inbox show the same queue" {
 }
 
 test "another review opens from the queue and the first keeps its place" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = analyzed(folder.path(), .Normal)?
@@ -131,7 +131,7 @@ test "another review opens from the queue and the first keeps its place" {
 }
 
 test "choosing the open review again disturbs nothing" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path(), .Normal, 0)?
@@ -148,7 +148,7 @@ test "choosing the open review again disturbs nothing" {
 }
 
 test "switching during an analysis cancels it and says so" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path(), .Normal, 0)?
@@ -165,7 +165,7 @@ test "switching during an analysis cancels it and says so" {
 }
 
 test "an outdated review says so where its age would be" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = analyzed(folder.path(), .Normal)?
@@ -182,7 +182,7 @@ test "an outdated review says so where its age would be" {
 }
 
 test "the palette goes to the other reviews" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path(), .Normal, 0)?

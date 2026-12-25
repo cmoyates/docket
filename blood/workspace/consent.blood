@@ -1,0 +1,65 @@
+/// Asking before code leaves this computer.
+namespace workspace
+
+/// What the reviewer has to know to answer. The paths are ready to be shown.
+@derive(Eq, Show)
+pub struct ConsentQuestion {
+    pub recipient: str
+    /// The files whose changed lines are sent.
+    pub sent: Vec<str>
+    pub lines: u64
+    /// The changed files that nothing is sent of.
+    pub withheld: Vec<str>
+    /// How many lines look like secrets, and are replaced.
+    pub redacted: u64
+}
+
+/// Who gets to see the code that is analysed, outside this computer.
+fn Workspace.recipient(ws: Workspace) -> Option<str> { ws.provider.sends_code_to.clone() }
+
+/// Whether the open review can't be analysed before the reviewer agrees to something.
+fn Workspace.needs_consent(ws: Workspace) -> bool { ws.provider.sends_code_to.is_some() && !ws.open[0].may_send }
+
+/// The question about the open review.
+fn Workspace.consent_question(ws: Workspace) -> Option<ConsentQuestion> {
+    let .Some(recipient) = ws.provider.sends_code_to else { return .None }
+    // The same selection that is sent.
+    let context = analysis.select(ws.open[0].change)
+    let question = ConsentQuestion { recipient: recipient.clone(), sent: [], lines: 0, withheld: [], redacted: context.redacted_lines }
+    for file in context.files {
+        let path = ""
+        if file.old_path is .Some(old) { path = shown(old.as_str().to_owned()) }
+        if file.new_path is .Some(new) { path = shown(new.as_str().to_owned()) }
+        if file.withheld.is_some() {
+            question.withheld.push(move path)
+        } else if !file.hunks.is_empty() {
+            question.sent.push(move path)
+            for hunk in file.hunks { question.lines += hunk.old_lines.len() + hunk.new_lines.len() }
+        }
+    }
+    .Some(move question)
+}
+
+fn Workspace.give_consent(mut ws: Workspace, recipient: str, now: domain.UnixMillis) needs { std.sys.Fs } fails { WorkspaceError } {
+    if ws.open.is_empty() { fail .NothingOpen }
+    stored(try store.give_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient, now))?
+    ws.open[0].may_send = true
+    ws.log.push(LogEntry.new(.Info, "consent.given").text("review_id", ws.open[0].review.id.as_str().to_owned()))
+}
+
+fn Workspace.withdraw_consent(mut ws: Workspace) needs { std.sys.Fs } fails { WorkspaceError } {
+    if ws.open.is_empty() { fail .NothingOpen }
+    let .Some(recipient) = ws.provider.sends_code_to else { return }
+    stored(try store.withdraw_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient))?
+    ws.open[0].may_send = false
+    ws.log.push(LogEntry.new(.Info, "consent.withdrawn").text("review_id", ws.open[0].review.id.as_str().to_owned()))
+}
+
+/// Finds out what the reviewer has agreed to. If that can't be read, they are asked again.
+fn Workspace.recall_consent(mut ws: Workspace) needs { std.sys.Fs } {
+    let .Some(recipient) = ws.provider.sends_code_to else { return }
+    match (try store.has_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient)) {
+        .Ok(given) => ws.open[0].may_send = given
+        .Err(error) => ws.log.push(LogEntry.new(.Warn, "consent.unreadable").text("error", error.message()))
+    }
+}

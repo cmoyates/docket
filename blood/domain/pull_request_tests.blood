@@ -1,0 +1,42 @@
+/// Which texts name a pull request.
+namespace domain
+
+priv fn label_of(text: str) -> str {
+    match (try PullRequestName.parse(text)) {
+        .Ok(name) => name.label()
+        .Err(_) => "refused"
+    }
+}
+
+test "an address and the short form name the same pull request" {
+    for text in [
+        "https://github.com/Octo-Org/My.Repo/pull/12",
+        " https://www.github.com/octo-org/my.repo/pull/12/files#diff-1 ",
+        "github.com/octo-org/my.repo/pull/12?w=1",
+        "octo-org/my.repo#12",
+    ] {
+        assert label_of(text) == "octo-org/my.repo#12"
+    }
+}
+
+test "nothing that could leave the folder or name another host is a pull request" {
+    for text in [
+        "",
+        "12",
+        "octo/repo",
+        "octo/repo#0",
+        "octo/repo#12x",
+        "octo/repo#99999999999",
+        "octo/..#1",
+        "../repo#1",
+        "-octo/repo#1",
+        "octo/re po#1",
+        "octo/repo/more#1",
+        "http://github.com/octo/repo/pull/1",
+        "https://github.com.evil.example/octo/repo/pull/1",
+        "https://evil.example/github.com/octo/repo/pull/1",
+        "https://github.com/octo/repo/issues/1",
+    ] {
+        assert label_of(text) == "refused"
+    }
+}

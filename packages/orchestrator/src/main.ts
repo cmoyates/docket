@@ -1,6 +1,10 @@
-import { Effect, Layer, Logger, Schema, Stream } from "effect";
+import { Effect, Layer, Logger, Redacted, Schema, Stream } from "effect";
 
+import { noCache, openAnswerCache } from "./answer-cache.ts";
+import { layerCloudProvider } from "./cloud-provider.ts";
+import type { Company } from "./cloud-provider.ts";
 import { layerMockProvider, MockFault } from "./mock-provider.ts";
+import { rejected } from "./model-review.ts";
 import { runSession } from "./session.ts";
 
 // stdout belongs to the protocol. Logs go to stderr, and hold identifiers and counts only.
@@ -18,11 +22,43 @@ const write = (message: unknown) =>
     });
   });
 
-const main = Effect.gen(function* () {
+/** Where each company's key is. Docket passes on the chosen one's only. */
+const KEY_NAMES = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY" } as const;
+
+const cloudProvider = Effect.fnUntraced(function* (
+  company: Company,
+  [model, cachePath]: readonly string[],
+) {
+  const key = process.env[KEY_NAMES[company]] ?? "";
+  if (model === undefined || key === "") {
+    return yield* rejected(`${company} needs a model and ${KEY_NAMES[company]}`);
+  }
+  const cache = cachePath === undefined ? noCache : yield* openAnswerCache(cachePath);
+  return layerCloudProvider({ apiKey: Redacted.make(key), cache, company, model });
+});
+
+const mockProvider = (fault: string) =>
   // The fault to act out, for tests of Docket's side.
-  const fault = yield* Schema.decodeUnknownEffect(MockFault)(process.argv[2] ?? "none");
-  yield* runSession(lines, write).pipe(Effect.provide(layerMockProvider({ fault, pace: 40 })));
-}).pipe(Effect.provide(Layer.mergeAll(layerLogs)));
+  Schema.decodeUnknownEffect(MockFault)(fault).pipe(
+    Effect.map((known) => layerMockProvider({ fault: known, pace: 40 })),
+  );
+
+const chosenProvider = ([mode = "none", ...rest]: readonly string[]) => {
+  switch (mode) {
+    case "anthropic":
+    case "openai": {
+      return cloudProvider(mode, rest);
+    }
+    default: {
+      return mockProvider(mode);
+    }
+  }
+};
+
+const main = Effect.gen(function* () {
+  const provider = yield* chosenProvider(process.argv.slice(2));
+  return yield* runSession(lines, write).pipe(Effect.provide(provider));
+}).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layerLogs)));
 
 const exit = await Effect.runPromiseExit(main);
 // Reading stdin would keep the process alive after its work is done.

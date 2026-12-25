@@ -15,7 +15,7 @@ const LEAST_HEIGHT: f32 = 600.0
 priv linear struct Reading { number: u64, thread: std.sys.Thread<workspace.Breakdown> }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, semantic.Grammars } {
         let options = match move (try Options.parse(std.os.args(), std.sys.Env.var("HOME"))) {
             .Ok(options) => move options
             .Err(problem) => {
@@ -26,6 +26,11 @@ pub fn main() -> u8 {
         if options.diagnostics {
             let written = try std.sys.Stdio.write_out(diagnostics(options.data_folder))
             return if written.is_ok() { 0 } else { 1 }
+        }
+        let key = try options.check_key()
+        if key is .Err(problem) {
+            std.sys.Stdio.eprintln(problem.message())
+            return 2
         }
         run(options)
     }
@@ -43,10 +48,11 @@ priv fn system_is_dark() -> bool needs { std.sys.Process } {
 
 priv fn provider_for(options: Options) -> analysis.Provider {
     let source: analysis.ProviderSource = match options.orchestrator {
-        .Some(file) => .Orchestrator(orchestrator_command(file))
+        .Some(file) => .Orchestrator(orchestrator_command(file, options.model, options.data_folder))
         .None => .Local(analysis.Mock { behavior: options.mock, pace: MOCK_PACE })
     }
-    analysis.Provider { source: move source, sends_code_elsewhere: false }
+    let recipient: Option<str> = if options.model is .Some(model) { .Some(model.recipient()) } else { .None }
+    analysis.Provider { source: move source, sends_code_to: move recipient }
 }
 
 priv fn window_spec(look: Look) -> ui.app.WindowSpec {
@@ -60,7 +66,7 @@ priv fn window_spec(look: Look) -> ui.app.WindowSpec {
 
 priv fn run(options: Options) -> u8
     needs {
-        store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
+        std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
         ui.WindowHost
     } {
     let look = if options.dark ?? system_is_dark() { Look.dark() } else { Look.light() }
@@ -77,6 +83,7 @@ priv fn run(options: Options) -> u8
             if options.scene is .Some(scene) { set_scene(mut model, scene, now()) }
             match options.first {
                 .Some(.Demo) => model.dispatch(.OpenDemo)
+                .Some(.PullRequest(name)) => model.dispatch(.OpenPullRequest(name.clone()))
                 .Some(.Change(change)) => model.dispatch(.ReviewChange(change.clone()))
                 .None => {}
             }
@@ -101,7 +108,7 @@ priv fn record(mut journal: Option<Journal>, entries: [workspace.LogEntry]) need
 
 priv fn show_window(mut app: App, mut model: workspace.Model, mut journal: Option<Journal>, palette: bool) -> u8
     needs {
-        store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
+        std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
         ui.WindowHost
     } {
     let window = ui.app.Runner.open<ui.app.Main, Msg>()

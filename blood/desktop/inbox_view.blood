@@ -36,6 +36,7 @@ fn draw_inbox(ink: Ink, mut v: ui.View<Msg>, inbox: workspace.InboxScreen, statu
         button(ink, mut v, "open-demo", "Open the demo review", .Primary, .Run(.OpenDemo))
     }
     if inbox.notice is .Some(problem) { notice(ink, mut v, problem) }
+    if inbox.downloading is .Some(label) { draw_download(ink, mut v, label) }
     if inbox.deleting is .Some(title) { confirm_delete(ink, mut v, title) }
     if inbox.damaged > 0 {
         v.row("damaged", ui.Box { style: inside }) { mut v =>
@@ -43,7 +44,7 @@ fn draw_inbox(ink: Ink, mut v: ui.View<Msg>, inbox: workspace.InboxScreen, statu
         }
     }
     if inbox.reviews.is_empty() {
-        centered(ink, mut v, "empty", "No reviews yet", "Open the demo review, or start Docket with --repository and --head.")
+        centered(ink, mut v, "empty", "No reviews yet", "Press ⌘K and paste the address of a pull request, or open the demo review.")
     } else {
         v.scroll("reviews", ui.Box { h: .Fill }) { mut v =>
             v.col("content", ui.Box { gap: 6.0, style: inside }) { mut v =>

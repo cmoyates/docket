@@ -13,7 +13,7 @@ const LOG_FIELDS: [str; 18] = [
 ]
 
 /// Reads the data folder and describes it, as JSON.
-pub fn diagnostics(folder: str) -> str needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn diagnostics(folder: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let system = match std.os.target() { .MacOs => "macos", .Linux => "linux", .Windows => "windows", .Wasm => "wasm" }
     let processor = match std.os.host_arch() { .Some(.Aarch64) => "aarch64", .Some(.X86_64) => "x86_64", .None => "unknown" }
     let log = kept_log(folder)
@@ -25,10 +25,10 @@ pub fn diagnostics(folder: str) -> str needs { store.Sqlite, std.sys.Fs, std.sys
     "{\n  ${std.text.join(parts, ",\n  ")}\n}\n"
 }
 
-priv fn database_state(folder: str) -> str needs { store.Sqlite, std.sys.Fs, std.sys.Process } {
+priv fn database_state(folder: str) -> str needs { std.sys.Fs, std.sys.Process } {
     // Opening would create a folder that isn't there.
     if !(std.sys.Fs.exists("$folder/reviews.sqlite") ?? false) { return "{\"state\": \"none yet\"}" }
-    let provider = analysis.Provider { source: .Local(analysis.Mock { behavior: .Normal, pace: 0 }), sends_code_elsewhere: false }
+    let provider = analysis.Provider { source: .Local(analysis.Mock { behavior: .Normal, pace: 0 }), sends_code_to: .None }
     match move (try workspace.Model.open(folder, provider, domain.UnixMillis { value: 0 })) {
         .Err(error) => "{\"state\": ${std.json.encode(error.message())}}"
         .Ok(model) => {

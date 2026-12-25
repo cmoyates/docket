@@ -59,6 +59,10 @@ pub struct OpenReview {
     active: Vec<ActiveRun>
     decisions: Vec<domain.ReviewDecision>
     audit: Vec<store.AuditEntry>
+    /// What GitHub said about it, if it is a pull request from there.
+    pull_request: Option<domain.PullRequest>
+    /// Whether the reviewer agreed that the provider sends this repository's code elsewhere.
+    may_send: bool
 }
 
 /// Whether the breakdown is still being made.

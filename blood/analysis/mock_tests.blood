@@ -82,7 +82,7 @@ priv fn Outcome.note(mut outcome: Outcome, step: IntakeStep) {
 }
 
 priv fn demo(behavior: MockBehavior) -> Provider {
-    Provider { source: .Demo(Mock { behavior: behavior, pace: 0 }), sends_code_elsewhere: false }
+    Provider { source: .Demo(Mock { behavior: behavior, pace: 0 }), sends_code_to: .None }
 }
 
 test "every citation in the script is exact in both heads" {

@@ -56,6 +56,9 @@ pub fn PaletteResults.search(screen: Screen, queue: Queue, query: str) -> Palett
     // Both sorts are stable: equal matches stay in the order of the screen.
     groups.sort_by(|a, b| b.best.cmp(a.best))
     let found: Vec<PaletteItem> = []
+    if (try domain.PullRequestName.parse(query)) is .Ok(name) {
+        found.push(run("GitHub", "Review ${name.label()}", .Some("Downloads it to this computer"), .OpenPullRequest(name.clone())))
+    }
     for group in groups {
         let members = group.members.clone()
         members.sort_by(|a, b| b.score.cmp(a.score))
@@ -177,6 +180,7 @@ priv fn inbox_items(inbox: InboxScreen) -> Vec<PaletteItem> {
         found.push(run("Reviews", review.title, .Some("${review.repository} · ${review.status}"), .OpenReview(review.id.clone())))
     }
     found.push(run("Actions", "Open the demo review", .None, .OpenDemo))
+    if inbox.downloading is .Some(label) { found.push(run("Actions", "Stop the download", .Some(label.clone()), .StopDownload)) }
     for review in inbox.reviews {
         // This only asks. The answer is given in the inbox.
         if review.selected { found.push(run("Actions", "Delete the selected review…", .Some(review.title.clone()), .AskToDelete)) }
@@ -188,6 +192,15 @@ priv fn inbox_items(inbox: InboxScreen) -> Vec<PaletteItem> {
 priv fn review_items(review: ReviewScreen) -> Vec<PaletteItem> {
     let found: Vec<PaletteItem> = []
     for action in review.actions { found.push(run("Review", action.label, .None, action.command)) }
+    if review.consent is .Some(question) {
+        found.push(run("Review", "Send the code and analyze", .Some(question.recipient.clone()), .AllowSending))
+        found.push(run("Review", "Don't send the code", .None, .KeepHere))
+    }
+    if review.sends_code_to is .Some(recipient) {
+        found.push(run("Review", "Stop sending this repository's code", .Some(recipient.clone()), .ForgetConsent))
+    }
+    if review.pull_request.is_some() { found.push(run("Review", "Check GitHub for changes", .None, .CheckForUpdates)) }
+    if review.downloading is .Some(label) { found.push(run("Review", "Stop the download", .Some(label.clone()), .StopDownload)) }
     found.push(run("Review", "Back to all reviews", .None, .CloseReview))
     if review.finding is .Some(finding) {
         let selected = "Selected finding"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Copies the C sources of tree-sitter, its grammars and SQLite from the Cargo registry into the Blood
-# packages that link them, at the versions that Cargo.lock pins. They are over 30 MB, so they aren't
+# Copies the C sources of tree-sitter and its grammars from the Cargo registry into the Blood
+# package that links them, at the versions that Cargo.lock pins. They are over 30 MB, so they aren't
 # committed.
 set -euo pipefail
 
@@ -19,5 +19,4 @@ copy() {
 copy semantic tree-sitter
 copy semantic tree-sitter-rust
 copy semantic tree-sitter-typescript
-copy store libsqlite3-sys
-echo "Copied the C sources into blood/semantic/vendor and blood/store/vendor"
+echo "Copied the C sources into blood/semantic/vendor"

@@ -7,6 +7,10 @@ pub enum Command {
     /// Open the synthetic pull request.
     OpenDemo
     ReviewChange(NewReview)
+    /// Open a pull request from GitHub. One that was downloaded before opens at once, and is then
+    /// brought up to date.
+    OpenPullRequest(domain.PullRequestName)
+    StopDownload
     OpenReview(domain.ReviewId)
     /// Open the review that is selected in the inbox.
     OpenSelected
@@ -37,7 +41,13 @@ pub enum Command {
     GoToEvidence(domain.EvidenceId)
     /// Show a changed file, by its position in the list.
     GoToFile(u64)
+    /// Start the analysis, or first ask whether the code may leave this computer.
     StartAnalysis
+    /// Agree to what was asked, for this repository and this model, and start.
+    AllowSending
+    KeepHere
+    /// Take the agreement back.
+    ForgetConsent
     CancelAnalysis
     /// Judge the selected finding.
     Decide(domain.Disposition)
@@ -101,12 +111,14 @@ pub linear struct Model {
     notice: Option<Notice>
     /// The review that the reviewer was asked about.
     deleting: Option<domain.ReviewId>
+    /// What the reviewer was asked before code leaves this computer.
+    consent: Option<ConsentQuestion>
     priv problems: u64
     now: domain.UnixMillis
 }
 
 pub fn Model.open(folder: str, provider: analysis.Provider, now: domain.UnixMillis) -> Model
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Process }
     fails { WorkspaceError } {
     let model = Model {
         workspace: Workspace.open(folder, provider)?
@@ -122,6 +134,7 @@ pub fn Model.open(folder: str, provider: analysis.Provider, now: domain.UnixMill
         comment_open: false
         notice: .None
         deleting: .None
+        consent: .None
         problems: 0
         now: now
     }
@@ -133,32 +146,48 @@ pub fn Model.open(folder: str, provider: analysis.Provider, now: domain.UnixMill
 }
 
 /// Ends everything. A run in progress is recorded as interrupted when its review is opened again.
-pub fn Model.close(move model: Model) needs { store.Sqlite, std.sys.Process } {
+pub fn Model.close(move model: Model) needs { std.sys.Fs, std.sys.Process } {
     let Model { workspace, .. } = move model
     workspace.shut()
 }
 
 /// Carries out `command`. A problem becomes a notice, and changes nothing else.
 pub fn Model.dispatch(mut model: Model, command: Command)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     if (try model.carry_out(command)) is .Err(error) { model.report(error) }
 }
 
 /// Lets time pass: takes in what the provider sent. Returns whether the screen changed.
-pub fn Model.tick(mut model: Model, now: domain.UnixMillis) -> bool needs { store.Sqlite, std.sys.Process, semantic.Grammars } {
+pub fn Model.tick(mut model: Model, now: domain.UnixMillis) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     // The queue says how old each review is.
     let aged = now.value / 60_000 != model.now.value / 60_000
     model.now = now
     match (try model.workspace.poll(now)) {
         .Ok(changed) => {
             if changed { model.keep_selection_valid() }
-            changed || aged
+            model.take_download() || changed || aged
         }
         .Err(error) => {
             model.report(error)
             true
         }
     }
+}
+
+/// Takes in a pull request that has arrived. Returns whether the screen changed.
+priv fn Model.take_download(mut model: Model) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    match (try model.workspace.poll_download(model.now)) {
+        .Ok(.Nothing) => return false
+        .Ok(.Updated) => model.remember_open()
+        .Ok(.Opened) => model.enter_review()
+        .Ok(.Kept(label)) => {
+            model.notice = .Some(Notice { message: "$label has been downloaded. Ask for it again to open it", reference: "" })
+        }
+        .Err(error) => model.report(error)
+    }
+    true
 }
 
 priv fn Model.report(mut model: Model, error: WorkspaceError) {
@@ -169,7 +198,7 @@ priv fn Model.report(mut model: Model, error: WorkspaceError) {
     model.notice = .Some(Notice { message: move message, reference: move reference })
 }
 
-priv fn Model.reload_inbox(mut model: Model) needs { store.Sqlite } fails { WorkspaceError } {
+priv fn Model.reload_inbox(mut model: Model) needs { std.sys.Fs } fails { WorkspaceError } {
     let list = model.workspace.reviews()?
     model.damaged_reviews = list.damaged
     model.reviews = list.readable.clone()
@@ -191,7 +220,7 @@ priv fn Model.remember_open(mut model: Model) {
 }
 
 priv fn Model.open_review(mut model: Model, id: domain.ReviewId)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     let cancelled: Option<WorkspaceError> = .None
     if model.workspace.is_open() {
@@ -207,7 +236,7 @@ priv fn Model.open_review(mut model: Model, id: domain.ReviewId)
 
 /// Opens a neighbour of the open review in the decision queue.
 priv fn Model.open_neighbour(mut model: Model, forward: bool)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     let rows = model.queue().rows()
     let .Some(position) = rows.find_index(|row| row.current) else { return }
@@ -218,6 +247,7 @@ priv fn Model.open_neighbour(mut model: Model, forward: bool)
 priv fn Model.enter_review(mut model: Model) {
     model.remember_open()
     model.deleting = .None
+    model.consent = .None
     model.view = .Breakdown
     model.selected_item = .None
     model.tab = .Findings
@@ -367,7 +397,7 @@ priv fn Model.selected(model: Model) -> domain.FindingId fails { WorkspaceError 
     id.clone()
 }
 
-priv fn Model.close_review(mut model: Model) needs { store.Sqlite, std.sys.Process } fails { WorkspaceError } {
+priv fn Model.close_review(mut model: Model) needs { std.sys.Fs, std.sys.Process } fails { WorkspaceError } {
     if !model.workspace.is_open() { fail .NothingOpen }
     // A run whose end can't be saved is recorded as interrupted when the review is opened again, so
     // that is no reason to keep the reviewer here.
@@ -379,7 +409,7 @@ priv fn Model.close_review(mut model: Model) needs { store.Sqlite, std.sys.Proce
 }
 
 priv fn Model.carry_out(mut model: Model, command: Command)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     let now = model.now
     match command {
@@ -391,6 +421,11 @@ priv fn Model.carry_out(mut model: Model, command: Command)
             model.workspace.review_change(change, now)?
             model.enter_review()
         }
+        .OpenPullRequest(name) => {
+            if model.workspace.open_known_pull_request(name, now)? { model.enter_review() }
+            model.workspace.download(name, now)?
+        }
+        .StopDownload => model.workspace.stop_download()
         .OpenReview(id) => model.open_review(id)?
         .OpenNextReview => model.open_neighbour(true)?
         .OpenPreviousReview => model.open_neighbour(false)?
@@ -436,7 +471,26 @@ priv fn Model.carry_out(mut model: Model, command: Command)
             model.view = .Diff
         }
         .GoToFile(position) => model.go_to_file(position)
-        .StartAnalysis => model.workspace.start_analysis(now)?
+        .StartAnalysis => {
+            if model.workspace.is_open() && model.workspace.needs_consent() && !model.workspace.is_analyzing() {
+                model.consent = model.workspace.consent_question()
+            } else {
+                model.workspace.start_analysis(now)?
+            }
+        }
+        .AllowSending => {
+            let asked: Option<ConsentQuestion> = std.mem.replace(mut model.consent, .None)
+            if asked is .Some(question) {
+                model.workspace.give_consent(question.recipient, now)?
+                model.workspace.start_analysis(now)?
+            }
+        }
+        .KeepHere => model.consent = .None
+        .ForgetConsent => {
+            model.workspace.cancel_analysis(now)?
+            model.workspace.withdraw_consent()?
+            model.keep_selection_valid()
+        }
         .CancelAnalysis => {
             model.workspace.cancel_analysis(now)?
             model.keep_selection_valid()

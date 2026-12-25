@@ -9,7 +9,7 @@ pub enum Screen {
     Review(ReviewScreen)
 }
 
-/// A problem, with a reference that also appears in the log.
+/// A problem, with a reference that also appears in the log, or news, which has none.
 @derive(Eq, Show)
 pub struct Notice { pub message: str, pub reference: str }
 
@@ -20,6 +20,8 @@ pub struct InboxScreen {
     pub damaged: u64
     /// The title of the review that is about to be deleted, if the reviewer confirms.
     pub deleting: Option<str>
+    /// The pull request that is on its way from GitHub.
+    pub downloading: Option<str>
     pub notice: Option<Notice>
 }
 
@@ -47,9 +49,19 @@ pub struct ReviewScreen {
     pub files: Vec<FileRow>
     pub tab: ReviewTab
     pub findings: Vec<FindingRow>
+    /// What to say when there are none. An analysis that found nothing is not one that never ran.
+    pub no_findings: str
     pub finding: Option<FindingCard>
     pub panel: PanelView
     pub summary: Vec<str>
+    /// What to ask before the analysis can start.
+    pub consent: Option<ConsentQuestion>
+    /// Who gets this repository's code, if the reviewer agreed to that.
+    pub sends_code_to: Option<str>
+    /// What GitHub says about it, if it is a pull request from there.
+    pub pull_request: Option<PullRequestView>
+    /// The pull request that is on its way from GitHub.
+    pub downloading: Option<str>
     pub activity: Vec<ActivityRow>
     pub progress: Option<ProgressView>
     /// Why the latest run has no results, or why the review needs attention.
@@ -61,6 +73,19 @@ pub struct ReviewScreen {
     /// How the selected finding can be judged now. Empty when it can't be.
     pub judgements: Vec<NamedCommand>
 }
+
+/// A pull request, as it was when it was downloaded.
+@derive(Eq, Show)
+pub struct PullRequestView {
+    pub title: str
+    pub facts: str
+    pub body: str
+    /// Oldest first.
+    pub remarks: Vec<RemarkView>
+}
+
+@derive(Eq, Show)
+pub struct RemarkView { pub heading: str, pub place: Option<str>, pub body: str }
 
 /// What the change does, item by item.
 @derive(Eq, Show)
@@ -294,7 +319,7 @@ priv fn Model.inbox_screen(model: Model) -> InboxScreen {
         })
         if model.deleting is .Some(id) && id == summary.review.id { deleting = .Some(shown(summary.review.title.as_str())) }
     }
-    InboxScreen { reviews: move rows, damaged: model.damaged_reviews, deleting: move deleting, notice: model.notice.clone() }
+    InboxScreen { reviews: move rows, damaged: model.damaged_reviews, deleting: move deleting, downloading: model.downloading(), notice: model.notice.clone() }
 }
 
 priv fn Model.review_screen(model: Model, open: OpenReview) -> ReviewScreen {
@@ -314,7 +339,13 @@ priv fn Model.review_screen(model: Model, open: OpenReview) -> ReviewScreen {
         activity.push(ActivityRow { event: audit.kind.as_str(), subject: move subject })
     }
     activity.reverse()
-    let names = "${shown(open.review.target_ref)} ${snapshot.base.short()} → ${shown(open.review.head_ref)} ${snapshot.head.short()}"
+    let target = open.review.target_ref.clone()
+    let head = open.review.head_ref.clone()
+    if open.pull_request is .Some(pull_request) {
+        target = pull_request.base_name.clone()
+        head = pull_request.head_name.clone()
+    }
+    let names = "${shown(target)} ${snapshot.base.short()} → ${shown(head)} ${snapshot.head.short()}"
     ReviewScreen {
         title: shown(open.review.title.as_str())
         breadcrumb: "${shown(snapshot.repository.display_name.as_str())} · $names"
@@ -328,9 +359,14 @@ priv fn Model.review_screen(model: Model, open: OpenReview) -> ReviewScreen {
         files: model.file_rows(open)
         tab: model.tab
         findings: move findings
+        no_findings: no_findings(open)
         finding: move card
         panel: model.panel(open)
         summary: summary_of(open)
+        consent: model.consent.clone()
+        sends_code_to: if open.may_send { model.workspace.recipient() } else { .None }
+        pull_request: if open.pull_request is .Some(pull_request) { .Some(pull_request_view(pull_request, model.now)) } else { .None }
+        downloading: model.downloading()
         activity: move activity
         progress: progress_of(open)
         warnings: warnings(open)
@@ -338,6 +374,59 @@ priv fn Model.review_screen(model: Model, open: OpenReview) -> ReviewScreen {
         notice: model.notice.clone()
         actions: actions(open)
         judgements: judgements(open, selected)
+    }
+}
+
+priv fn Model.downloading(model: Model) -> Option<str> {
+    if model.workspace.downloading() is .Some(name) { .Some(name.label()) } else { .None }
+}
+
+/// The most characters of one text from GitHub that are shown.
+const MOST_WORDS: u64 = 8_000
+
+/// The start of a text from GitHub. That it was cut is part of it.
+priv fn excerpt_of(text: str) -> str {
+    let words = shown(text.replace("\r\n", "\n")).trim()
+    let short = ""
+    let count: u64 = 0
+    for character in words.chars() {
+        if count == MOST_WORDS {
+            short.push("… The rest is on GitHub.")
+            break
+        }
+        std.text.push_scalar(mut short, character)
+        count += 1
+    }
+    short
+}
+
+priv fn pull_request_view(pull_request: domain.PullRequest, now: domain.UnixMillis) -> PullRequestView {
+    let remarks: Vec<RemarkView> = []
+    for remark in pull_request.remarks {
+        // 2026-12-25T10:00:00Z
+        let day = if remark.written_at.len() == 20 { " · ${remark.written_at[0..10]}" } else { "" }
+        remarks.push(RemarkView {
+            heading: shown("${remark.author} · ${remark.kind}$day")
+            place: if remark.place.is_empty() { .None } else { .Some(shown(remark.place)) }
+            body: excerpt_of(remark.body)
+        })
+    }
+    let since = age(pull_request.fetched_at, now)
+    let downloaded = if since == "now" { "downloaded just now" } else { "downloaded $since ago" }
+    PullRequestView {
+        title: shown(pull_request.title)
+        facts: shown("${pull_request.name.label()} · ${pull_request.state} · by ${pull_request.author} · $downloaded")
+        body: excerpt_of(pull_request.body)
+        remarks: move remarks
+    }
+}
+
+priv fn no_findings(open: OpenReview) -> str {
+    if !open.active.is_empty() { return "The analysis is running. Findings appear as they come in." }
+    if open.runs.is_empty() { return "Nothing has been analyzed. You can read what changed, or start the analysis." }
+    match open.runs[open.runs.len() - 1].run.status {
+        .Completed(_) => "The analysis finished and reported nothing. That doesn't show that the change is right."
+        .Failed { .. } | .Cancelled | .Running => "The last analysis didn't finish, and reported nothing before it ended."
     }
 }
 
