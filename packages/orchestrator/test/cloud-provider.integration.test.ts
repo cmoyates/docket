@@ -170,6 +170,21 @@ const companies = [
 ] as const;
 
 describe("a cloud model", () => {
+  it.live("may cite lines that it was shown in two pieces", () =>
+    Effect.gen(function* () {
+      // Lines 21 to 170, shown up to 120 and from 121.
+      const across = { ...finding, startLine: 119, endLine: 122 };
+      const outside = { ...finding, title: "Elsewhere", startLine: 169, endLine: 171 };
+      const { apiUrl } = yield* standIn({ body: anthropicAnswer(reviewWith([across, outside])) });
+      const long = { ...demoRequest, files: [file("src/a.ts", 150)] };
+      const events = yield* run("anthropic", apiUrl, noCache, long);
+      const cited = events.flatMap((event) =>
+        event.kind === "evidence.proposed" ? [event.payload.lines] : [],
+      );
+      assert.deepStrictEqual(cited, [{ startLine: 119, endLine: 122 }]);
+    }),
+  );
+
   it.live("asks Claude with the key in its header, for an answer of the right form", () =>
     Effect.gen(function* () {
       const { apiUrl, asked } = yield* standIn({ body: anthropicAnswer(review) });

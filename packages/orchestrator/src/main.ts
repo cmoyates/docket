@@ -20,12 +20,15 @@ const lines = Stream.fromAsyncIterable<Uint8Array, Error>(
   () => new Error("stdin failed"),
 ).pipe(Stream.decodeText, Stream.splitLines);
 
-const write = (message: unknown) =>
+/** Done once the line is on its way: the program could end before. */
+const writeLine = (line: string) =>
   Effect.callback<void, Error>((resume) => {
-    process.stdout.write(`${JSON.stringify(message)}\n`, (error) => {
+    process.stdout.write(`${line}\n`, (error) => {
       resume(error ? Effect.fail(error) : Effect.void);
     });
   });
+
+const write = (message: unknown) => writeLine(JSON.stringify(message));
 
 /** Where each company's key is. Docket passes on the chosen one's only. */
 const KEY_NAMES = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY" } as const;
@@ -81,15 +84,19 @@ const chosenProvider = ([mode = "none", ...rest]: readonly string[]) => {
   }
 };
 
-const reportAccount = (words: (happened: AccountEvent) => string) => (happened: AccountEvent) =>
+const openInBrowser = (address: string) =>
   Effect.sync(() => {
-    process.stdout.write(`${words(happened)}\n`);
-    if (happened.kind === "open") {
-      const opener = process.platform === "darwin" ? "/usr/bin/open" : "xdg-open";
-      // The address is on screen as well, so a browser that doesn't open is no failure.
-      execFile(opener, [happened.text], () => undefined);
-    }
+    const opener = process.platform === "darwin" ? "/usr/bin/open" : "xdg-open";
+    // The address is on screen as well, so a browser that doesn't open is no failure.
+    execFile(opener, [address], () => undefined);
   });
+
+const reportAccount = (words: (happened: AccountEvent) => string) => (happened: AccountEvent) =>
+  // Nobody may be listening any more, and the work goes on.
+  writeLine(words(happened)).pipe(
+    Effect.ignore,
+    Effect.andThen(happened.kind === "open" ? openInBrowser(happened.text) : Effect.void),
+  );
 
 /** `account` is for a terminal, and `account-events` for Docket's window. */
 const ACCOUNT_REPORTS: Record<string, ReturnType<typeof reportAccount>> = {

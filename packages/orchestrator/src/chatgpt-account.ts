@@ -43,6 +43,8 @@ const Account = Schema.Struct({
     Schema.Struct({ clientId: Schema.NonEmptyString, subject: Schema.NonEmptyString }),
   ),
   tokens: Schema.optionalKey(Tokens),
+  /** Names the sign-in that waits for the browser. Without it, nobody waits for that one any more. */
+  attempt: Schema.optionalKey(Schema.NonEmptyString),
 });
 export type Account = typeof Account.Type;
 
@@ -127,15 +129,34 @@ export const writeAccount = (path: string, account: Account) =>
     await rm(isSignedIn ? signedOutPath(path) : path, { force: true });
   });
 
+const isLeftBehind = async (folder: string): Promise<boolean> => {
+  const { mtimeMs } = await stat(folder).catch(() => ({ mtimeMs: Number.POSITIVE_INFINITY }));
+  return Date.now() - mtimeMs > LOCK_LIFETIME;
+};
+
+/** Takes away a lock that was left behind. Fails while somebody else is doing that. */
+const breakLock = async (lock: string): Promise<void> => {
+  if (!(await isLeftBehind(lock))) {
+    return;
+  }
+  const breaking = `${lock}.breaking`;
+  if (await isLeftBehind(breaking)) {
+    await rmdir(breaking);
+  }
+  await mkdir(breaking);
+  // Somebody else may have broken it since, and hold a new one.
+  if (await isLeftBehind(lock)) {
+    await rmdir(lock);
+  }
+  await rmdir(breaking);
+};
+
 /** Lets one process at a time change the account: each renewal replaces the one before. */
 export const alone = <A, E, R>(path: string, change: Effect.Effect<A, E, R>) => {
   const lock = `${path}.lock`;
   const take = onFile(async () => {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const { mtimeMs } = await stat(lock).catch(() => ({ mtimeMs: Number.POSITIVE_INFINITY }));
-    if (Date.now() - mtimeMs > LOCK_LIFETIME) {
-      await rmdir(lock);
-    }
+    await breakLock(lock);
     await mkdir(lock);
   }).pipe(Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 150 }));
   return Effect.acquireUseRelease(
@@ -146,7 +167,7 @@ export const alone = <A, E, R>(path: string, change: Effect.Effect<A, E, R>) => 
 };
 
 /** Sends a form to OpenAI's sign-in. The answer is only read as JSON if it is one. */
-export const postForm = (address: string, form: Record<string, string>) =>
+const postForm = (address: string, form: Record<string, string>) =>
   Effect.tryPromise({
     try: async (signal) => {
       const response = await fetch(address, {
@@ -161,6 +182,17 @@ export const postForm = (address: string, form: Record<string, string>) =>
     },
     catch: () => unreachable,
   }).pipe(Effect.timeoutOrElse({ duration: "30 seconds", orElse: () => Effect.fail(unreachable) }));
+
+/** Has OpenAI end what the refresh token `token` allows. Returns whether it confirmed that. */
+export const revoke = (addresses: Addresses, clientId: string, token: string) =>
+  postForm(addresses.revoke, {
+    token,
+    token_type_hint: "refresh_token",
+    client_id: clientId,
+  }).pipe(
+    Effect.map(({ ok }) => ok),
+    Effect.orElseSucceed(() => false),
+  );
 
 /** The tokens in an answer of the token address, with what else it says. */
 export const requestTokens = Effect.fn("ChatGptAccount.requestTokens")(function* (
@@ -214,7 +246,8 @@ export const accessToken = Effect.fn("ChatGptAccount.accessToken")(function* (
     if (lastsUntil(account.tokens, now + RENEW_BEFORE)) {
       return account.tokens;
     }
-    const { registration, tokens } = account;
+    const { tokens, ...left } = account;
+    const { registration } = account;
     return yield* requestTokens(addresses, {
       grant_type: "refresh_token",
       client_id: registration.clientId,
@@ -225,7 +258,6 @@ export const accessToken = Effect.fn("ChatGptAccount.accessToken")(function* (
       Effect.catchTag("ProviderFailure", (failure) => {
         if (failure.message === GRANT_ENDED.message) {
           // Docket must not look signed in. Any other refusal may pass, and keeps the tokens.
-          const left: Account = { hostId: account.hostId, registration };
           return writeAccount(path, left).pipe(Effect.andThen(Effect.fail(failure)));
         }
         // A bad network is no reason to stop while the old token works.

@@ -42,21 +42,27 @@ Answer with JSON: {"findings": [...]}, with at most ${MAX_FINDINGS_IN_PART} find
 export const rejected = (message: string) =>
   new ProviderFailure({ category: "rejected", message, retryable: false });
 
+/** Whether the model saw every one of these lines. A long hunk is shown in several pieces. */
+const isShown = (part: Part, side: ModelFinding["side"], first: number, last: number): boolean => {
+  const pieces = part.hunks.map(({ range }) =>
+    side === "new"
+      ? { start: range.newStart, end: range.newStart + range.newCount }
+      : { start: range.oldStart, end: range.oldStart + range.oldCount },
+  );
+  const lines = Array.from({ length: last - first + 1 }, (_, index) => first + index);
+  return lines.every((line) => pieces.some(({ end, start }) => line >= start && line < end));
+};
+
 /** The place a finding cites, if the model was shown it. */
 const evidenceFor = (part: Part, finding: ModelFinding, evidenceRef: string): Proposal[] => {
   const { endLine, side, startLine } = finding;
   const path = side === "new" ? part.file.newPath : part.file.oldPath;
-  const shown = part.hunks.some(({ range }) => {
-    const [start, count] =
-      side === "new" ? [range.newStart, range.newCount] : [range.oldStart, range.oldCount];
-    return startLine >= start && endLine < start + count;
-  });
   const usable =
     Number.isInteger(startLine) &&
     Number.isInteger(endLine) &&
     startLine <= endLine &&
     endLine - startLine < MAX_CITED_LINES;
-  return path && shown && usable
+  return path && usable && isShown(part, side, startLine, endLine)
     ? [
         {
           kind: "evidence.proposed",

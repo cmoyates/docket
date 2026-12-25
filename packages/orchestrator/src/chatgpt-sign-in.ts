@@ -8,10 +8,10 @@ import {
   alone,
   OPENAI,
   PLAN_SCOPE,
-  postForm,
   readAccount,
   requestTokens,
   RESOURCE,
+  revoke,
   writeAccount,
 } from "./chatgpt-account.ts";
 import type { Account, Addresses } from "./chatgpt-account.ts";
@@ -45,7 +45,7 @@ const listenForReturn = Effect.fnUntraced(function* (state: string) {
         const { pathname, searchParams } = new URL(incoming.url ?? "/", "http://127.0.0.1");
         const expected = pathname === CALLBACK && searchParams.get("state") === state;
         response.writeHead(expected ? 200 : 404, { "content-type": "text/html" });
-        response.end(page(expected ? "Go back to Docket's terminal." : "Nothing is here."));
+        response.end(page(expected ? "Go back to Docket." : "Nothing is here."));
         if (expected) {
           Effect.runForkWith(services)(Deferred.succeed(returned, searchParams));
         }
@@ -98,16 +98,34 @@ const verify = Effect.fnUntraced(function* (
   return identity.nonce === nonce ? identity : yield* unproven;
 });
 
+/** The account, or nothing if its file is damaged. */
+const readIfUsable = (path: string) =>
+  readAccount(path).pipe(Effect.orElseSucceed(() => undefined));
+
 /** This computer's part of the account, kept from before the first sign-in. */
-const ensureAccount = Effect.fnUntraced(function* (path: string) {
+const newAccount = (): Account => ({ hostId: `urn:uuid:${randomUUID()}` });
+
+/** Writes down that the sign-in `attempt` waits for the browser. */
+const begin = Effect.fnUntraced(function* (path: string, attempt: string) {
   // Signing in is also the way out of a damaged file.
-  const known = yield* readAccount(path).pipe(Effect.orElseSucceed(() => undefined));
-  if (known !== undefined) {
-    return known;
+  const account = { ...((yield* readIfUsable(path)) ?? newAccount()), attempt };
+  yield* writeAccount(path, account);
+  return account;
+});
+
+/** Keeps the tokens, unless somebody signed out or began another sign-in since `attempt`. */
+const finish = Effect.fnUntraced(function* (
+  { addresses, path }: { readonly addresses: Addresses; readonly path: string },
+  attempt: string,
+  account: Required<Pick<Account, "hostId" | "registration" | "tokens">>,
+) {
+  if ((yield* readIfUsable(path))?.attempt !== attempt) {
+    yield* revoke(addresses, account.registration.clientId, account.tokens.refresh);
+    return yield* rejected(
+      "The sign-in was called off by signing out or by another one, so nothing was kept.",
+    );
   }
-  const fresh: Account = { hostId: `urn:uuid:${randomUUID()}` };
-  yield* writeAccount(path, fresh);
-  return fresh;
+  return yield* writeAccount(path, account);
 });
 
 /** Signs in with the browser, and keeps the tokens. Returns the account's address, to be shown. */
@@ -116,7 +134,8 @@ export const signIn = Effect.fn("ChatGpt.signIn")(function* ({
   open,
   path,
 }: SignIn) {
-  const { hostId, registration } = yield* alone(path, ensureAccount(path));
+  const attempt = randomText();
+  const { hostId, registration } = yield* alone(path, begin(path, attempt));
   const [state, nonce, verifier] = [randomText(), randomText(), randomText()];
   const { redirect, returned } = yield* listenForReturn(state);
   const authorize = new URL(addresses.authorize);
@@ -170,8 +189,8 @@ export const signIn = Effect.fn("ChatGpt.signIn")(function* ({
       "Docket may not use your ChatGPT plan. Sign in again and allow it, or use an API key.",
     );
   }
-  const signedIn: Account = { hostId, registration: { clientId, subject: identity.sub }, tokens };
-  yield* alone(path, writeAccount(path, signedIn));
+  const signedIn = { hostId, registration: { clientId, subject: identity.sub }, tokens };
+  yield* alone(path, finish({ addresses, path }, attempt, signedIn));
   return identity.email ?? "your ChatGPT account";
 }, Effect.scoped);
 
@@ -185,7 +204,7 @@ export const signOut = Effect.fn("ChatGpt.signOut")(function* (
 ) {
   const change = Effect.gen(function* () {
     if (yield* Effect.isFailure(readAccount(path))) {
-      yield* ensureAccount(path);
+      yield* writeAccount(path, newAccount());
       return false;
     }
     const account = yield* readAccount(path);
@@ -196,14 +215,7 @@ export const signOut = Effect.fn("ChatGpt.signOut")(function* (
     const confirmed =
       registration === undefined || tokens === undefined
         ? true
-        : yield* postForm(addresses.revoke, {
-            token: tokens.refresh,
-            token_type_hint: "refresh_token",
-            client_id: registration.clientId,
-          }).pipe(
-            Effect.map(({ ok }) => ok),
-            Effect.orElseSucceed(() => false),
-          );
+        : yield* revoke(addresses, registration.clientId, tokens.refresh);
     const kept = forget || registration === undefined ? {} : { registration };
     yield* writeAccount(path, { hostId, ...kept });
     return confirmed;

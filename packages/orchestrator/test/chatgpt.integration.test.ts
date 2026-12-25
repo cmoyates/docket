@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -12,7 +12,13 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
 import { runAccount } from "../src/account.ts";
 import type { AccountEvent } from "../src/account.ts";
-import { accessToken, PLAN_SCOPE, readAccount, writeAccount } from "../src/chatgpt-account.ts";
+import {
+  accessToken,
+  alone,
+  PLAN_SCOPE,
+  readAccount,
+  writeAccount,
+} from "../src/chatgpt-account.ts";
 import type { Account, Addresses } from "../src/chatgpt-account.ts";
 import { signIn, signOut } from "../src/chatgpt-sign-in.ts";
 import { layerCloudProvider } from "../src/cloud-provider.ts";
@@ -221,6 +227,32 @@ describe("signing in with ChatGPT", () => {
     }),
   );
 
+  it.live("is called off by signing out while the browser is open", () =>
+    Effect.gen(function* () {
+      const { addresses, forms, path } = yield* signInServer();
+      const open = (address: string) =>
+        signOut({ addresses, path }, false).pipe(Effect.andThen(browse(address)));
+      const failure = yield* Effect.flip(signIn({ addresses, open, path }));
+      assert.include(failure.message, "called off");
+      assert.isUndefined((yield* readAccount(path))?.tokens);
+      // OpenAI had already given out the tokens.
+      assert.strictEqual(forms.at(-1)?.get("token"), "refresh-1");
+    }),
+  );
+
+  it.live("sends the reviewer back to Docket, wherever they came from", () =>
+    Effect.gen(function* () {
+      const { addresses, path } = yield* signInServer();
+      let words = "";
+      const open = (address: string) =>
+        Effect.promise(async () => {
+          words = await (await fetch(address)).text();
+        });
+      yield* signIn({ addresses, open, path });
+      assert.include(words, "Go back to Docket.");
+    }),
+  );
+
   it.live("doesn't change to another account by accident", () =>
     Effect.gen(function* () {
       const { addresses, path } = yield* signInServer({ subject: "user-2" });
@@ -286,6 +318,31 @@ describe("the token for a ChatGPT plan", () => {
       );
       assert.lengthOf(forms, 1);
       assert.strictEqual((yield* readAccount(path))?.tokens?.refresh, "refresh-1");
+    }),
+  );
+
+  it.live("is changed by one process at a time, also after one that was killed", () =>
+    Effect.gen(function* () {
+      const { path } = yield* signInServer();
+      const longAgo = new Date(Date.now() - 10 * 60_000);
+      for (const left of [`${path}.lock`, `${path}.lock.breaking`]) {
+        yield* Effect.promise(() => mkdir(left, { recursive: true }));
+        yield* Effect.promise(() => utimes(left, longAgo, longAgo));
+      }
+      let inside = 0;
+      let most = 0;
+      const change = Effect.gen(function* () {
+        inside += 1;
+        most = Math.max(most, inside);
+        yield* Effect.sleep("5 millis");
+        inside -= 1;
+      });
+      yield* Effect.all(
+        Array.from({ length: 8 }, () => alone(path, change)),
+        { concurrency: "unbounded" },
+      );
+      assert.strictEqual(most, 1);
+      assert.isEmpty(yield* Effect.promise(() => readdir(join(path, ".."))));
     }),
   );
 
