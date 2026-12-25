@@ -1,0 +1,288 @@
+/// What the breakdown says about small changes, and that it leaves nothing out.
+namespace workspace
+
+/// A file before and after a change. An empty text means that the file isn't there.
+struct Edit { path: str, before: str, after: str }
+
+fn load(edits: [Edit]) -> repo.LoadedSnapshot
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError } {
+    let folder = std.test.TempDir.with_prefix("docket")?
+    defer std.test.TempDir.close_quiet(move folder)
+    let builder = fixtures.Builder.create(folder.path())?
+    let before: Vec<fixtures.TreeFile> = []
+    let after: Vec<fixtures.TreeFile> = []
+    for edit in edits {
+        if !edit.before.is_empty() { before.push(fixtures.TreeFile.text(edit.path, edit.before)) }
+        if !edit.after.is_empty() { after.push(fixtures.TreeFile.text(edit.path, edit.after)) }
+    }
+    let base = builder.commit("change", .None, before)?
+    let head = builder.commit("change", .Some(base.clone()), after)?
+    repo.Repository.open(folder.path())?.snapshot(base, head, domain.UnixMillis { value: 0 })?
+}
+
+fn breakdown_of(edits: [Edit]) -> Breakdown
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, semantic.Grammars }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError } {
+    Breakdown.new(load(edits)?)
+}
+
+fn one_file(before: str, after: str) -> Breakdown
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, semantic.Grammars }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError } {
+    breakdown_of([Edit { path: "a.ts", before: before.clone(), after: after.clone() }])?
+}
+
+/// Each item as `section | name | what | effects | place`.
+fn described(breakdown: Breakdown) -> Vec<str> {
+    let lines: Vec<str> = []
+    for item in breakdown.items {
+        let .Some(target) = item.target() else { continue }
+        let range = if target.lines is .Some(cited) { ":${cited.start()}-${cited.end()}" } else { "" }
+        let side = if target.side == .Old { " before" } else { "" }
+        lines.push("${item.section.title()} | ${item.name} | ${item.what} | ${std.text.join(item.effects, "; ")} | ${target.path.as_str()}$range$side")
+    }
+    lines
+}
+
+/// The items of a change to one file as `section: name lines`.
+fn listed(breakdown: Breakdown) -> Vec<str> {
+    let lines: Vec<str> = []
+    for item in breakdown.items {
+        let range = ""
+        if item.target() is .Some(target) && target.lines is .Some(cited) { range = " ${cited.start()}-${cited.end()}" }
+        lines.push("${item.section.title()}: ${item.name}$range")
+    }
+    lines
+}
+
+test "the demo reads as a list of what changed" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        fixtures.auth_regression.build(folder.path())?
+        let change = repo.Repository.open(folder.path())?.snapshot(
+            fixtures.auth_regression.BASE_BRANCH, fixtures.auth_regression.HEAD_BRANCH, domain.UnixMillis { value: 0 },
+        )?
+        assert described(Breakdown.new(change)) == [
+            "Interface changed | updateProject | exported function · signature and body changed | No longer calls requireOwner; Now calls requireSession | src/api/projects.ts:21-31",
+            "Implementation changed | formatOwner | exported function · body changed |  | src/util/format.ts:1-3",
+            "Removed | renameProject | exported function · removed |  | src/api/legacy.ts:1-4 before",
+            "Added | ProjectChanges | exported type · added |  | src/api/projects.ts:11-14",
+            "Tests | the owner can rename a project | test · body changed |  | test/projects.test.ts:7-10",
+            "Tests | the owner can describe a project | test · added |  | test/projects.test.ts:12-16",
+            "Tests | someone else can't rename a project | test · removed |  | test/projects.test.ts:12-15 before",
+            "Everything else | assets/logo.bin | binary file |  | assets/logo.bin",
+            "Everything else | docs/projects-api.md | renamed from docs/api.md · not a language that Docket breaks down |  | docs/projects-api.md",
+            "Everything else | src/auth/session.ts | whitespace only |  | src/auth/session.ts",
+        ]
+    }
+}
+
+test "a private declaration is not an interface" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let found = one_file(
+            "function one(a: string) { return a; }\nexport function two(a: string) { return a; }\n",
+            "function one(a: number) { return a; }\nexport function two(a: number) { return a; }\n",
+        )?
+        assert listed(found) == ["Interface changed: two 2-2", "Implementation changed: one 1-1"]
+    }
+}
+
+test "a call that is gone is named although its name is still there" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let found = one_file("function save() {\n  check(1);\n}\n", "function save() {\n  log(check);\n}\n")?
+        assert found.items[0].effects == ["No longer calls check", "Now calls log"]
+    }
+}
+
+test "a class is not repeated beside its members" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let before = "class Store {\n  save() {\n    return 1;\n  }\n  load() {\n    return 1;\n  }\n}\n"
+        let edited = "class Store {\n  save() {\n    return 2;\n  }\n  load() {\n    return 1;\n  }\n}\n"
+        assert described(one_file(before, edited)?) == ["Implementation changed | Store.save | method · body changed |  | a.ts:2-4"]
+        // A field is no item of its own, so the class has to say it.
+        let with_field = edited.replace("class Store {\n", "class Store {\n  size = 0;\n")
+        assert described(one_file(before, with_field)?) == [
+            "Implementation changed | Store | type · body changed |  | a.ts:1-9",
+            "Implementation changed | Store.save | method · body changed |  | a.ts:3-5",
+        ]
+        // A new class is one thing, not three.
+        assert described(one_file("const a = 1;\n", "const a = 1;\n$before")?) == ["Added | Store | type · added |  | a.ts:2-9"]
+    }
+}
+
+test "what no symbol explains is listed too" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let outside = "Everything else | a.ts | imports, comments or other lines outside the items above | "
+        let before = "import { a } from \"./a.ts\";\n\nstart(a);\n\nfunction run() {\n  return 1;\n}\n"
+        // Code at the top level.
+        assert described(one_file(before, before.replace("start(a)", "start(null)"))?) == ["$outside | a.ts:3-3"]
+        // It is not lost beside a symbol that changed.
+        assert described(one_file(before, before.replace("start(a);\n", "").replace("return 1", "return 2"))?) == [
+            "Implementation changed | run | function · body changed |  | a.ts:4-6",
+            "$outside | a.ts:3-3 before",
+        ]
+        // A comment inside a function whose code is the same.
+        assert described(one_file(before, before.replace("  return 1", "  // One.\n  return 1"))?) == ["$outside | a.ts:6-6"]
+    }
+}
+
+test "a move that changes the declaration is not called a move" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let before = "export function open(path: string, safe = true) {\n  return go(path, safe);\n}\n"
+        let renamed = before.replace("open", "load")
+        let found = one_file(before, renamed)?
+        assert found.items[0].section == .Moved && found.items[0].effects == ["Was called open"]
+        let weakened = one_file(before, renamed.replace("safe = true", "safe = false"))?
+        assert weakened.items[0].section == .Interface
+        assert weakened.items[0].effects == ["Was called open", "Its declaration is different too"]
+    }
+}
+
+test "code behind a comment is not a comment" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let before = "function run() {\n  return 1;\n}\n"
+        let after = "/* Runs. */ evil();\nfunction run() {\n  return 2;\n}\n"
+        assert listed(one_file(before, after)?) == ["Implementation changed: run 2-4", "Everything else: a.ts 1-1"]
+        // A line that only looks like the middle of a comment.
+        let lookalike = "const x = 2\n* evil();\nfunction run() {\n  return 2;\n}\n"
+        assert listed(one_file(before, lookalike)?).contains("Implementation changed: run 3-5")
+    }
+}
+
+test "every place that no symbol explains is listed" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let middle = "function run() {\n  return 1;\n}\n${std.text.repeat("\n", 12)}"
+        let found = one_file("start(1);\n${middle}stop(1);\n", "start(2);\n${middle}stop(2);\n")?
+        assert listed(found) == ["Everything else: a.ts 1-1", "Everything else: a.ts 17-17"]
+    }
+}
+
+test "code on the line of a symbol is not part of it" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let before = "function run() {\n  return 1;\n}\n"
+        assert listed(one_file(before, "function run() {\n  return 2;\n} evil();\n")?).contains("Everything else: a.ts 3-3")
+        assert listed(one_file(before, "evil(); function run() {\n  return 2;\n}\n")?).contains("Everything else: a.ts 1-1")
+        // What belongs to the declaration is no other code.
+        assert one_file("export const one = () => 1;\n", "export const one = () => 2; // Two.\n")?.items.len() == 1
+    }
+}
+
+fn why(found: Breakdown, name: str) -> str {
+    for item in found.items {
+        if item.section == .Other && item.name == name { return item.what.clone() }
+    }
+    "missing"
+}
+
+test "files that cannot be broken down say why" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let text = "one\ntwo\nthree\nfour\nfive\nsix\n"
+        let found = breakdown_of([
+            Edit { path: "notes.md", before: text.clone(), after: "one\n" },
+            Edit { path: "old.md", before: text.clone(), after: "" },
+            Edit { path: "new.md", before: "", after: text },
+            Edit { path: "logo.bin", before: "\0one", after: "\0two" },
+            Edit { path: "broken.ts", before: "function a() {}\n", after: "function a( {{{ \n" },
+        ])?
+        assert why(found, "notes.md") == "not a language that Docket breaks down"
+        assert why(found, "new.md").starts_with("renamed from old.md")
+        assert why(found, "logo.bin") == "binary file"
+        assert why(found, "broken.ts").starts_with("parts could not be parsed")
+    }
+}
+
+test "a long list says how much is missing" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let functions: Vec<str> = []
+        for number in 0..MAX_ITEMS + 5 { functions.push("function f$number() { return $number; }\n") }
+        let found = one_file("\n", std.text.join(functions, ""))?
+        assert found.items.len() == MAX_ITEMS && found.hidden == 5
+    }
+}
+
+test "a citation belongs to the smallest item it touches" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let found = one_file(
+            "class Store {\n  size = 0;\n  save() {\n    return 1;\n  }\n}\n",
+            "class Store {\n  size = 1;\n  save() {\n    return 2;\n  }\n}\n",
+        )?
+        let path = domain.RepoPath.new("a.ts")?
+        for (line, name) in [(2u32, "Store"), (4, "Store.save"), (40, "")] {
+            let position = found.item_at(.New, path, domain.LineRange.new(line, line)?)
+            assert (if position is .Some(i) { found.items[i].name.clone() } else { "" }) == name
+        }
+    }
+}
+
+/// A small generator, so that a failure can be repeated. Property tests can't run Git.
+struct Dice { state: u64 }
+
+fn Dice.roll(mut dice: Dice, sides: u64) -> u64 {
+    dice.state = dice.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (dice.state >> 33) % sides
+}
+
+/// Pieces of a file: symbols, and lines that belong to none.
+fn piece(mut dice: Dice) -> str {
+    let names = ["a", "b", "c"]
+    let name = names[dice.roll(3)]
+    let value = names[dice.roll(3)]
+    match dice.roll(9) {
+        0 => "import { $name } from \"$value\";\n"
+        1 => "function $name() {\n  return $value;\n}\n"
+        2 => "// $name $value\n"
+        3 => "$name($value);\n"
+        4 => "class $name {\n  x = $value;\n  m() {\n    $value();\n  }\n}\n"
+        5 => "test(\"$name\", () => {\n  $value();\n});\n"
+        6 => "function $name() { return $value; } $name();\n"
+        7 => "/* $name */ $name($value);\n"
+        _ => "\n"
+    }
+}
+
+fn some_file(mut dice: Dice) -> str {
+    let pieces: Vec<str> = []
+    for _ in 0..1 + dice.roll(5) { pieces.push(piece(mut dice)) }
+    std.text.join(pieces, "")
+}
+
+/// The first changed line of `text` that no item covers.
+fn first_missing(found: Breakdown, path: str, side: domain.Side, text: str, others: str) -> Option<str>
+    fails { domain.InvalidRepoPath, domain.InvalidLineRange } {
+    let known: Set<str> = Set.new()
+    for line in others.split("\n") { known.insert(line.clone()) }
+    let number: u32 = 0
+    for line in text.split("\n") {
+        number += 1
+        if line.trim().is_empty() || known.contains(line) { continue }
+        if found.item_at(side, domain.RepoPath.new(path)?, domain.LineRange.new(number, number)?).is_none() {
+            return .Some("$path ${side.as_str()} $number: $line")
+        }
+    }
+    .None
+}
+
+/// The breakdown stands in front of the diff, so it must not lose anything that changed.
+test "every changed line is accounted for" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let dice = Dice { state: 20261225 }
+        for _ in 0..8 {
+            let edits: Vec<Edit> = []
+            for number in 0..40 { edits.push(Edit { path: "file$number.ts", before: some_file(mut dice), after: some_file(mut dice) }) }
+            let found = breakdown_of(edits)?
+            assert found.hidden == 0
+            for edit in edits {
+                if edit.before == edit.after { continue }
+                assert first_missing(found, edit.path, .New, edit.after, edit.before)? == .None
+                assert first_missing(found, edit.path, .Old, edit.before, edit.after)? == .None
+                let path = domain.RepoPath.new(edit.path)?
+                let is_listed = found.items.any(|item| {
+                    (item.old is .Some(old) && old.path == path) || (item.new is .Some(new) && new.path == path)
+                })
+                assert is_listed
+            }
+        }
+    }
+}
