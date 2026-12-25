@@ -2,6 +2,7 @@ import { Effect, Layer, Logger, Redacted, Schema, Stream } from "effect";
 
 import { noCache, openAnswerCache } from "./answer-cache.ts";
 import { layerCloudProvider } from "./cloud-provider.ts";
+import type { Company } from "./cloud-provider.ts";
 import { layerLocalProvider } from "./local-provider.ts";
 import { layerMockProvider, MockFault } from "./mock-provider.ts";
 import { rejected } from "./model-review.ts";
@@ -32,33 +33,57 @@ const write = (message: unknown) =>
 /** Where each company's key is. Docket passes on the chosen one's only. */
 const KEY_NAMES = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY" } as const;
 
-const main = Effect.gen(function* () {
-  const [mode = "none", ...rest] = process.argv.slice(2);
-  if (mode === "anthropic" || mode === "openai") {
-    const [model, cachePath] = rest;
-    const key = process.env[KEY_NAMES[mode]];
-    if (model === undefined || key === undefined || key === "") {
-      return yield* rejected(`${mode} needs a model and ${KEY_NAMES[mode]}`);
-    }
-    const cache = cachePath === undefined ? noCache : yield* openAnswerCache(cachePath);
-    return yield* runSession(lines, write).pipe(
-      Effect.provide(
-        layerCloudProvider({ apiKey: Redacted.make(key), cache, company: mode, model }),
-      ),
-    );
+const cacheAt = (path: string | undefined) =>
+  path === undefined ? Effect.succeed(noCache) : openAnswerCache(path);
+
+const cloudProvider = Effect.fnUntraced(function* (
+  company: Company,
+  [model, cachePath]: readonly string[],
+) {
+  const key = process.env[KEY_NAMES[company]] ?? "";
+  if (model === undefined || key === "") {
+    return yield* rejected(`${company} needs a model and ${KEY_NAMES[company]}`);
   }
-  const [server, model, cachePath] = rest;
-  if ((mode === "local" || mode === "cloud") && server !== undefined && model !== undefined) {
-    const cache = cachePath === undefined ? noCache : yield* openAnswerCache(cachePath);
-    return yield* runSession(lines, write).pipe(
-      Effect.provide(layerLocalProvider({ cache, server, model, mayRunInCloud: mode === "cloud" })),
-    );
+  const cache = yield* cacheAt(cachePath);
+  return layerCloudProvider({ apiKey: Redacted.make(key), cache, company, model });
+});
+
+const serverProvider = Effect.fnUntraced(function* (
+  mayRunInCloud: boolean,
+  [server, model, cachePath]: readonly string[],
+) {
+  if (server === undefined || model === undefined) {
+    return yield* rejected("a model server needs an address and a model");
   }
+  const cache = yield* cacheAt(cachePath);
+  return layerLocalProvider({ cache, server, model, mayRunInCloud });
+});
+
+const mockProvider = (fault: string) =>
   // The fault to act out, for tests of Docket's side.
-  const fault = yield* Schema.decodeUnknownEffect(MockFault)(mode);
-  return yield* runSession(lines, write).pipe(
-    Effect.provide(layerMockProvider({ fault, pace: 40 })),
+  Schema.decodeUnknownEffect(MockFault)(fault).pipe(
+    Effect.map((known) => layerMockProvider({ fault: known, pace: 40 })),
   );
+
+const chosenProvider = ([mode = "none", ...rest]: readonly string[]) => {
+  switch (mode) {
+    case "anthropic":
+    case "openai": {
+      return cloudProvider(mode, rest);
+    }
+    case "local":
+    case "cloud": {
+      return serverProvider(mode === "cloud", rest);
+    }
+    default: {
+      return mockProvider(mode);
+    }
+  }
+};
+
+const main = Effect.gen(function* () {
+  const provider = yield* chosenProvider(process.argv.slice(2));
+  return yield* runSession(lines, write).pipe(Effect.provide(provider));
 }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layerLogs)));
 
 const exit = await Effect.runPromiseExit(main);

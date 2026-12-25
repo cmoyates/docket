@@ -10,6 +10,8 @@ namespace analysis
 pub struct SidecarCommand {
     pub program: str
     pub arguments: Vec<str>
+    /// The one secret of the environment that it needs, by its name. It gets no other.
+    pub secret: Option<str>
     /// How long to wait for the greeting, in milliseconds.
     pub greeting_limit: i64
     /// How long the process may take to leave after it was asked to, in milliseconds.
@@ -51,9 +53,11 @@ fn Sidecar.start(command: SidecarCommand, may_send: bool, change: repo.LoadedSna
     }
     let process = std.sys.command(command.program)
     process.args = command.arguments.clone()
-    // Nothing else of the environment, which may hold credentials.
+    // Nothing else of the environment, which may hold other credentials.
     let environment: Vec<str> = []
-    for variable in ["PATH", "HOME", "TMPDIR"] {
+    let passed_on: Vec<str> = ["PATH", "HOME", "TMPDIR"]
+    if command.secret is .Some(name) { passed_on.push(name.clone()) }
+    for variable in passed_on {
         if std.sys.Env.var(variable) is .Some(value) { environment.push("$variable=$value") }
     }
     process.env = .Some(move environment)

@@ -181,7 +181,7 @@ snapshot-ui:
 
 # Compile the orchestrator into one program, target/docket-orchestrator, that needs no Bun.
 build-orchestrator:
-    bun build packages/orchestrator/src/main.ts --compile --outfile target/docket-orchestrator
+    bun build packages/orchestrator/src/main.ts --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile target/docket-orchestrator
 
 # Time a large review without a window. Prints JSON; compare runs on one machine only.
 bench-review:

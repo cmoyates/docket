@@ -3,11 +3,14 @@ namespace analysis
 
 const GREETING: str = r#"{"protocolVersion":"1.0","provider":"fake","sendsCodeElsewhere":false}"#
 
-priv fn orchestrator(program: str, arguments: [str]) -> Provider {
+priv fn orchestrator(program: str, arguments: [str]) -> Provider { orchestrator_with(program, arguments, .None) }
+
+priv fn orchestrator_with(program: str, arguments: [str], secret: Option<str>) -> Provider {
     Provider {
         source: .Orchestrator(SidecarCommand {
             program: program.clone()
             arguments: arguments.to_vec()
+            secret: secret.clone()
             greeting_limit: 1_500
             exit_limit: 200
         })
@@ -68,6 +71,22 @@ test "a provider that would send code away gets nothing" {
         assert events == [.Closed(.Rejected)]
         // The process may not have got as far as making the file.
         assert !std.sys.Fs.exists(received)? || std.sys.Fs.read(received)?.is_empty()
+    }
+}
+
+test "a process gets the one secret it needs, and no other" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let keys = std.sys.EnvPatch.new().set("ANTHROPIC_API_KEY", "claude's")?.set("OPENAI_API_KEY", "other's")?
+        provide { std.sys.Env.Overlay(move keys) } {
+            let script = "echo '$GREETING'; read request; echo \"$${ANTHROPIC_API_KEY:-none} $${OPENAI_API_KEY:-none}\""
+            let told = drain(orchestrator_with("sh", ["-c", script.clone()], .Some("ANTHROPIC_API_KEY")))?
+            assert told[0] == .Message(std.bytes.of_str("claude's none"))
+            assert drain(orchestrator("sh", ["-c", script]))?[0] == .Message(std.bytes.of_str("none none"))
+            // The real one greets with the key, and says that it would send code away.
+            let arguments = ["../packages/orchestrator/src/main.ts", "anthropic", "some-model"]
+            assert drain(orchestrator_with("bun", arguments, .Some("ANTHROPIC_API_KEY")))? == [.Closed(.Rejected)]
+            assert drain(orchestrator("bun", arguments))? == [.Closed(.Unavailable)]
+        }
     }
 }
 

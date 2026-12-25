@@ -16,27 +16,58 @@ pub struct Options {
     /// The orchestrator to use instead of the built-in mock provider.
     pub orchestrator: Option<str>
     /// The model that the orchestrator asks, instead of replaying the demo's review.
-    pub model: Option<LocalModel>
+    pub model: Option<ChosenModel>
     /// Print a report about this installation instead of opening a window.
     pub diagnostics: bool
     /// Start with this on screen, for a screenshot.
     pub scene: Option<Scene>
 }
 
-/// A model behind a server on this computer. The orchestrator refuses any other server.
+/// Who answers for a model.
 @derive(Eq, Show)
-pub struct LocalModel { pub name: str, pub server: str }
+pub enum ModelHost {
+    /// A server on this computer, by its address. The orchestrator refuses any other server.
+    Server(str)
+    Anthropic
+    OpenAi
+}
+
+/// The model that reviews.
+@derive(Eq, Show)
+pub struct ChosenModel { pub name: str, pub host: ModelHost }
 
 /// Whether the server only passes questions on: Ollama says so in the names of such models. One
 /// that is called otherwise is refused by the orchestrator.
-fn LocalModel.is_in_cloud(model: LocalModel) -> bool {
-    let name = model.name.lower()
-    name.ends_with(":cloud") || name.ends_with("-cloud")
+priv fn is_passed_on(name: str) -> bool {
+    let small = name.lower()
+    small.ends_with(":cloud") || small.ends_with("-cloud")
 }
 
 /// Who sees the code that this model is asked about.
-fn LocalModel.recipient(model: LocalModel) -> Option<str> {
-    if model.is_in_cloud() { .Some("${model.name}, through Ollama's cloud") } else { .None }
+fn ChosenModel.recipient(model: ChosenModel) -> Option<str> {
+    match model.host {
+        .Server(_) => if is_passed_on(model.name) { .Some("${model.name}, through Ollama's cloud") } else { .None }
+        .Anthropic => .Some("${model.name}, by Anthropic")
+        .OpenAi => .Some("${model.name}, by OpenAI")
+    }
+}
+
+/// The environment variable with the key that this model needs.
+fn ChosenModel.key_name(model: ChosenModel) -> Option<str> {
+    match model.host {
+        .Server(_) => .None
+        .Anthropic => .Some("ANTHROPIC_API_KEY")
+        .OpenAi => .Some("OPENAI_API_KEY")
+    }
+}
+
+/// What the orchestrator is told about this model.
+priv fn ChosenModel.arguments(model: ChosenModel) -> Vec<str> {
+    match model.host {
+        .Server(address) => [if is_passed_on(model.name) { "cloud" } else { "local" }, address.clone(), model.name.clone()]
+        .Anthropic => ["anthropic", model.name.clone()]
+        .OpenAi => ["openai", model.name.clone()]
+    }
 }
 
 /// Where Ollama listens.
@@ -50,6 +81,9 @@ pub enum InvalidOptions {
     InvalidValue { option: str, value: str }
     IncompleteChange
     ModelWithoutOrchestrator
+    ProviderWithoutModel
+    ServerOfProvider
+    NoKey(str)
     NoHome
 }
 
@@ -73,6 +107,9 @@ const USAGE: str = """
                                LM Studio or llama.cpp. One in Ollama's cloud, such as
                                kimi-k2.5:cloud, gets code only after you agreed
         --model-server URL     where that listens (default: http://127.0.0.1:11434, Ollama's)
+        --provider COMPANY     take --model from anthropic or openai instead, such as
+                               claude-sonnet-5-6. Needs ANTHROPIC_API_KEY or OPENAI_API_KEY in the
+                               environment. The model gets code only after you agreed
     """
 
 pub fn InvalidOptions.message(problem: InvalidOptions) -> str {
@@ -82,6 +119,9 @@ pub fn InvalidOptions.message(problem: InvalidOptions) -> str {
         .InvalidValue { option, value } => "$value is not a value for $option\n\n$USAGE"
         .IncompleteChange => "--repository and --head go together\n\n$USAGE"
         .ModelWithoutOrchestrator => "--model needs --orchestrator\n\n$USAGE"
+        .ProviderWithoutModel => "--provider needs --model\n\n$USAGE"
+        .ServerOfProvider => "--provider and --model-server don't go together\n\n$USAGE"
+        .NoKey(name) => "that model needs your API key in the environment, as $name"
         .NoHome => "there is no home folder; pass --data-folder"
     }
 }
@@ -97,6 +137,14 @@ priv fn parse_theme(value: str) -> bool fails { InvalidOptions } {
         "dark" => true
         "light" => false
         _ => fail .InvalidValue { option: "--theme", value: value.clone() }
+    }
+}
+
+priv fn parse_provider(value: str) -> ModelHost fails { InvalidOptions } {
+    match value {
+        "anthropic" => .Anthropic
+        "openai" => .OpenAi
+        _ => fail .InvalidValue { option: "--provider", value: value.clone() }
     }
 }
 
@@ -126,7 +174,8 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
     let target = "main"
     let pull_request: Option<domain.PullRequestName> = .None
     let model: Option<str> = .None
-    let model_server = MODEL_SERVER.clone()
+    let model_server: Option<str> = .None
+    let company: Option<ModelHost> = .None
     let at: u64 = 0
     while at < arguments.len() {
         let taken: u64 = 2
@@ -148,7 +197,8 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
             "--mock" => options.mock = parse_mock(value_after(arguments, at)?)?
             "--orchestrator" => options.orchestrator = .Some(value_after(arguments, at)?)
             "--model" => model = .Some(value_after(arguments, at)?)
-            "--model-server" => model_server = value_after(arguments, at)?
+            "--model-server" => model_server = .Some(value_after(arguments, at)?)
+            "--provider" => company = .Some(parse_provider(value_after(arguments, at)?)?)
             "--scene" => options.scene = .Some(parse_scene(value_after(arguments, at)?)?)
             // Blood UI's own: they draw into a file, without a window.
             "--headless-render" | "--frames" => { let _ = value_after(arguments, at)? }
@@ -158,7 +208,11 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
     }
     if model is .Some(name) {
         if options.orchestrator.is_none() { fail .ModelWithoutOrchestrator }
-        options.model = .Some(LocalModel { name: name.clone(), server: model_server.clone() })
+        if company.is_some() && model_server.is_some() { fail .ServerOfProvider }
+        let host: ModelHost = company ?? .Server(model_server ?? MODEL_SERVER.clone())
+        options.model = .Some(ChosenModel { name: name.clone(), host: move host })
+    } else if company.is_some() {
+        fail .ProviderWithoutModel
     }
     if repository.is_some() != head.is_some() { fail .IncompleteChange }
     if repository is .Some(folder) && head is .Some(reference) {
@@ -180,19 +234,37 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
     options
 }
 
+/// Refuses to start without the key that the chosen model needs.
+fn Options.check_key(options: Options) needs { std.sys.Env } fails { InvalidOptions } {
+    let .Some(model) = options.model else { return }
+    let .Some(name) = model.key_name() else { return }
+    if std.sys.Env.var_non_empty(name).is_none() { fail .NoKey(name) }
+}
+
+/// Bun obeys settings in the folder it starts in, which can be the repository under review. There
+/// they could run code, with the key at hand.
+const BUN_ALONE: [str; 2] = ["--no-env-file", "--config=/dev/null"]
+
 /// How to start the orchestrator in `file`: a TypeScript file needs Bun, anything else is a
 /// program.
 /// It remembers the model's answers in `data_folder`.
-fn orchestrator_command(file: str, model: Option<LocalModel>, data_folder: str) -> analysis.SidecarCommand {
+fn orchestrator_command(file: str, model: Option<ChosenModel>, data_folder: str) -> analysis.SidecarCommand {
     let script = file.ends_with(".ts")
-    let arguments: Vec<str> = if script { [file.clone()] } else { [] }
-    if model is .Some(local) {
-        let mode = if local.is_in_cloud() { "cloud" } else { "local" }
-        for argument in [mode, local.server, local.name, store.answers_path(data_folder)] { arguments.push(argument.clone()) }
+    let arguments: Vec<str> = []
+    if script {
+        for flag in BUN_ALONE { arguments.push(flag.clone()) }
+        arguments.push(file.clone())
+    }
+    let secret: Option<str> = .None
+    if model is .Some(chosen) {
+        arguments.append_move(chosen.arguments())
+        arguments.push(store.answers_path(data_folder))
+        secret = chosen.key_name()
     }
     analysis.SidecarCommand {
         program: if script { "bun" } else { file.clone() }
         arguments: move arguments
+        secret: move secret
         greeting_limit: 10_000
         exit_limit: 2_000
     }
