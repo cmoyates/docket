@@ -308,9 +308,7 @@ priv fn Download.result(download: Download, now: domain.UnixMillis) -> domain.Pu
 }
 
 /// Takes in what the program has written. Returns how it ended, if it has.
-priv fn Download.listen(mut download: Download, now: domain.UnixMillis) -> Option<std.sys.Exit>
-    needs { std.sys.Process }
-    fails { DownloadError } {
+priv fn Download.listen(mut download: Download, now: domain.UnixMillis) -> Option<std.sys.Exit> fails { DownloadError } {
     let at_end = false
     while !at_end {
         let chunk = std.bytes.Bytes.new()
