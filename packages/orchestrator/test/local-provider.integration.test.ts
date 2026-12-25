@@ -6,7 +6,8 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 
 import { noCache, openAnswerCache } from "../src/answer-cache.ts";
-import { layerLocalProvider, partsOf } from "../src/local-provider.ts";
+import { partsOf } from "../src/change-parts.ts";
+import { layerLocalProvider } from "../src/local-provider.ts";
 import type { AnalyzeRequest } from "../src/provider.ts";
 import { runAnalysis } from "../src/run-analysis.ts";
 import { demoRequest } from "./support.ts";
@@ -299,7 +300,7 @@ describe("the local model", () => {
   );
 
   it("reads a large change in parts that keep their line numbers", () => {
-    const parts = partsOf([file("src/a.ts", 250), file("src/b.ts", 3)]);
+    const parts = partsOf([file("src/a.ts", 250), file("src/b.ts", 3)], 8000);
     const starts = parts.flatMap(({ hunks }) => hunks.map(({ range }) => range.newStart));
     assert.deepStrictEqual(starts, [21, 121, 221, 21]);
     assert.strictEqual(parts.at(-1)?.file.newPath, "src/b.ts");
