@@ -1,0 +1,154 @@
+/// What the store takes and gives back.
+namespace store
+
+/// A review's own row.
+@derive(Eq, Show)
+pub struct ReviewRecord {
+    pub id: domain.ReviewId
+    pub title: domain.Title
+    /// Where the repository is on this machine. Private: never logged.
+    pub repository_path: str
+    /// The branch the change targets, as the reviewer named it.
+    pub target_ref: str
+    pub head_ref: str
+    pub status: domain.ReviewStatus
+    pub created_at: domain.UnixMillis
+    pub updated_at: domain.UnixMillis
+}
+
+/// What the inbox lists.
+@derive(Eq, Show)
+pub struct ReviewSummary {
+    pub review: ReviewRecord
+    pub repository_name: str
+    pub changed_files: u64
+    /// How severe each finding of the latest completed run is that nobody has decided on, the most
+    /// severe first.
+    pub undecided_findings: Vec<domain.Severity>
+}
+
+pub fn ReviewSummary.new(review: ReviewRecord, snapshot: domain.ReviewSnapshot, runs: [RunRecord], decisions: [domain.ReviewDecision]) -> ReviewSummary {
+    let undecided: Vec<domain.Severity> = []
+    for finding in latest_findings(runs) {
+        let actions: Vec<domain.DecisionAction> = []
+        for decision in decisions {
+            if decision.finding_id == finding.id { actions.push(decision.action) }
+        }
+        if domain.current_disposition(actions) == .Undecided { undecided.push(finding.severity) }
+    }
+    undecided.sort()
+    undecided.reverse()
+    ReviewSummary {
+        review: review.clone()
+        repository_name: snapshot.repository.display_name.as_str().to_owned()
+        changed_files: snapshot.files.len()
+        undecided_findings: move undecided
+    }
+}
+
+/// The findings of the latest completed run.
+priv fn latest_findings(runs: [RunRecord]) -> Vec<domain.Finding> {
+    let latest: Vec<domain.Finding> = []
+    for record in runs {
+        if record.run.status is .Completed(_) { latest = record.findings.clone() }
+    }
+    latest
+}
+
+/// What came of one proposed panel.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "state", rename_all: "kebab-case")
+pub enum SurfaceContent {
+    Accepted { document: surfaces.SurfaceDocument<domain.EvidenceId, domain.FindingId> }
+    /// The panel was refused, for this reason. Its content is not kept.
+    Rejected { reason: str }
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredSurface { pub id: domain.SurfaceId, pub content: SurfaceContent }
+
+/// One run and everything Docket accepted from it, in order.
+@derive(Eq, Show)
+pub struct RunRecord {
+    pub run: domain.AnalysisRun
+    pub evidence: Vec<domain.Evidence>
+    pub findings: Vec<domain.Finding>
+    pub surfaces: Vec<StoredSurface>
+}
+
+/// How a run ended, with the review status that follows from it.
+@derive(Eq, Show)
+pub struct RunOutcome { pub run: domain.AnalysisRun, pub review_status: domain.ReviewStatus }
+
+/// What happened, for the audit log.
+@derive(Copy, Eq, Hash, Show)
+pub enum AuditKind {
+    ReviewOpened
+    InputsLocked
+    AnalysisStarted
+    AnalysisCompleted
+    AnalysisFailed
+    AnalysisCancelled
+    AnalysisInterrupted
+    EvidenceRejected
+    SurfaceRejected
+    DecisionCommitted
+    NoteAdded
+    CommentPreviewed
+    ReviewCompleted
+    ReviewReopened
+    HeadMoved
+    BaseDiverged
+}
+
+pub fn AuditKind.all() -> Vec<AuditKind> {
+    [
+        .ReviewOpened, .InputsLocked, .AnalysisStarted, .AnalysisCompleted, .AnalysisFailed, .AnalysisCancelled,
+        .AnalysisInterrupted, .EvidenceRejected, .SurfaceRejected, .DecisionCommitted, .NoteAdded, .CommentPreviewed,
+        .ReviewCompleted, .ReviewReopened, .HeadMoved, .BaseDiverged,
+    ]
+}
+
+/// The event's name, also used in logs.
+pub fn AuditKind.as_str(kind: AuditKind) -> str {
+    match kind {
+        .ReviewOpened => "review.open"
+        .InputsLocked => "review.lock-inputs"
+        .AnalysisStarted => "analysis.start"
+        .AnalysisCompleted => "analysis.complete"
+        .AnalysisFailed => "analysis.fail"
+        .AnalysisCancelled => "analysis.cancel"
+        .AnalysisInterrupted => "analysis.interrupt"
+        .EvidenceRejected => "evidence.reject"
+        .SurfaceRejected => "surface.reject"
+        .DecisionCommitted => "decision.commit"
+        .NoteAdded => "decision.note"
+        .CommentPreviewed => "comment.preview"
+        .ReviewCompleted => "review.complete"
+        .ReviewReopened => "review.reopen"
+        .HeadMoved => "review.head-moved"
+        .BaseDiverged => "review.base-diverged"
+    }
+}
+
+/// One audit event.
+@derive(Eq, Show)
+pub struct AuditEntry {
+    pub kind: AuditKind
+    /// An identifier or a count. Never source text, a path or a title.
+    pub subject: Option<str>
+    pub recorded_at: domain.UnixMillis
+}
+
+/// A whole review, as after a restart.
+@derive(Eq, Show)
+pub struct StoredReview {
+    pub review: ReviewRecord
+    pub snapshot: domain.ReviewSnapshot
+    /// Runs over the current snapshot, oldest first.
+    pub runs: Vec<RunRecord>
+    /// Every decision in the review, over all its snapshots, oldest first.
+    pub decisions: Vec<domain.ReviewDecision>
+    pub audit: Vec<AuditEntry>
+}

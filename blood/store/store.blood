@@ -1,0 +1,349 @@
+/// The single writer.
+namespace store
+
+/// An open review database. It holds the file's lock until [[Store.close]].
+pub linear struct Store { priv database: Database }
+
+/// Creates `folder`, and the folders above it that are missing, so that only their owner can look
+/// inside: the database will name private repositories.
+priv fn create_private_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let missing: Vec<str> = []
+    let path = without_final_slash(folder)
+    while !path.is_empty() && !std.sys.Fs.exists(path)? {
+        missing.push(path.clone())
+        path = parent_of(path)
+    }
+    while missing.try_pop() is .Some(next) { std.sys.Fs.create_dir_mode(next, 0o700)? }
+}
+
+priv fn without_final_slash(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    path[0..end].clone()
+}
+
+priv fn parent_of(path: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { end = i }
+    }
+    path[0..end].clone()
+}
+
+/// Each entry moves the schema up by one version. Released entries never change.
+priv fn migrations() -> Vec<str> { [MIGRATION_0001] }
+
+/// Brings the database at `path` up to date with `migrations`. On any failure the database is as it
+/// was.
+priv fn migrate(database: Database, path: str, migrations: [str]) needs { Sqlite, std.sys.Fs } fails { StoreError } {
+    let rows = database.query("PRAGMA user_version", [])?
+    let version = rows[0][0].as_integer("version")?
+    if version < 0 || version.to_u64() > migrations.len() { fail .NewerDatabase }
+    let current = version.to_u64()
+    if current == migrations.len() { return }
+    if current > 0 {
+        let backup = "${path}.v${current}.backup"
+        // A backup left by an attempt that failed is of the same version, so it still serves.
+        let exists = std.sys.Fs.exists(backup) ?? false
+        if !exists { let _ = database.query("VACUUM INTO ?1", [.Text(move backup)])? }
+    }
+    database.run_script("BEGIN IMMEDIATE")?
+    let script: Vec<str> = []
+    for i in current..migrations.len() { script.push(migrations[i].clone()) }
+    script.push("PRAGMA user_version = ${migrations.len()}; COMMIT;")
+    if (try database.run_script(std.text.join(script, "\n"))) is .Err(error) {
+        let _ = try database.run_script("ROLLBACK")
+        fail error
+    }
+}
+
+priv fn prepare_database(database: Database, path: str) needs { Sqlite, std.sys.Fs } fails { StoreError } {
+    // The lock is taken now, so that a second Docket fails here and not on its first write.
+    database.run_script("PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON; BEGIN EXCLUSIVE; COMMIT;")?
+    migrate(database, path, migrations())?
+}
+
+/// Opens the database in `folder`, creating both if needed.
+pub fn Store.open(folder: str) -> Store needs { Sqlite, std.sys.Fs } fails { StoreError } {
+    if (try create_private_folder(folder)).is_err() { fail .Folder }
+    let path = "$folder/reviews.sqlite"
+    let database = Database.open(path)?
+    if (try prepare_database(database, path)) is .Err(error) {
+        database.close()
+        fail error
+    }
+    Store { database: move database }
+}
+
+/// Closes the database and gives up its lock.
+pub fn Store.close(move store: Store) needs { Sqlite } {
+    let Store { database } = move store
+    database.close()
+}
+
+fn Value.as_text(value: Value, what: str) -> str fails { StoreError } {
+    if value is .Text(text) { return text.clone() }
+    fail .Damaged(what.clone())
+}
+
+fn Value.as_integer(value: Value, what: str) -> i64 fails { StoreError } {
+    if value is .Integer(number) { return number }
+    fail .Damaged(what.clone())
+}
+
+priv fn text(value: view str) -> Value { .Text(value.to_owned()) }
+
+priv fn decode<T: std.Json>(document: str, what: str) -> T fails { StoreError } {
+    try { std.json.decode<T>(document)? } catch { std.json.Bad { .. } => fail .Damaged(what.clone()) }
+}
+
+priv fn insert_snapshot(review_id: domain.ReviewId, snapshot: domain.ReviewSnapshot) -> Write {
+    Write {
+        text: "INSERT INTO snapshots (review_id, document) VALUES (?1, ?2)"
+        values: [text(review_id.as_str()), .Text(std.json.encode(snapshot))]
+        required: false
+    }
+}
+
+priv fn set_status(review_id: domain.ReviewId, status: domain.ReviewStatus, now: domain.UnixMillis) -> Write {
+    Write {
+        text: "UPDATE reviews SET status = ?2, updated_at = ?3 WHERE id = ?1"
+        values: [text(review_id.as_str()), .Text(status.as_str()), .Integer(now.value)]
+        required: true
+    }
+}
+
+priv fn append_audit(review_id: domain.ReviewId, audit: AuditEntry) -> Write {
+    Write {
+        text: "INSERT INTO audit_events (review_id, recorded_at, kind, subject) VALUES (?1, ?2, ?3, ?4)"
+        values: [
+            text(review_id.as_str()),
+            .Integer(audit.recorded_at.value),
+            .Text(audit.kind.as_str()),
+            match audit.subject {
+                .Some(subject) => .Text(subject.clone())
+                .None => .Null
+            },
+        ]
+        required: false
+    }
+}
+
+/// Records an event that changes nothing else.
+pub fn Store.audit(store: Store, review_id: domain.ReviewId, audit: AuditEntry) needs { Sqlite } fails { StoreError } {
+    store.database.write([append_audit(review_id, audit)])?
+}
+
+pub fn Store.create_review(store: Store, review: ReviewRecord, snapshot: domain.ReviewSnapshot, audit: AuditEntry)
+    needs { Sqlite }
+    fails { StoreError } {
+    store.database.write([
+        insert_snapshot(review.id, snapshot),
+        Write {
+            text: "INSERT INTO reviews (id, title, repository_path, target_ref, head_ref, status, snapshot_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, last_insert_rowid(), ?7, ?8)"
+            values: [
+                text(review.id.as_str()),
+                text(review.title.as_str()),
+                .Text(review.repository_path.clone()),
+                .Text(review.target_ref.clone()),
+                .Text(review.head_ref.clone()),
+                .Text(review.status.as_str()),
+                .Integer(review.created_at.value),
+                .Integer(review.updated_at.value),
+            ]
+            required: true
+        },
+        append_audit(review.id, audit),
+    ])?
+}
+
+/// Moves a review to a newer snapshot. The older one, its runs and all decisions stay.
+pub fn Store.replace_snapshot(store: Store, review_id: domain.ReviewId, snapshot: domain.ReviewSnapshot, status: domain.ReviewStatus, audit: AuditEntry)
+    needs { Sqlite }
+    fails { StoreError } {
+    store.database.write([
+        insert_snapshot(review_id, snapshot),
+        Write {
+            text: "UPDATE reviews SET snapshot_id = last_insert_rowid() WHERE id = ?1"
+            values: [text(review_id.as_str())]
+            required: true
+        },
+        set_status(review_id, status, audit.recorded_at),
+        append_audit(review_id, audit),
+    ])?
+}
+
+pub fn Store.set_review_status(store: Store, review_id: domain.ReviewId, status: domain.ReviewStatus, audit: AuditEntry)
+    needs { Sqlite }
+    fails { StoreError } {
+    store.database.write([set_status(review_id, status, audit.recorded_at), append_audit(review_id, audit)])?
+}
+
+pub fn Store.start_run(store: Store, run: domain.AnalysisRun, status: domain.ReviewStatus, audit: AuditEntry)
+    needs { Sqlite }
+    fails { StoreError } {
+    store.database.write([
+        Write {
+            text: "INSERT INTO runs (id, review_id, snapshot_id, position, document) SELECT ?1, ?2, snapshot_id, (SELECT COUNT(*) FROM runs WHERE review_id = ?2), ?3 FROM reviews WHERE id = ?2"
+            values: [text(run.id.as_str()), text(run.review_id.as_str()), .Text(std.json.encode(run))]
+            required: true
+        },
+        set_status(run.review_id, status, audit.recorded_at),
+        append_audit(run.review_id, audit),
+    ])?
+}
+
+pub fn Store.add_evidence(store: Store, run_id: domain.RunId, evidence: domain.Evidence) needs { Sqlite } fails { StoreError } {
+    let _ = store.database.execute(
+        "INSERT INTO evidence (run_id, id, document) VALUES (?1, ?2, ?3)",
+        [text(run_id.as_str()), text(evidence.id.as_str()), .Text(std.json.encode(evidence))],
+    )?
+}
+
+pub fn Store.add_finding(store: Store, finding: domain.Finding) needs { Sqlite } fails { StoreError } {
+    let _ = store.database.execute(
+        "INSERT INTO findings (run_id, id, document) VALUES (?1, ?2, ?3)",
+        [text(finding.run_id.as_str()), text(finding.id.as_str()), .Text(std.json.encode(finding))],
+    )?
+}
+
+pub fn Store.add_surface(store: Store, run_id: domain.RunId, surface: StoredSurface) needs { Sqlite } fails { StoreError } {
+    let _ = store.database.execute(
+        "INSERT INTO surfaces (run_id, id, document) VALUES (?1, ?2, ?3)",
+        [text(run_id.as_str()), text(surface.id.as_str()), .Text(std.json.encode(surface))],
+    )?
+}
+
+/// Stores how a run ended, together with the review's status.
+pub fn Store.finish_run(store: Store, outcome: RunOutcome, audit: AuditEntry) needs { Sqlite } fails { StoreError } {
+    let run = outcome.run
+    store.database.write([
+        Write {
+            text: "UPDATE runs SET document = ?2 WHERE id = ?1"
+            values: [text(run.id.as_str()), .Text(std.json.encode(run))]
+            required: false
+        },
+        set_status(run.review_id, outcome.review_status, audit.recorded_at),
+        append_audit(run.review_id, audit),
+    ])?
+}
+
+pub fn Store.add_decision(store: Store, decision: domain.ReviewDecision, status: domain.ReviewStatus, audit: AuditEntry)
+    needs { Sqlite }
+    fails { StoreError } {
+    store.database.write([
+        Write {
+            text: "INSERT INTO decisions (review_id, document) VALUES (?1, ?2)"
+            values: [text(decision.review_id.as_str()), .Text(std.json.encode(decision))]
+            required: false
+        },
+        set_status(decision.review_id, status, audit.recorded_at),
+        append_audit(decision.review_id, audit),
+    ])?
+}
+
+/// Every review, the most recently used first. A damaged review is an error for itself only.
+pub fn Store.list_reviews(store: Store) -> Vec<Result<ReviewSummary, StoreError>> needs { Sqlite } fails { StoreError } {
+    let summaries: Vec<Result<ReviewSummary, StoreError>> = []
+    for row in store.database.query("SELECT id FROM reviews ORDER BY updated_at DESC, id", [])? {
+        summaries.push(try store.summarize(row[0]))
+    }
+    summaries
+}
+
+priv fn Store.summarize(store: Store, id: Value) -> ReviewSummary needs { Sqlite } fails { StoreError } {
+    let .Ok(review_id) = try domain.ReviewId.new(id.as_text("review")?) else { fail .Damaged("review") }
+    let stored = store.load_review(review_id)?
+    ReviewSummary.new(stored.review, stored.snapshot, stored.runs, stored.decisions)
+}
+
+pub fn Store.load_review(store: Store, id: domain.ReviewId) -> StoredReview needs { Sqlite } fails { StoreError } {
+    let rows = store.database.query(
+        "SELECT id, title, repository_path, target_ref, head_ref, status, created_at, updated_at, snapshot_id FROM reviews WHERE id = ?1",
+        [text(id.as_str())],
+    )?
+    if rows.is_empty() { fail .UnknownReview }
+    let snapshot_id = Value.Integer(rows[0][8].as_integer("review")?)
+    let snapshots: Vec<domain.ReviewSnapshot> =
+        store.documents("SELECT document FROM snapshots WHERE id = ?1", snapshot_id, "snapshot")?
+    if snapshots.is_empty() { fail .Damaged("snapshot") }
+    let runs: Vec<RunRecord> = []
+    let documents: Vec<domain.AnalysisRun> =
+        store.documents("SELECT document FROM runs WHERE snapshot_id = ?1 ORDER BY position", snapshot_id, "run")?
+    for run in documents { runs.push(store.load_run(run)?) }
+    StoredReview {
+        review: read_review(rows[0])?
+        snapshot: snapshots[0].clone()
+        runs: move runs
+        decisions: store.documents("SELECT document FROM decisions WHERE review_id = ?1 ORDER BY position", text(id.as_str()), "decision")?
+        audit: store.load_audit(id)?
+    }
+}
+
+priv fn Store.load_run(store: Store, run: domain.AnalysisRun) -> RunRecord needs { Sqlite } fails { StoreError } {
+    let id = text(run.id.as_str())
+    RunRecord {
+        run: run.clone()
+        evidence: store.documents("SELECT document FROM evidence WHERE run_id = ?1 ORDER BY rowid", id, "evidence record")?
+        findings: store.documents("SELECT document FROM findings WHERE run_id = ?1 ORDER BY rowid", id, "finding")?
+        surfaces: store.documents("SELECT document FROM surfaces WHERE run_id = ?1 ORDER BY rowid", id, "panel")?
+    }
+}
+
+priv fn Store.documents<T: std.Json>(store: Store, query: str, key: Value, what: str) -> Vec<T> needs { Sqlite } fails { StoreError } {
+    let found: Vec<T> = []
+    for row in store.database.query(query, [key.clone()])? { found.push(decode<T>(row[0].as_text(what)?, what)?) }
+    found
+}
+
+priv fn Store.load_audit(store: Store, id: domain.ReviewId) -> Vec<AuditEntry> needs { Sqlite } fails { StoreError } {
+    let entries: Vec<AuditEntry> = []
+    let query = "SELECT kind, subject, recorded_at FROM audit_events WHERE review_id = ?1 ORDER BY position"
+    for row in store.database.query(query, [text(id.as_str())])? {
+        let name = row[0].as_text("audit event")?
+        let .Some(kind) = AuditKind.all().find(|known| known.as_str() == name) else { fail .Damaged("audit event") }
+        entries.push(AuditEntry {
+            kind: kind
+            subject: match row[1] {
+                .Text(subject) => .Some(subject.clone())
+                _ => .None
+            }
+            recorded_at: domain.UnixMillis { value: row[2].as_integer("audit event")? }
+        })
+    }
+    entries
+}
+
+priv fn read_review(row: [Value]) -> ReviewRecord fails { StoreError } {
+    let what = "review"
+    let status = row[5].as_text(what)?
+    let .Some(known) = domain.ReviewStatus.all().find(|candidate| candidate.as_str() == status) else { fail .Damaged("review") }
+    let .Ok(id) = try domain.ReviewId.new(row[0].as_text(what)?) else { fail .Damaged("review") }
+    let .Ok(title) = try domain.Title.new(row[1].as_text(what)?) else { fail .Damaged("review") }
+    ReviewRecord {
+        id: move id
+        title: move title
+        repository_path: row[2].as_text(what)?
+        target_ref: row[3].as_text(what)?
+        head_ref: row[4].as_text(what)?
+        status: known
+        created_at: domain.UnixMillis { value: row[6].as_integer(what)? }
+        updated_at: domain.UnixMillis { value: row[7].as_integer(what)? }
+    }
+}
+
+/// Deletes everything about one review.
+pub fn Store.delete_review(store: Store, id: domain.ReviewId) needs { Sqlite } fails { StoreError } {
+    let statements: Vec<str> = ["INSERT INTO erasures (review_id) VALUES (?1)"]
+    for table in ["evidence", "findings", "surfaces"] {
+        statements.push("DELETE FROM $table WHERE run_id IN (SELECT id FROM runs WHERE review_id = ?1)")
+    }
+    for table in ["runs", "decisions", "audit_events", "snapshots"] {
+        statements.push("DELETE FROM $table WHERE review_id = ?1")
+    }
+    let writes: Vec<Write> = []
+    for statement in statements { writes.push(Write { text: statement.clone(), values: [text(id.as_str())], required: false }) }
+    writes.push(Write { text: "DELETE FROM reviews WHERE id = ?1", values: [text(id.as_str())], required: true })
+    writes.push(Write { text: "DELETE FROM erasures WHERE review_id = ?1", values: [text(id.as_str())], required: false })
+    store.database.write(writes)?
+}

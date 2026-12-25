@@ -1,1 +1,1 @@
-Workspace { members: ["domain", "evidence", "fixtures", "repo", "semantic", "surfaces"], toolchain: "0.0.23" }
+Workspace { members: ["domain", "evidence", "fixtures", "repo", "semantic", "store", "surfaces"], toolchain: "0.0.23" }
