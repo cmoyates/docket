@@ -1,0 +1,673 @@
+/// The review lifecycle. Every change goes to the store first and to memory after, so what is on
+/// screen is never ahead of what a restart would bring back.
+namespace workspace
+
+/// How long a provider may stay silent, in milliseconds.
+const SILENCE_LIMIT: i64 = 30_000
+/// How long a run may take, in milliseconds.
+const RUN_LIMIT: i64 = 600_000
+/// How long to wait before saving the end of a run again, in milliseconds.
+const SAVE_RETRY_PAUSE: i64 = 5_000
+/// The most source text that is broken down at once, in bytes. More would keep the window waiting.
+const MAX_READ_AT_ONCE: u64 = 400_000
+
+/// Something the reviewer asked for didn't happen.
+@derive(Eq, Show)
+pub enum WorkspaceError {
+    Git { error: repo.GitError }
+    Store { error: store.StoreError }
+    Demo
+    Transition { error: domain.InvalidTransition }
+    ConsentNeeded
+    NothingOpen
+    SourceMissing
+    UnknownFinding
+    InvalidNote
+    InvalidTitle
+}
+
+/// The problem in words. They are safe to log: they hold no path, title or source text.
+pub fn WorkspaceError.message(problem: WorkspaceError) -> str {
+    match problem {
+        .Git(error) => error.message()
+        .Store(error) => error.message()
+        .Demo => "the demo repository could not be built"
+        .Transition(error) => "a review that is ${error.from_status.as_str()} can't take the step ${error.event.name()}"
+        .ConsentNeeded => "this provider would send code to another machine, and Docket can't ask you yet"
+        .NothingOpen => "no review is open"
+        .SourceMissing => "the source of this review is no longer available"
+        .UnknownFinding => "the finding is not in this review"
+        .InvalidNote => "the note is longer than 4000 characters, or holds a control character"
+        .InvalidTitle => "the change has no title Docket can show"
+    }
+}
+
+priv fn stored<T>(move result: Result<T, store.StoreError>) -> T fails { WorkspaceError } {
+    match move result {
+        .Ok(value) => value
+        .Err(error) => fail .Store(error)
+    }
+}
+
+priv fn read<T>(move result: Result<T, repo.GitError>) -> T fails { WorkspaceError } {
+    match move result {
+        .Ok(value) => value
+        .Err(error) => fail .Git(error)
+    }
+}
+
+priv fn step(status: domain.ReviewStatus, event: domain.ReviewEvent) -> domain.ReviewStatus fails { WorkspaceError } {
+    match (try status.after(event)) {
+        .Ok(next) => next
+        .Err(error) => fail .Transition(error)
+    }
+}
+
+/// The application core: the store, the provider, and at most one open review.
+pub linear struct Workspace {
+    priv folder: str
+    priv store: store.Store
+    priv provider: analysis.Provider
+    /// None or one.
+    open: Vec<OpenReview>
+    /// The session of the open review's run, if there is one.
+    priv sessions: Vec<analysis.Session>
+    /// Cancelled sessions whose processes still have time to leave.
+    priv retired: Vec<analysis.Session>
+    priv readings: u64
+    log: Vec<LogEntry>
+}
+
+/// A change whose breakdown somebody has to make.
+pub struct ReadingRequest { pub number: u64, pub change: repo.LoadedSnapshot }
+
+priv fn entry(kind: store.AuditKind, now: domain.UnixMillis) -> store.AuditEntry {
+    store.AuditEntry { kind: kind, subject: .None, recorded_at: now }
+}
+
+priv fn entry_about(kind: store.AuditKind, subject: view str, now: domain.UnixMillis) -> store.AuditEntry {
+    store.AuditEntry { kind: kind, subject: .Some(subject.to_owned()), recorded_at: now }
+}
+
+/// Logs an audit event. Only identifiers and event names go to the log.
+priv fn Workspace.log_audit(mut ws: Workspace, review_id: domain.ReviewId, audit: store.AuditEntry) {
+    let line = LogEntry.new(.Info, audit.kind.as_str()).text("review_id", review_id.as_str().to_owned())
+    if audit.subject is .Some(subject) { line = line.text("subject", subject) }
+    ws.log.push(move line)
+}
+
+priv fn Workspace.log_duration(mut ws: Workspace, event: str, start_ns: u64) needs { std.sys.Clock } {
+    let elapsed = std.sys.Clock.now() - start_ns
+    ws.log.push(LogEntry.new(.Info, event).number("duration_ms", (elapsed / 1_000_000).to_i64()))
+}
+
+/// Opens the data in `folder`, which holds one database.
+pub fn Workspace.open(folder: str, provider: analysis.Provider) -> Workspace needs { store.Sqlite, std.sys.Fs } fails { WorkspaceError } {
+    match move (try store.Store.open(folder)) {
+        .Ok(opened) => Workspace {
+            folder: folder.clone()
+            store: move opened
+            provider: provider.clone()
+            open: []
+            sessions: Vec.new_linear<analysis.Session>()
+            retired: Vec.new_linear<analysis.Session>()
+            readings: 0
+            log: []
+        }
+        .Err(error) => fail .Store(error)
+    }
+}
+
+/// Ends everything at once, and gives up the database.
+pub fn Workspace.shut(move ws: Workspace) needs { store.Sqlite, std.sys.Process } {
+    let Workspace { store, sessions, retired, .. } = move ws
+    sessions.drain_with(|move session| session.close())
+    retired.drain_with(|move session| session.close())
+    store.close()
+}
+
+pub fn Workspace.is_open(ws: Workspace) -> bool { !ws.open.is_empty() }
+
+/// The open review.
+fn Workspace.current(ws: Workspace) -> Option<view OpenReview> from { ws } { ws.open.get_view(0) }
+
+/// Whether a run is in progress, so that [[Workspace.poll]] is worth calling often.
+pub fn Workspace.is_analyzing(ws: Workspace) -> bool { !ws.open.is_empty() && !ws.open[0].active.is_empty() }
+
+/// Whether anything can happen without the reviewer: a run, or a process that is still leaving.
+pub fn Workspace.is_busy(ws: Workspace) -> bool { ws.is_analyzing() || !ws.retired.is_empty_linear() }
+
+/// What has been logged since the last call.
+pub fn Workspace.take_log(mut ws: Workspace) -> Vec<LogEntry> { std.mem.replace(mut ws.log, []) }
+
+/// The reviews that can be read, and how many can't.
+pub struct ReviewList { pub readable: Vec<store.ReviewSummary>, pub damaged: u64 }
+
+/// Every review, the most recent first. Damaged ones are counted, not hidden.
+fn Workspace.reviews(mut ws: Workspace) -> ReviewList needs { store.Sqlite } fails { WorkspaceError } {
+    let list = ReviewList { readable: [], damaged: 0 }
+    for summary in stored(try ws.store.list_reviews())? {
+        match summary {
+            .Ok(readable) => list.readable.push(readable.clone())
+            .Err(error) => {
+                list.damaged += 1
+                ws.log.push(LogEntry.new(.Warn, "review.damaged").text("error", error.message()))
+            }
+        }
+    }
+    list
+}
+
+/// Opens the synthetic pull request that comes with Docket, building it the first time.
+fn Workspace.open_demo(mut ws: Workspace, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let demo = "${ws.folder}/demo"
+    // Git creates the folders above a repository, but not for its owner alone.
+    if !(std.sys.Fs.exists(demo) ?? false) && (try std.sys.Fs.create_dir_mode(demo, 0o700)).is_err() { fail .Demo }
+    let repository = "$demo/project-atlas.git"
+    if (try fixtures.auth_regression.build(repository)).is_err() { fail .Demo }
+    let .Ok(title) = try domain.Title.new("Let updateProject change the description") else { fail .InvalidTitle }
+    ws.review_change(NewReview {
+        title: move title
+        repository: move repository
+        target: fixtures.auth_regression.BASE_BRANCH
+        head: fixtures.auth_regression.HEAD_BRANCH
+    }, now)?
+}
+
+/// Opens the review of a change, creating it if there is none yet.
+fn Workspace.review_change(mut ws: Workspace, new: NewReview, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let repository = read(try repo.Repository.open(new.repository))?
+    let identity = repository.reference().identity
+    let digest = domain.ContentDigest.of_fields([identity.as_str().to_owned(), new.target.clone(), new.head.clone()])
+    let id = domain.ReviewId.from_digest("review", digest)
+    match (try ws.open_review(id, now)) {
+        .Ok(_) => return
+        .Err(.Store(.UnknownReview)) => {}
+        .Err(error) => fail error
+    }
+    let start = std.sys.Clock.now()
+    let change = read(try repository.snapshot(new.target, new.head, now))?
+    ws.log_duration("git.snapshot", start)
+    let review = store.ReviewRecord {
+        id: move id
+        title: new.title.clone()
+        repository_path: repository.root()
+        target_ref: new.target.clone()
+        head_ref: new.head.clone()
+        status: step(.Draft, .InputsLocked)?
+        created_at: now
+        updated_at: now
+    }
+    let audit = entry_about(.ReviewOpened, change.snapshot.head.as_str(), now)
+    stored(try ws.store.create_review(review, change.snapshot, audit))?
+    ws.log_audit(review.id, audit)
+    ws.close_review(now)
+    ws.put(OpenReview {
+        review: move review
+        change: move change
+        has_sources: true
+        reading: .Underway
+        reading_number: 0
+        runs: []
+        active: []
+        decisions: []
+        audit: [audit]
+    })
+}
+
+/// Makes `review` the open one, and reads its change if that is quick.
+priv fn Workspace.put(mut ws: Workspace, move review: OpenReview) needs { semantic.Grammars } {
+    ws.open.clear()
+    ws.open.push(move review)
+    ws.start_reading()
+}
+
+priv fn Workspace.start_reading(mut ws: Workspace) needs { semantic.Grammars } {
+    ws.readings += 1
+    ws.open[0].reading_number = ws.readings
+    if !ws.open[0].has_sources {
+        ws.open[0].reading = .Impossible
+        return
+    }
+    ws.open[0].reading = .Underway
+    let size: u64 = 0
+    for (_, source) in ws.open[0].change.sources.entries() { size += source.bytes().len() }
+    if size <= MAX_READ_AT_ONCE { ws.finish_reading() }
+}
+
+/// Opens a stored review: reads its source again, ends a run that a crash cut short, and notices
+/// whether the branch has moved.
+fn Workspace.open_review(mut ws: Workspace, id: domain.ReviewId, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let found = stored(try ws.store.load_review(id))?
+    ws.close_review(now)
+    let change = repo.LoadedSnapshot { snapshot: found.snapshot.clone(), sources: Map.new() }
+    let has_sources = false
+    let repository = try repo.Repository.open(found.review.repository_path)
+    if repository is .Ok(readable) {
+        let start = std.sys.Clock.now()
+        let loaded = try readable.snapshot_between(found.snapshot.base, found.snapshot.head, now)
+        ws.log_duration("git.snapshot", start)
+        // The commits' content can't differ, but the manifest could if Git's rename detection did,
+        // and anchors are checked against the manifest.
+        if move loaded is .Ok(again) && again.snapshot.files == found.snapshot.files {
+            change.sources = again.sources.clone()
+            has_sources = true
+        }
+    }
+    ws.put(OpenReview {
+        review: found.review.clone()
+        change: move change
+        has_sources: has_sources
+        reading: .Underway
+        reading_number: 0
+        runs: found.runs.clone()
+        active: []
+        decisions: found.decisions.clone()
+        audit: found.audit.clone()
+    })
+    ws.recover_interrupted_run(now)?
+    if repository is .Ok(readable) { ws.notice_moved_head(readable, now)? }
+}
+
+/// Closes the open review. A run in progress is recorded as interrupted when it is reopened.
+fn Workspace.close_review(mut ws: Workspace, now: domain.UnixMillis) needs { std.sys.Process } {
+    ws.retire_session(now)
+    ws.open.clear()
+}
+
+/// Asks the provider to stop, and leaves its process a little time to do so.
+priv fn Workspace.retire_session(mut ws: Workspace, now: domain.UnixMillis) needs { std.sys.Process } {
+    loop {
+        match move (try ws.sessions.pop_linear()) {
+            .Ok(session) => {
+                session.cancel(now)
+                ws.retired.push_linear(move session)
+            }
+            .Err(_) => break
+        }
+    }
+}
+
+priv fn Workspace.reap(mut ws: Workspace, now: domain.UnixMillis) needs { std.sys.Process } {
+    let leaving = Vec.new_linear<analysis.Session>()
+    loop {
+        match move (try ws.retired.pop_linear()) {
+            .Ok(session) => if session.is_leaving(now) { leaving.push_linear(move session) } else { session.close() }
+            .Err(_) => break
+        }
+    }
+    let empty = std.mem.replace(mut ws.retired, move leaving)
+    empty.drain_with(|move session| session.close())
+}
+
+/// Applies a lifecycle event that changes nothing but the status.
+priv fn Workspace.advance(mut ws: Workspace, event: domain.ReviewEvent, audit: store.AuditEntry) needs { store.Sqlite } fails { WorkspaceError } {
+    if ws.open.is_empty() { fail .NothingOpen }
+    let id = ws.open[0].review.id.clone()
+    let status = step(ws.open[0].review.status, event)?
+    stored(try ws.store.set_review_status(id, status, audit))?
+    ws.open[0].review.status = status
+    ws.noted(audit)
+}
+
+/// Takes an audit event that is in the store into the log and the open review.
+priv fn Workspace.noted(mut ws: Workspace, audit: store.AuditEntry) {
+    let id = ws.open[0].review.id.clone()
+    ws.log_audit(id, audit)
+    ws.open[0].audit.push(audit.clone())
+}
+
+priv fn Workspace.recover_interrupted_run(mut ws: Workspace, now: domain.UnixMillis) needs { store.Sqlite } fails { WorkspaceError } {
+    let .Some(position) = ws.open[0].runs.find_index(|record| record.run.status == .Running) else { return }
+    let record = ws.open[0].runs[position].clone()
+    ws.finish(record, failure(.Interrupted, "Docket closed while this analysis was running.")?, .AnalysisInterrupted, now)?
+    // The finished record is at the end now.
+    let _ = ws.open[0].runs.try_remove(position)
+}
+
+priv fn Workspace.notice_moved_head(mut ws: Workspace, repository: repo.Repository, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Process, std.sys.Env }
+    fails { WorkspaceError } {
+    // A deleted branch leaves the review as it is.
+    let .Ok(head) = try repository.resolve_commit(ws.open[0].review.head_ref) else { return }
+    let status = ws.open[0].review.status
+    if head == ws.open[0].change.snapshot.head || status is .Stale | .NeedsRebase { return }
+    let is_newer = read(try repository.is_ancestor(ws.open[0].change.snapshot.base, head))?
+    if is_newer {
+        ws.advance(.HeadMoved, entry_about(.HeadMoved, head.as_str(), now))?
+    } else {
+        ws.advance(.BaseDiverged, entry_about(.BaseDiverged, head.as_str(), now))?
+    }
+}
+
+/// Looks whether the branch of the open review has moved.
+fn Workspace.check_for_updates(mut ws: Workspace, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { WorkspaceError } {
+    if ws.open.is_empty() { fail .NothingOpen }
+    let repository = read(try repo.Repository.open(ws.open[0].review.repository_path))?
+    ws.notice_moved_head(repository, now)?
+}
+
+/// Moves an outdated review to the branch's current commit. Decisions stay; the older snapshot's
+/// runs no longer apply and are not shown.
+fn Workspace.load_new_version(mut ws: Workspace, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    ws.cancel_analysis(now)?
+    let review = ws.open[0].review.clone()
+    let status = step(review.status, .InputsLocked)?
+    let repository = read(try repo.Repository.open(review.repository_path))?
+    let start = std.sys.Clock.now()
+    let change = read(try repository.snapshot(review.target_ref, review.head_ref, now))?
+    ws.log_duration("git.snapshot", start)
+    let audit = entry_about(.InputsLocked, change.snapshot.head.as_str(), now)
+    stored(try ws.store.replace_snapshot(review.id, change.snapshot, status, audit))?
+    ws.open[0].review.status = status
+    ws.open[0].change = move change
+    ws.open[0].has_sources = true
+    ws.open[0].runs.clear()
+    ws.noted(audit)
+    ws.start_reading()
+}
+
+fn Workspace.start_analysis(mut ws: Workspace, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Process, std.sys.Env }
+    fails { WorkspaceError } {
+    if ws.provider.sends_code_elsewhere { fail .ConsentNeeded }
+    if ws.open.is_empty() { fail .NothingOpen }
+    let status = step(ws.open[0].review.status, .AnalysisStarted)?
+    if !ws.open[0].has_sources { fail .SourceMissing }
+    let review_id = ws.open[0].review.id.clone()
+    // The log only grows, so its length makes this unique within the review.
+    let digest = domain.ContentDigest.of_fields([review_id.as_str().to_owned(), "${ws.open[0].audit.len()}", "${now.value}"])
+    let run = domain.AnalysisRun {
+        id: domain.RunId.from_digest("run", digest)
+        review_id: review_id.clone()
+        base: ws.open[0].change.snapshot.base.clone()
+        head: ws.open[0].change.snapshot.head.clone()
+        provider: .None
+        status: .Running
+        started_at: now
+        finished_at: .None
+    }
+    let audit = entry_about(.AnalysisStarted, run.id.as_str(), now)
+    stored(try ws.store.start_run(run, status, audit))?
+    let session = ws.provider.start(ws.open[0].change, review_id, run.id, now)
+    ws.sessions.push_linear(move session)
+    let intake = analysis.RunIntake.new(review_id, run.id, ws.open[0].change.snapshot)
+    ws.open[0].active.push(ActiveRun {
+        record: store.RunRecord { run: move run, evidence: [], findings: [], surfaces: [] }
+        intake: move intake
+        progress: .None
+        heard_at: now.value
+        ending: .None
+    })
+    ws.open[0].review.status = status
+    ws.noted(audit)
+}
+
+/// Stops the run at once, whether or not the provider reacts.
+fn Workspace.cancel_analysis(mut ws: Workspace, now: domain.UnixMillis) needs { store.Sqlite, std.sys.Process } fails { WorkspaceError } {
+    if ws.open.is_empty() { fail .NothingOpen }
+    if ws.open[0].active.try_pop() is .Some(active) { ws.end(move active, .Cancelled, now)? }
+}
+
+/// Takes in what the provider has sent. Returns whether anything changed.
+fn Workspace.poll(mut ws: Workspace, now: domain.UnixMillis) -> bool
+    needs { store.Sqlite, std.sys.Process, semantic.Grammars }
+    fails { WorkspaceError } {
+    ws.reap(now)
+    if ws.open.is_empty() { return false }
+    let .Some(active) = ws.open[0].active.try_pop() else { return false }
+    if active.ending is .Some(ending) {
+        if now.value < ending.retry_at {
+            ws.open[0].active.push(move active)
+            return false
+        }
+        let status = ending.status.clone()
+        ws.end(move active, move status, now)?
+        return true
+    }
+    match (try ws.listen(mut active, now)) {
+        .Ok(heard) => {
+            if heard.ending is .Some(status) {
+                ws.end(move active, status.clone(), now)?
+                return true
+            }
+            ws.open[0].active.push(move active)
+            heard.anything
+        }
+        // A message was taken in but not saved, so the rest of the run would have a hole.
+        .Err(error) => {
+            ws.end(move active, failure(.Internal, "Docket could not save what the provider sent.")?, now)?
+            fail error
+        }
+    }
+}
+
+/// Whether messages arrived, and how the run ended if it did.
+priv struct Heard { anything: bool, ending: Option<domain.RunStatus> }
+
+priv fn Workspace.listen(mut ws: Workspace, mut active: ActiveRun, now: domain.UnixMillis) -> Heard
+    needs { store.Sqlite, std.sys.Process, semantic.Grammars }
+    fails { WorkspaceError } {
+    let events: Vec<analysis.SessionEvent> = []
+    for i in 0..ws.sessions.len_linear() { events.append_move(ws.sessions[i].poll(ws.open[0].change, now)) }
+    if !events.is_empty() { active.heard_at = now.value }
+    for event in events {
+        let ending: Option<domain.RunStatus> = match event {
+            .Message(bytes) => ws.take_in(mut active, bytes, now)?
+            .Closed(category) => .Some(failure(category, "The provider stopped before it finished.")?)
+        }
+        if ending.is_some() { return Heard { anything: true, ending: move ending } }
+    }
+    let ending: Option<domain.RunStatus> = .None
+    if now.value - active.heard_at >= SILENCE_LIMIT {
+        ending = .Some(failure(.Timeout, "The provider stopped answering.")?)
+    } else if now.value - active.record.run.started_at.value >= RUN_LIMIT {
+        ending = .Some(failure(.Timeout, "The analysis took too long.")?)
+    }
+    Heard { anything: !events.is_empty(), ending: move ending }
+}
+
+/// Stops the provider and ends the run. If that can't be saved, the run stays, so that
+/// [[Workspace.poll]] tries again.
+priv fn Workspace.end(mut ws: Workspace, move active: ActiveRun, move status: domain.RunStatus, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Process }
+    fails { WorkspaceError } {
+    ws.retire_session(now)
+    let kind: store.AuditKind = match status {
+        .Completed(_) => .AnalysisCompleted
+        .Cancelled => .AnalysisCancelled
+        _ => .AnalysisFailed
+    }
+    if (try ws.finish(active.record, status, kind, now)) is .Err(error) {
+        // What the run itself came to counts, and not a later attempt to cancel it.
+        let first = if active.ending is .Some(ending) { ending.status.clone() } else { status.clone() }
+        active.ending = .Some(Ending { status: move first, retry_at: now.value + SAVE_RETRY_PAUSE })
+        ws.open[0].active.push(move active)
+        fail error
+    }
+}
+
+/// Records that Docket refused something, without what it was.
+priv fn Workspace.refuse(mut ws: Workspace, kind: store.AuditKind, run_id: domain.RunId, reason: str, now: domain.UnixMillis)
+    needs { store.Sqlite }
+    fails { WorkspaceError } {
+    let audit = entry_about(kind, run_id.as_str(), now)
+    stored(try ws.store.audit(ws.open[0].review.id, audit))?
+    ws.noted(audit)
+    ws.log.push(LogEntry.new(.Warn, kind.as_str()).text("run_id", run_id.as_str().to_owned()).text("reason", reason))
+}
+
+/// Checks and stores one message. Returns the run's status if the message ends it.
+priv fn Workspace.take_in(mut ws: Workspace, mut active: ActiveRun, message: [u8], now: domain.UnixMillis) -> Option<domain.RunStatus>
+    needs { store.Sqlite }
+    fails { WorkspaceError } {
+    let taken = match move (try active.intake.accept(message, ws.open[0].change, now)) {
+        .Ok(step) => step
+        .Err(violation) => {
+            let reason = violation.message()
+            ws.log.push(LogEntry.new(.Warn, "provider.violation").text("violation", reason))
+            return .Some(failure(.Protocol, "The provider sent something Docket can't use: $reason.")?)
+        }
+    }
+    let run_id = active.record.run.id.clone()
+    match move taken {
+        .Nothing => {}
+        .Started(provider) => active.record.run.provider = .Some(move provider)
+        .Progress(progress) => active.progress = .Some(progress)
+        .Evidence(evidence) => {
+            stored(try ws.store.add_evidence(run_id, evidence))?
+            active.record.evidence.push(move evidence)
+        }
+        .EvidenceRejected(reason) => ws.refuse(.EvidenceRejected, run_id, reason.message(), now)?
+        .Finding(finding) => {
+            stored(try ws.store.add_finding(finding))?
+            active.record.findings.push(move finding)
+        }
+        .Surface(proposed) => {
+            let content: store.SurfaceContent = match proposed.document {
+                .Ok(document) => .Accepted { document: document.clone() }
+                .Err(reason) => {
+                    ws.refuse(.SurfaceRejected, run_id, class_of(reason), now)?
+                    .Rejected { reason: reason.message() }
+                }
+            }
+            let surface = store.StoredSurface { id: proposed.id.clone(), content: move content }
+            stored(try ws.store.add_surface(run_id, surface))?
+            active.record.surfaces.push(move surface)
+        }
+        .Finished(status) => return .Some(move status)
+    }
+    .None
+}
+
+/// Ends a run and moves the review on accordingly.
+priv fn Workspace.finish(mut ws: Workspace, record: store.RunRecord, status: domain.RunStatus, kind: store.AuditKind, now: domain.UnixMillis)
+    needs { store.Sqlite }
+    fails { WorkspaceError } {
+    let event: domain.ReviewEvent = match status {
+        .Completed(_) => .AnalysisSucceeded
+        .Cancelled => .AnalysisCancelled
+        _ => .AnalysisFailed
+    }
+    // An outdated review stays outdated, however its run ends.
+    let before = ws.open[0].review.status
+    let after = if before is .Stale | .NeedsRebase { before } else { step(before, event)? }
+    let finished = record.clone()
+    finished.run.status = status.clone()
+    finished.run.finished_at = .Some(now)
+    let audit = entry_about(kind, finished.run.id.as_str(), now)
+    stored(try ws.store.finish_run(store.RunOutcome { run: finished.run.clone(), review_status: after }, audit))?
+    ws.log.push(
+        LogEntry.new(.Info, "analysis.summary")
+            .text("run_id", finished.run.id.as_str().to_owned())
+            .number("duration_ms", now.value - finished.run.started_at.value)
+            .number("evidence", finished.evidence.len().to_i64())
+            .number("findings", finished.findings.len().to_i64())
+            .number("panels", finished.surfaces.len().to_i64()),
+    )
+    ws.open[0].review.status = after
+    ws.open[0].runs.push(move finished)
+    ws.noted(audit)
+}
+
+/// Records a decision or a note on a finding.
+fn Workspace.decide(mut ws: Workspace, finding_id: domain.FindingId, action: domain.DecisionAction, rationale: Option<domain.Prose>, now: domain.UnixMillis)
+    needs { store.Sqlite }
+    fails { WorkspaceError } {
+    if ws.open.is_empty() { fail .NothingOpen }
+    let .Some(finding) = ws.open[0].finding(finding_id) else { fail .UnknownFinding }
+    let review_id = ws.open[0].review.id.clone()
+    let status = step(ws.open[0].review.status, .DecisionRecorded)?
+    let digest = domain.ContentDigest.of_fields([
+        review_id.as_str().to_owned(),
+        "${ws.open[0].decisions.len()}",
+        finding_id.as_str().to_owned(),
+        "${now.value}",
+    ])
+    let decision = domain.ReviewDecision {
+        id: domain.DecisionId.from_digest("decision", digest)
+        review_id: move review_id
+        finding_id: finding_id.clone()
+        run_id: finding.run_id.clone()
+        finding_revision: finding.revision()
+        action: action
+        rationale: rationale.clone()
+        prior: ws.open[0].disposition(finding_id)
+        decided_at: now
+    }
+    let kind: store.AuditKind = if action is .SetDisposition(_) { .DecisionCommitted } else { .NoteAdded }
+    let audit = entry_about(kind, decision.id.as_str(), now)
+    stored(try ws.store.add_decision(decision, status, audit))?
+    ws.open[0].review.status = status
+    ws.open[0].decisions.push(move decision)
+    ws.noted(audit)
+}
+
+/// Notes that the reviewer looked at a prepared comment. Nothing is sent anywhere.
+fn Workspace.record_comment_preview(mut ws: Workspace, finding_id: domain.FindingId, now: domain.UnixMillis) needs { store.Sqlite } fails { WorkspaceError } {
+    if ws.open.is_empty() { fail .NothingOpen }
+    let audit = entry_about(.CommentPreviewed, finding_id.as_str(), now)
+    stored(try ws.store.audit(ws.open[0].review.id, audit))?
+    ws.noted(audit)
+}
+
+fn Workspace.complete(mut ws: Workspace, now: domain.UnixMillis) needs { store.Sqlite } fails { WorkspaceError } {
+    ws.advance(.Completed, entry(.ReviewCompleted, now))?
+}
+
+fn Workspace.reopen(mut ws: Workspace, now: domain.UnixMillis) needs { store.Sqlite } fails { WorkspaceError } {
+    ws.advance(.Reopened, entry(.ReviewReopened, now))?
+}
+
+/// Deletes a review and its whole history from this machine.
+fn Workspace.delete_review(mut ws: Workspace, id: domain.ReviewId, now: domain.UnixMillis) needs { store.Sqlite, std.sys.Process } fails { WorkspaceError } {
+    if !ws.open.is_empty() && ws.open[0].review.id == id { ws.close_review(now) }
+    stored(try ws.store.delete_review(id))?
+    ws.log.push(LogEntry.new(.Info, "review.delete").text("review_id", id.as_str().to_owned()))
+}
+
+/// Makes the breakdown of the open review now, however long that takes.
+pub fn Workspace.finish_reading(mut ws: Workspace) needs { semantic.Grammars } {
+    if ws.open.is_empty() || !(ws.open[0].reading is .Underway) { return }
+    ws.open[0].reading = .Done(Breakdown.new(ws.open[0].change))
+}
+
+/// The change whose breakdown is still missing, for a thread that has the time.
+pub fn Workspace.reading_request(ws: Workspace) -> Option<ReadingRequest> {
+    if ws.open.is_empty() || !(ws.open[0].reading is .Underway) { return .None }
+    let change = repo.LoadedSnapshot { snapshot: ws.open[0].change.snapshot.clone(), sources: ws.open[0].change.sources.clone() }
+    .Some(ReadingRequest { number: ws.open[0].reading_number, change: move change })
+}
+
+/// Takes the breakdown that [[Workspace.reading_request]] asked for, unless the reviewer has gone
+/// on to something else. Returns whether it was taken.
+pub fn Workspace.accept_breakdown(mut ws: Workspace, number: u64, move breakdown: Breakdown) -> bool {
+    if ws.open.is_empty() || ws.open[0].reading_number != number || !(ws.open[0].reading is .Underway) { return false }
+    ws.open[0].reading = .Done(move breakdown)
+    true
+}
+
+priv fn failure(category: domain.FailureCategory, text: str) -> domain.RunStatus fails { WorkspaceError } {
+    let .Ok(message) = try domain.Prose.new(text) else { fail .InvalidTitle }
+    .Failed { category: category, message: move message, retryable: true }
+}
+
+/// A refused panel's problem without the names the provider chose, which could hold anything.
+priv fn class_of(error: surfaces.SurfaceError) -> str {
+    match error {
+        .TooLarge | .TooManyComponents | .TooDeep | .TooManyReferences => "over a limit"
+        .NotInCatalog | .BadShape => "not in the catalog"
+        .DuplicateComponent(_) | .MissingComponent(_) | .ReusedComponent(_) | .UnusedComponent(_) => "not a tree"
+        .UnknownEvidence(_) | .UnknownFinding(_) => "unknown reference"
+    }
+}

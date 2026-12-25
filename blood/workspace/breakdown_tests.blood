@@ -217,6 +217,7 @@ test "a citation belongs to the smallest item it touches" {
 }
 
 /// A small generator, so that a failure can be repeated. Property tests can't run Git.
+@derive(Copy)
 struct Dice { state: u64 }
 
 fn Dice.roll(mut dice: Dice, sides: u64) -> u64 {

@@ -69,6 +69,21 @@ pub fn ReviewEvent.all() -> Vec<ReviewEvent> {
     ]
 }
 
+pub fn ReviewEvent.name(event: ReviewEvent) -> str {
+    match event {
+        .InputsLocked => "InputsLocked"
+        .AnalysisStarted => "AnalysisStarted"
+        .AnalysisSucceeded => "AnalysisSucceeded"
+        .AnalysisFailed => "AnalysisFailed"
+        .AnalysisCancelled => "AnalysisCancelled"
+        .DecisionRecorded => "DecisionRecorded"
+        .Completed => "Completed"
+        .Reopened => "Reopened"
+        .HeadMoved => "HeadMoved"
+        .BaseDiverged => "BaseDiverged"
+    }
+}
+
 /// The event can't happen in the review's current status.
 @derive(Copy, Eq, Show)
 pub struct InvalidTransition { pub from_status: ReviewStatus, pub event: ReviewEvent }

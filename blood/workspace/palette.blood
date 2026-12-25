@@ -1,0 +1,226 @@
+/// The command palette: everything that can be done from the current screen, and a search over it.
+/// It offers only what the screen itself offers, so it can't be a way around a check.
+namespace workspace
+
+/// The most items a palette lists. Typing reaches the others.
+const MOST_ITEMS: u64 = 100
+
+/// What choosing an item does.
+@derive(Eq, Show)
+pub enum PaletteAction {
+    Run(Command)
+    /// Put the cursor in the note field of the selected finding.
+    WriteNote
+    /// Switch between a unified and a split diff.
+    ToggleSplit
+    /// Show or hide the decision queue.
+    ToggleQueue
+}
+
+@derive(Eq, Show)
+pub struct PaletteItem {
+    pub group: str
+    pub title: str
+    pub detail: Option<str>
+    pub action: PaletteAction
+}
+
+/// The items that match a search, best first. Items of one group are next to each other.
+@derive(Eq, Show)
+pub struct PaletteResults {
+    pub items: Vec<PaletteItem>
+    /// How many more match than are listed.
+    pub hidden: u64
+}
+
+/// A matching item, by its position in the unsearched list.
+@derive(Copy)
+priv struct Scored { item: u64, score: u64 }
+
+priv struct ScoredGroup { name: str, best: u64, members: Vec<Scored> }
+
+pub fn PaletteResults.search(screen: Screen, queue: Queue, query: str) -> PaletteResults {
+    let words: Vec<Vec<std.text.Char>> = []
+    for word in std.text.split_whitespace(query) { words.push(Letters.new(word).letters.clone()) }
+    let all = items(screen, queue)
+    let groups: Vec<ScoredGroup> = []
+    for i in 0..all.len() {
+        let .Some(score) = score_of(all[i], words) else { continue }
+        let position = groups.find_index(|group| group.name == all[i].group) ?? groups.len()
+        if position == groups.len() { groups.push(ScoredGroup { name: all[i].group.clone(), best: score, members: [] }) }
+        if score > groups[position].best { groups[position].best = score }
+        groups[position].members.push(Scored { item: i, score: score })
+    }
+    // Both sorts are stable: equal matches stay in the order of the screen.
+    groups.sort_by(|a, b| b.best.cmp(a.best))
+    let found: Vec<PaletteItem> = []
+    for group in groups {
+        let members = group.members.clone()
+        members.sort_by(|a, b| b.score.cmp(a.score))
+        for member in members { found.push(all[member.item].clone()) }
+    }
+    let hidden = if found.len() > MOST_ITEMS { found.len() - MOST_ITEMS } else { 0 }
+    if hidden > 0 { found.truncate(MOST_ITEMS) }
+    PaletteResults { items: move found, hidden: hidden }
+}
+
+/// How well `item` matches: every word has to match its title, or else its detail or group.
+priv fn score_of(item: PaletteItem, words: [Vec<std.text.Char>]) -> Option<u64> {
+    if words.is_empty() { return .Some(0) }
+    let title = Letters.new(item.title)
+    let detail = Letters.new(if item.detail is .Some(text) { text.clone() } else { "" })
+    let group = Letters.new(item.group)
+    let total: u64 = 0
+    for word in words {
+        if title.score(word) is .Some(score) {
+            total += score + 1
+        } else if detail.contains(word) || group.contains(word) {
+            total += 1
+        } else {
+            return .None
+        }
+    }
+    .Some(total)
+}
+
+/// A text in lower case, with a note of where its words start.
+priv struct Letters { letters: Vec<std.text.Char>, starts: Vec<bool> }
+
+priv fn Letters.new(text: str) -> Letters {
+    let found = Letters { letters: [], starts: [] }
+    let previous: std.text.Char = ' '
+    for letter in text.chars() {
+        // A capital after a small letter starts a word, as in "updateProject".
+        let hump = std.text.lower_char(letter) != letter && std.text.upper_char(previous) != previous
+        found.starts.push(std.text.is_alphanumeric(letter) && (!std.text.is_alphanumeric(previous) || hump))
+        found.letters.push(std.text.lower_char(letter))
+        previous = letter
+    }
+    found
+}
+
+priv fn Letters.has_at(text: Letters, position: u64, word: [std.text.Char]) -> bool {
+    for i in 0..word.len() {
+        if text.letters[position + i] != word[i] { return false }
+    }
+    true
+}
+
+priv fn Letters.contains(text: Letters, word: [std.text.Char]) -> bool {
+    if word.len() > text.letters.len() { return false }
+    for position in 0..text.letters.len() - word.len() + 1 {
+        if text.has_at(position, word) { return true }
+    }
+    false
+}
+
+/// From best to worst: the text starts with the word, one of its words does, it contains the word,
+/// or the word is made of beginnings of its words, as "anag" is of "Analyze again".
+priv fn Letters.score(text: Letters, word: [std.text.Char]) -> Option<u64> {
+    if word.len() > text.letters.len() { return .None }
+    let best: u64 = 0
+    for position in 0..text.letters.len() - word.len() + 1 {
+        if !text.has_at(position, word) { continue }
+        let score: u64 = if position == 0 { 4 } else if position < text.starts.len() && text.starts[position] { 3 } else { 2 }
+        if score > best { best = score }
+    }
+    if best > 0 { return .Some(best) }
+    if text.matches_beginnings(word) { .Some(1) } else { .None }
+}
+
+priv fn Letters.matches_beginnings(text: Letters, word: [std.text.Char]) -> bool {
+    // Whether the part of `word` read so far can end just before each position.
+    let ends: Vec<bool> = Vec.filled(text.letters.len() + 1, false)
+    for i in 0..word.len() {
+        let next: Vec<bool> = Vec.filled(ends.len(), false)
+        // Whether it can end at or before the position, so that a later word may continue it.
+        let reachable = i == 0
+        for position in 0..text.letters.len() {
+            let continues = ends[position]
+            reachable = reachable || continues
+            if text.letters[position] == word[i] && (continues || (text.starts[position] && reachable)) { next[position + 1] = true }
+        }
+        ends = move next
+    }
+    ends.contains(true)
+}
+
+priv fn items(screen: Screen, queue: Queue) -> Vec<PaletteItem> {
+    match screen {
+        .Inbox(inbox) => inbox_items(inbox)
+        .Review(review) => {
+            let found = review_items(review)
+            for row in queue.rows() {
+                if !row.current { found.push(run("Reviews", row.title, .Some(row.repository.clone()), .OpenReview(row.id.clone()))) }
+            }
+            found
+        }
+    }
+}
+
+priv fn run(group: str, title: str, detail: Option<str>, command: Command) -> PaletteItem {
+    PaletteItem { group: group.clone(), title: title.clone(), detail: detail.clone(), action: .Run(command.clone()) }
+}
+
+/// An item that only the user interface can carry out.
+priv fn local(group: str, title: str, action: PaletteAction) -> PaletteItem {
+    PaletteItem { group: group.clone(), title: title.clone(), detail: .None, action: action.clone() }
+}
+
+priv fn toggle_queue() -> PaletteItem { local("View", "Show or hide the decision queue", .ToggleQueue) }
+
+priv fn inbox_items(inbox: InboxScreen) -> Vec<PaletteItem> {
+    let found: Vec<PaletteItem> = []
+    for review in inbox.reviews {
+        found.push(run("Reviews", review.title, .Some("${review.repository} · ${review.status}"), .OpenReview(review.id.clone())))
+    }
+    found.push(run("Actions", "Open the demo review", .None, .OpenDemo))
+    for review in inbox.reviews {
+        // This only asks. The answer is given in the inbox.
+        if review.selected { found.push(run("Actions", "Delete the selected review…", .Some(review.title.clone()), .AskToDelete)) }
+    }
+    found.push(toggle_queue())
+    found
+}
+
+priv fn review_items(review: ReviewScreen) -> Vec<PaletteItem> {
+    let found: Vec<PaletteItem> = []
+    for action in review.actions { found.push(run("Review", action.label, .None, action.command)) }
+    found.push(run("Review", "Back to all reviews", .None, .CloseReview))
+    if review.finding is .Some(finding) {
+        let selected = "Selected finding"
+        for judgement in review.judgements { found.push(run(selected, judgement.label, .None, judgement.command)) }
+        if !finding.evidence.is_empty() { found.push(run(selected, "Show evidence", .None, .GoToFirstEvidence)) }
+        found.push(local(selected, "Write a note", .WriteNote))
+        found.push(
+            if review.comment.is_some() {
+                run(selected, "Close comment", .None, .CloseComment)
+            } else {
+                run(selected, "Preview comment", .None, .PreviewComment)
+            },
+        )
+    }
+    found.push(match review.view {
+        .Breakdown => run("View", "Show the diff", .None, .ShowDiff)
+        .Diff => run("View", "Show the breakdown", .None, .ShowBreakdown)
+    })
+    for tab in REVIEW_TABS { found.push(run("View", "Show ${tab.label().lower()}", .None, .ShowTab(tab))) }
+    if review.view == .Diff { found.push(local("View", "Switch between split and unified diff", .ToggleSplit)) }
+    found.push(toggle_queue())
+    for finding in review.findings {
+        let disposition = if finding.disposition == .NeedsInvestigation { "needs investigation" } else { finding.disposition.as_str() }
+        found.push(run("Findings", finding.title, .Some("${finding.severity.as_str()} · $disposition"), .SelectFinding(finding.id.clone())))
+    }
+    if review.breakdown is .Ready { sections, .. } {
+        for group in sections {
+            // The files are listed below, so what is left of them would be there twice.
+            if group.section == .Other { continue }
+            for row in group.rows { found.push(run("Changes", row.name, .Some(row.what.clone()), .OpenItem(row.position))) }
+        }
+    }
+    for i in 0..review.files.len() {
+        let file = review.files[i]
+        found.push(run("Files", file.path, .Some("${file.change} · ${file.counts}"), .GoToFile(i)))
+    }
+    found
+}

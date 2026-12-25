@@ -1,0 +1,715 @@
+/// What a screen shows, as plain data. All repository and provider text passes through [[shown]]
+/// here, so no user interface has to remember to.
+namespace workspace
+
+/// The whole window.
+@derive(Eq, Show)
+pub enum Screen {
+    Inbox(InboxScreen)
+    Review(ReviewScreen)
+}
+
+/// A problem, with a reference that also appears in the log.
+@derive(Eq, Show)
+pub struct Notice { pub message: str, pub reference: str }
+
+@derive(Eq, Show)
+pub struct InboxScreen {
+    pub reviews: Vec<InboxRow>
+    /// Reviews that can't be read.
+    pub damaged: u64
+    /// The title of the review that is about to be deleted, if the reviewer confirms.
+    pub deleting: Option<str>
+    pub notice: Option<Notice>
+}
+
+@derive(Eq, Show)
+pub struct InboxRow {
+    pub id: domain.ReviewId
+    pub title: str
+    pub repository: str
+    pub status: str
+    pub detail: str
+    pub selected: bool
+}
+
+/// Something that can be done now, with its name.
+@derive(Eq, Show)
+pub struct NamedCommand { pub label: str, pub command: Command }
+
+@derive(Eq, Show)
+pub struct ReviewScreen {
+    pub title: str
+    pub breadcrumb: str
+    pub status: str
+    pub view: ReviewView
+    pub breakdown: BreakdownView
+    pub files: Vec<FileRow>
+    pub tab: ReviewTab
+    pub findings: Vec<FindingRow>
+    pub finding: Option<FindingCard>
+    pub panel: PanelView
+    pub summary: Vec<str>
+    pub activity: Vec<ActivityRow>
+    pub progress: Option<ProgressView>
+    /// Why the latest run has no results, or why the review needs attention.
+    pub warnings: Vec<str>
+    pub comment: Option<CommentPreview>
+    pub notice: Option<Notice>
+    /// What can be done with the review now, in order.
+    pub actions: Vec<NamedCommand>
+    /// How the selected finding can be judged now. Empty when it can't be.
+    pub judgements: Vec<NamedCommand>
+}
+
+/// What the change does, item by item.
+@derive(Eq, Show)
+pub enum BreakdownView {
+    /// It is still being read.
+    Reading
+    /// It can't be made. The findings and decisions are still there.
+    Impossible
+    /// `hidden` items are only in the diff.
+    Ready { sections: Vec<BreakdownSection>, hidden: u64 }
+}
+
+/// A section that has items.
+@derive(Eq, Show)
+pub struct BreakdownSection { pub section: Section, pub rows: Vec<BreakdownRow> }
+
+@derive(Eq, Show)
+pub struct BreakdownRow {
+    /// For [[Command.OpenItem]].
+    pub position: u64
+    pub name: str
+    pub what: str
+    pub effects: Vec<str>
+    pub location: str
+    /// What was found there.
+    pub findings: Vec<FindingRow>
+    pub selected: bool
+}
+
+@derive(Eq, Show)
+pub struct FileRow {
+    pub path: str
+    /// A word for what happened to the file.
+    pub change: str
+    pub counts: str
+    /// How many findings cite the file.
+    pub findings: u64
+    pub selected: bool
+}
+
+@derive(Eq, Show)
+pub struct FindingRow {
+    pub id: domain.FindingId
+    pub title: str
+    pub severity: domain.Severity
+    pub support: domain.Support
+    pub disposition: domain.Disposition
+    pub selected: bool
+}
+
+@derive(Eq, Show)
+pub struct FindingCard {
+    pub row: FindingRow
+    pub category: str
+    pub confidence: str
+    pub support_text: str
+    pub claim: str
+    pub hypothesis: Option<str>
+    pub suggested_verification: Option<str>
+    pub evidence: Vec<EvidenceCard>
+    pub source: str
+    /// The reviewer's decisions and notes, oldest first.
+    pub history: Vec<str>
+    /// The finding reads differently from when it was last judged.
+    pub changed_since_decision: bool
+}
+
+@derive(Eq, Show)
+pub struct EvidenceCard {
+    pub id: domain.EvidenceId
+    pub location: str
+    pub kind: str
+    pub match_text: str
+    pub exact: bool
+    pub note: Option<str>
+    /// The cited lines, unless the source is gone.
+    pub excerpt: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct ActivityRow { pub event: str, pub subject: Option<str> }
+
+@derive(Eq, Show)
+pub struct ProgressView { pub text: str, pub findings: u64 }
+
+/// The comment Docket would propose. There is no way to send it.
+@derive(Eq, Show)
+pub struct CommentPreview { pub target: str, pub body: str }
+
+/// The generated view.
+@derive(Eq, Show)
+pub enum PanelView {
+    /// The run proposed none.
+    Missing
+    /// `source` says who composed it.
+    Accepted { title: str, source: str, content: SurfaceView }
+    /// It was refused. The findings and the diff are the fallback.
+    Rejected { reason: str }
+}
+
+/// A panel's components, resolved against Docket's own records.
+@derive(Eq, Show)
+pub enum SurfaceView {
+    Heading(str)
+    Paragraph(str)
+    Reference(Link)
+    Badge { text: str, exact: bool }
+    Metric { label: str, value: str }
+    Stack(Vec<SurfaceView>)
+    Row(Vec<SurfaceView>)
+    Section { title: str, children: Vec<SurfaceView> }
+    /// Shown one below the other, under their labels.
+    Tabs(Vec<(str, SurfaceView)>)
+    Findings(Vec<FindingRow>)
+    Excerpt { location: str, text: Option<str> }
+    StatusList(Vec<StatusView>)
+    TestMatrix { columns: Vec<str>, rows: Vec<MatrixRowView> }
+    Action(NamedCommand)
+}
+
+@derive(Eq, Show)
+pub struct StatusView { pub label: str, pub status: surfaces.ItemStatus, pub link: Option<Link> }
+
+/// One row of a test matrix, with a cell for each column.
+@derive(Eq, Show)
+pub struct MatrixRowView { pub label: str, pub cells: Vec<MatrixCellView> }
+
+@derive(Eq, Show)
+pub struct MatrixCellView { pub status: surfaces.CoverageStatus, pub link: Option<Link> }
+
+/// A link to evidence.
+@derive(Eq, Show)
+pub struct Link { pub text: str, pub evidence: domain.EvidenceId }
+
+/// Untrusted text, with nothing in it hidden.
+fn shown(text: str) -> str { domain.reveal_hidden_characters(text) }
+
+priv fn shown_prose(text: Option<domain.Prose>) -> Option<str> {
+    if text is .Some(prose) { .Some(shown(prose.as_str())) } else { .None }
+}
+
+priv fn location(anchor: domain.CodeAnchor) -> str { lines_of(anchor.path, anchor.side, anchor.lines) }
+
+priv fn lines_of(path: domain.RepoPath, side: domain.Side, lines: domain.LineRange) -> str {
+    let range = if lines.line_count() == 1 { "${lines.start()}" } else { "${lines.start()}–${lines.end()}" }
+    let when = match side {
+        .Old => "before"
+        .New => "after"
+    }
+    "${shown(path.as_str())}:$range ($when)"
+}
+
+fn status_label(status: domain.ReviewStatus) -> str {
+    match status {
+        .Draft => "Draft"
+        .InputsLocked => "New"
+        .Analyzing => "Analyzing"
+        .ReadyForReview => "Ready for review"
+        .Reviewing => "Reviewing"
+        .Complete => "Completed"
+        .Failed => "Analysis failed"
+        .Cancelled => "Analysis cancelled"
+        .Stale => "Outdated"
+        .NeedsRebase => "Needs rebase"
+    }
+}
+
+priv fn change_label(file: domain.ChangedFile) -> str {
+    if file.binary { return "binary" }
+    match file.status {
+        .Added => "added"
+        .Deleted => "deleted"
+        .Renamed => "renamed"
+        .Copied => "copied"
+        .TypeChanged => "type changed"
+        .Modified => if file.whitespace_only { "whitespace only" } else { "modified" }
+    }
+}
+
+/// How many findings cite each file, by its position in the snapshot. A provider decides how many
+/// findings there are, so this looks everything up once instead of once for each file.
+priv fn findings_by_file(open: OpenReview) -> Vec<u64> {
+    let files = open.change.snapshot.files
+    let counts: Vec<u64> = Vec.filled(files.len(), 0)
+    let .Some(record) = open.shown_run() else { return counts }
+    let positions: Map<str, u64> = Map.new()
+    for i in 0..files.len() {
+        for side in SIDES {
+            if files[i].path(side) is .Some(path) { positions.insert("${side.as_str()}:${path.as_str()}", i) }
+        }
+    }
+    let cited: Map<str, u64> = Map.new()
+    for evidence in record.evidence {
+        let place = "${evidence.anchor.side.as_str()}:${evidence.anchor.path.as_str()}"
+        if positions.lookup(place) is .Some(position) { cited.insert(evidence.id.as_str().to_owned(), position) }
+    }
+    for finding in record.findings {
+        let counted: Vec<u64> = []
+        for id in finding.evidence_ids {
+            let .Some(position) = cited.lookup_str(id.as_str()) else { continue }
+            if counted.contains(position) { continue }
+            counted.push(position)
+            counts[position] += 1
+        }
+    }
+    counts
+}
+
+fn plural(count: u64, one: str, many: str) -> str { if count == 1 { "$count $one" } else { "$count $many" } }
+
+/// What to draw now.
+pub fn Model.screen(model: Model) -> Screen {
+    let .Some(open) = model.workspace.current() else { return .Inbox(model.inbox_screen()) }
+    .Review(model.review_screen(open))
+}
+
+priv fn Model.inbox_screen(model: Model) -> InboxScreen {
+    let rows: Vec<InboxRow> = []
+    let deleting: Option<str> = .None
+    for i in 0..model.reviews.len() {
+        let summary = model.reviews[i]
+        let undecided = summary.undecided_findings.len()
+        let waiting = if undecided == 0 { "nothing undecided" } else { "$undecided undecided" }
+        rows.push(InboxRow {
+            id: summary.review.id.clone()
+            title: shown(summary.review.title.as_str())
+            repository: shown(summary.repository_name)
+            status: status_label(summary.review.status)
+            detail: "${plural(summary.changed_files, "file", "files")} · $waiting"
+            selected: i == model.inbox_selection
+        })
+        if model.deleting is .Some(id) && id == summary.review.id { deleting = .Some(shown(summary.review.title.as_str())) }
+    }
+    InboxScreen { reviews: move rows, damaged: model.damaged_reviews, deleting: move deleting, notice: model.notice.clone() }
+}
+
+priv fn Model.review_screen(model: Model, open: OpenReview) -> ReviewScreen {
+    let snapshot = open.change.snapshot
+    let findings: Vec<FindingRow> = []
+    for finding in open.findings() { findings.push(model.finding_row(open, finding)) }
+    let selected: Option<domain.Finding> = if model.selected_finding is .Some(id) { open.finding(id) } else { .None }
+    let card: Option<FindingCard> = .None
+    let comment: Option<CommentPreview> = .None
+    if selected is .Some(finding) {
+        card = .Some(model.finding_card(open, finding))
+        if model.comment_open { comment = .Some(comment_on(open, finding)) }
+    }
+    let activity: Vec<ActivityRow> = []
+    for audit in open.audit {
+        let subject: Option<str> = if audit.subject is .Some(text) { .Some(shown(text)) } else { .None }
+        activity.push(ActivityRow { event: audit.kind.as_str(), subject: move subject })
+    }
+    activity.reverse()
+    let names = "${shown(open.review.target_ref)} ${snapshot.base.short()} → ${shown(open.review.head_ref)} ${snapshot.head.short()}"
+    ReviewScreen {
+        title: shown(open.review.title.as_str())
+        breadcrumb: "${shown(snapshot.repository.display_name.as_str())} · $names"
+        status: status_label(open.review.status)
+        view: model.view
+        breakdown: match open.reading {
+            .Underway => .Reading
+            .Impossible => .Impossible
+            .Done(breakdown) => model.breakdown(open, breakdown)
+        }
+        files: model.file_rows(open)
+        tab: model.tab
+        findings: move findings
+        finding: move card
+        panel: model.panel(open)
+        summary: summary_of(open)
+        activity: move activity
+        progress: progress_of(open)
+        warnings: warnings(open)
+        comment: move comment
+        notice: model.notice.clone()
+        actions: actions(open)
+        judgements: judgements(open, selected)
+    }
+}
+
+priv fn progress_of(open: OpenReview) -> Option<ProgressView> {
+    if open.active.is_empty() { return .None }
+    let text = "Starting the analysis"
+    if open.active[0].progress is .Some(progress) {
+        text = match progress.stage {
+            .ReadingDiff => "Reading the diff"
+            .CollectingEvidence => "Collecting evidence"
+            .Reviewing => "Reviewing"
+            .ComposingSurface => "Composing the panel"
+        }
+    }
+    .Some(ProgressView { text: move text, findings: open.active[0].record.findings.len() })
+}
+
+priv fn Model.breakdown(model: Model, open: OpenReview, breakdown: Breakdown) -> BreakdownView {
+    let found: Vec<Vec<FindingRow>> = []
+    for _ in 0..breakdown.items.len() { found.push([]) }
+    for finding in open.findings() {
+        if open.item_of(finding) is .Some(position) { found[position].push(model.finding_row(open, finding)) }
+    }
+    let sections: Vec<BreakdownSection> = []
+    for i in 0..breakdown.items.len() {
+        let item = breakdown.items[i]
+        let effects: Vec<str> = []
+        for effect in item.effects { effects.push(shown(effect)) }
+        let place = ""
+        if item.target() is .Some(target) {
+            place = if target.lines is .Some(lines) { lines_of(target.path, target.side, lines) } else { shown(target.path.as_str()) }
+        }
+        let row = BreakdownRow {
+            position: i
+            name: shown(item.name)
+            what: shown(item.what)
+            effects: move effects
+            location: move place
+            findings: std.mem.replace(mut found[i], [])
+            selected: model.selected_item == .Some(i)
+        }
+        if sections.is_empty() || sections[sections.len() - 1].section != item.section {
+            sections.push(BreakdownSection { section: item.section, rows: [] })
+        }
+        sections[sections.len() - 1].rows.push(move row)
+    }
+    .Ready { sections: move sections, hidden: breakdown.hidden }
+}
+
+priv fn Model.file_rows(model: Model, open: OpenReview) -> Vec<FileRow> {
+    let cited = findings_by_file(open)
+    let rows: Vec<FileRow> = []
+    for i in 0..open.change.snapshot.files.len() {
+        let file = open.change.snapshot.files[i]
+        let selected = false
+        if model.target is .Some(target) && file.path(target.side) is .Some(path) { selected = path == target.path }
+        rows.push(FileRow {
+            path: shown(file.display_path())
+            change: change_label(file)
+            counts: "+${file.additions} −${file.deletions}"
+            findings: cited[i]
+            selected: selected
+        })
+    }
+    rows
+}
+
+priv fn Model.finding_row(model: Model, open: OpenReview, finding: domain.Finding) -> FindingRow {
+    let selected = false
+    if model.selected_finding is .Some(id) { selected = id == finding.id }
+    FindingRow {
+        id: finding.id.clone()
+        title: shown(finding.title.as_str())
+        severity: finding.severity
+        support: finding.support
+        disposition: open.disposition(finding.id)
+        selected: selected
+    }
+}
+
+priv fn Model.finding_card(model: Model, open: OpenReview, finding: domain.Finding) -> FindingCard {
+    let evidence: Vec<EvidenceCard> = []
+    for id in finding.evidence_ids {
+        if open.evidence(id) is .Some(found) { evidence.push(evidence_card(open, found)) }
+    }
+    let history: Vec<str> = []
+    let changed = false
+    for decision in open.decisions_on(finding.id) {
+        let action = match decision.action {
+            .SetDisposition(disposition) => "Marked ${disposition.as_str()}"
+            .AddNote => "Note"
+        }
+        // The last judgement counts.
+        if decision.action is .SetDisposition(_) { changed = decision.finding_revision != finding.revision() }
+        history.push(if decision.rationale is .Some(rationale) { "$action: ${shown(rationale.as_str())}" } else { action })
+    }
+    FindingCard {
+        row: model.finding_row(open, finding)
+        category: finding.category.as_str()
+        confidence: "${finding.confidence.to_u64()}% by the provider's own estimate"
+        support_text: match finding.support {
+            .Linked => "Cites code in this change. The claim itself is unverified."
+            .Approximate => "Cites code, but not word for word. Check the lines yourself."
+            .Unsupported => "Unsupported suggestion: it cites nothing in this change."
+        }
+        claim: shown(finding.claim.as_str())
+        hypothesis: shown_prose(finding.hypothesis)
+        suggested_verification: shown_prose(finding.suggested_verification)
+        evidence: move evidence
+        source: if open.shown_run() is .Some(record) { source_of(record.run) } else { "" }
+        history: move history
+        changed_since_decision: changed
+    }
+}
+
+priv fn Model.panel(model: Model, open: OpenReview) -> PanelView {
+    let .Some(record) = open.shown_run() else { return .Missing }
+    if record.surfaces.is_empty() { return .Missing }
+    // The latest panel wins. More than one is unusual.
+    match record.surfaces[record.surfaces.len() - 1].content {
+        .Rejected(reason) => .Rejected { reason: shown(reason) }
+        .Accepted(document) => {
+            match (try model.surface(open, document, document.root)) {
+                .Ok(content) => .Accepted {
+                    title: shown(document.title.as_str())
+                    source: source_of(record.run)
+                    content: move content
+                }
+                .Err(_) => .Rejected { reason: "the stored panel is damaged" }
+            }
+        }
+    }
+}
+
+/// The document refers to something that isn't there, which validation rules out for a document
+/// that wasn't tampered with.
+@derive(Copy)
+priv struct DamagedPanel {}
+
+priv fn link_to(open: OpenReview, id: domain.EvidenceId) -> Link fails { DamagedPanel } {
+    let .Some(evidence) = open.evidence(id) else { fail DamagedPanel {} }
+    Link { text: location(evidence.anchor), evidence: id.clone() }
+}
+
+priv fn optional_link(open: OpenReview, id: Option<domain.EvidenceId>) -> Option<Link> {
+    let .Some(evidence) = id else { return .None }
+    (try link_to(open, evidence)).ok()
+}
+
+priv fn Model.surfaces_of(model: Model, open: OpenReview, document: surfaces.SurfaceDocument<domain.EvidenceId, domain.FindingId>, ids: [domain.ProviderRef]) -> Vec<SurfaceView>
+    fails { DamagedPanel } {
+    let views: Vec<SurfaceView> = []
+    for id in ids { views.push(model.surface(open, document, id)?) }
+    views
+}
+
+/// Resolves one component.
+priv fn Model.surface(model: Model, open: OpenReview, document: surfaces.SurfaceDocument<domain.EvidenceId, domain.FindingId>, id: domain.ProviderRef) -> SurfaceView
+    fails { DamagedPanel } {
+    let .Some(position) = document.components.find_index(|node| node.id == id) else { fail DamagedPanel {} }
+    match document.components[position].component {
+        .Heading { text } => .Heading(shown(text.as_str()))
+        .Paragraph { text } => .Paragraph(shown(text.as_str()))
+        .CodeReference { evidence } => .Reference(link_to(open, evidence)?)
+        .EvidenceBadge { evidence } => {
+            let .Some(cited) = open.evidence(evidence) else { fail DamagedPanel {} }
+            .Badge { text: match_text(cited.anchor.precision), exact: cited.anchor.precision == .Exact }
+        }
+        .Metric { label, value } => .Metric { label: shown(label.as_str()), value: shown(value.as_str()) }
+        .Stack { children } => .Stack(model.surfaces_of(open, document, children)?)
+        .Row { children } => .Row(model.surfaces_of(open, document, children)?)
+        .Section { title, children } => .Section {
+            title: shown(title.as_str())
+            children: model.surfaces_of(open, document, children)?
+        }
+        .Tabs { tabs } => {
+            let views: Vec<(str, SurfaceView)> = []
+            for tab in tabs { views.push((shown(tab.label.as_str()), model.surface(open, document, tab.child)?)) }
+            .Tabs(move views)
+        }
+        .FindingList { findings } => {
+            let rows: Vec<FindingRow> = []
+            for finding_id in findings {
+                let .Some(finding) = open.finding(finding_id) else { fail DamagedPanel {} }
+                rows.push(model.finding_row(open, finding))
+            }
+            .Findings(move rows)
+        }
+        .DiffExcerpt { evidence } => {
+            let .Some(cited) = open.evidence(evidence) else { fail DamagedPanel {} }
+            .Excerpt { location: location(cited.anchor), text: shown_excerpt(open, cited) }
+        }
+        .StatusList { items } => {
+            let views: Vec<StatusView> = []
+            for item in items {
+                views.push(StatusView {
+                    label: shown(item.label.as_str())
+                    status: item.status
+                    link: optional_link(open, item.evidence)
+                })
+            }
+            .StatusList(move views)
+        }
+        .TestMatrix { columns, rows } => {
+            let names: Vec<str> = []
+            for column in columns { names.push(shown(column.as_str())) }
+            let views: Vec<MatrixRowView> = []
+            for row in rows {
+                let cells: Vec<MatrixCellView> = []
+                for cell in row.cells {
+                    cells.push(MatrixCellView { status: cell.status, link: optional_link(open, cell.evidence) })
+                }
+                views.push(MatrixRowView { label: shown(row.label.as_str()), cells: move cells })
+            }
+            .TestMatrix { columns: move names, rows: move views }
+        }
+        .Action { label, action } => .Action(NamedCommand {
+            label: shown(label.as_str())
+            command: match action {
+                .NavigateToEvidence { evidence } => .GoToEvidence(evidence.clone())
+                .OpenFinding { finding } => .SelectFinding(finding.clone())
+            }
+        })
+    }
+}
+
+priv fn actions(open: OpenReview) -> Vec<NamedCommand> {
+    let status = open.review.status
+    let found: Vec<NamedCommand> = []
+    if status is .Stale | .NeedsRebase { found.push(NamedCommand { label: "Load new version", command: .LoadNewVersion }) }
+    if !open.active.is_empty() {
+        found.push(NamedCommand { label: "Cancel analysis", command: .CancelAnalysis })
+    } else if status.allows(.AnalysisStarted) && open.has_sources {
+        let label = if open.runs.is_empty() { "Analyze" } else { "Analyze again" }
+        found.push(NamedCommand { label: move label, command: .StartAnalysis })
+    }
+    if status.allows(.Completed) { found.push(NamedCommand { label: "Complete review", command: .CompleteReview }) }
+    if status.allows(.Reopened) { found.push(NamedCommand { label: "Reopen", command: .ReopenReview }) }
+    found
+}
+
+priv fn judgements(open: OpenReview, selected: Option<domain.Finding>) -> Vec<NamedCommand> {
+    let .Some(finding) = selected else { return [] }
+    if !open.review.status.allows(.DecisionRecorded) { return [] }
+    let current = open.disposition(finding.id)
+    let every: Vec<(str, domain.Disposition)> = [
+        ("Accept", .Accepted), ("Reject", .Rejected), ("Investigate", .NeedsInvestigation), ("Undo", .Undecided),
+    ]
+    let found: Vec<NamedCommand> = []
+    for (label, disposition) in every {
+        if disposition != current { found.push(NamedCommand { label: label.clone(), command: .Decide(disposition) }) }
+    }
+    found
+}
+
+priv fn match_text(precision: domain.AnchorPrecision) -> str {
+    match precision {
+        .Exact => "Matches the source"
+        .Approximate => "Approximate: the source reads differently"
+    }
+}
+
+priv fn shown_excerpt(open: OpenReview, cited: domain.Evidence) -> Option<str> {
+    if open.excerpt(cited) is .Some(text) { .Some(shown(text)) } else { .None }
+}
+
+priv fn evidence_card(open: OpenReview, cited: domain.Evidence) -> EvidenceCard {
+    EvidenceCard {
+        id: cited.id.clone()
+        location: location(cited.anchor)
+        kind: match cited.kind {
+            .Diff => "Changed code"
+            .Source => "Unchanged code"
+            .StaticAnalysis => if cited.provenance is .Docket(_) { "Found by Docket" } else { "Tool output" }
+            .Test => "Test run"
+            .HumanNote => "Reviewer's note"
+        }
+        match_text: match_text(cited.anchor.precision)
+        exact: cited.anchor.precision == .Exact
+        note: shown_prose(cited.note)
+        excerpt: shown_excerpt(open, cited)
+    }
+}
+
+priv fn source_of(run: domain.AnalysisRun) -> str {
+    let .Some(provider) = run.provider else { return "Unknown provider" }
+    let model = if provider.model is .Some(name) { ", ${name.as_str()}" } else { "" }
+    shown("${provider.name.as_str()} ${provider.version.as_str()}$model, prompt ${provider.prompt_version.as_str()}")
+}
+
+priv fn summary_of(open: OpenReview) -> Vec<str> {
+    let files = open.change.snapshot.files
+    let additions: u64 = 0
+    let deletions: u64 = 0
+    let whitespace: u64 = 0
+    let binary: u64 = 0
+    let renamed: u64 = 0
+    let deleted: u64 = 0
+    for file in files {
+        additions += file.additions.to_u64()
+        deletions += file.deletions.to_u64()
+        if file.whitespace_only { whitespace += 1 }
+        if file.binary { binary += 1 }
+        if file.status == .Renamed { renamed += 1 }
+        if file.status == .Deleted { deleted += 1 }
+    }
+    let lines: Vec<str> = ["${plural(files.len(), "changed file", "changed files")}, +$additions −$deletions"]
+    if whitespace > 0 { lines.push("$whitespace with whitespace changes only") }
+    if binary > 0 { lines.push("$binary binary, not shown") }
+    if renamed > 0 { lines.push("$renamed renamed") }
+    if deleted > 0 { lines.push("$deleted deleted") }
+    if open.shown_run() is .Some(record) {
+        let unsupported: u64 = 0
+        for finding in record.findings {
+            if finding.support == .Unsupported { unsupported += 1 }
+        }
+        lines.push("${plural(record.findings.len(), "finding", "findings")} from ${source_of(record.run)}, $unsupported without evidence")
+        let gone: Vec<domain.FindingId> = []
+        for decision in open.decisions {
+            if open.finding(decision.finding_id).is_none() && !gone.contains(decision.finding_id) { gone.push(decision.finding_id.clone()) }
+        }
+        if !gone.is_empty() {
+            lines.push("${plural(gone.len(), "finding", "findings")} you judged earlier no longer reported; the decisions are kept")
+        }
+    }
+    lines.push("No test was run. Docket only read the code.")
+    lines
+}
+
+priv fn warnings(open: OpenReview) -> Vec<str> {
+    let found: Vec<str> = []
+    if open.review.status is .Stale {
+        found.push("The branch has new commits. This is the older version; load the new one to decide.")
+    }
+    if open.review.status is .NeedsRebase {
+        found.push("The branch was rebuilt on another base. Load the new version to go on.")
+    }
+    if !open.has_sources { found.push("The repository or these commits can't be read, so no source is shown.") }
+    if open.runs.is_empty() { return found }
+    let last = open.runs[open.runs.len() - 1]
+    let kept = false
+    if open.shown_run() is .Some(record) { kept = record.run.id != last.run.id }
+    let results = if kept {
+        " The earlier results are still here."
+    } else if last.findings.is_empty() {
+        ""
+    } else {
+        " The findings below are incomplete."
+    }
+    match last.run.status {
+        .Failed { message, .. } => found.push("${shown(message.as_str())}$results")
+        .Cancelled => found.push("You cancelled the last analysis.$results")
+        .Completed(_) | .Running => {}
+    }
+    found
+}
+
+priv fn comment_on(open: OpenReview, finding: domain.Finding) -> CommentPreview {
+    let target = "The whole change (the finding cites no line)"
+    if !finding.evidence_ids.is_empty() && open.evidence(finding.evidence_ids[0]) is .Some(first) {
+        target = "${location(first.anchor)} at ${first.anchor.commit.short()}"
+    }
+    let note: Option<str> = .None
+    for decision in open.decisions_on(finding.id) {
+        if decision.rationale.is_some() { note = shown_prose(decision.rationale) }
+    }
+    let body: Vec<str> = []
+    if note is .Some(text) {
+        body.push(text.clone())
+    } else {
+        body.push(shown(finding.claim.as_str()))
+        if shown_prose(finding.suggested_verification) is .Some(verification) { body.push(verification.clone()) }
+    }
+    CommentPreview { target: move target, body: std.text.join(body, "\n\n") }
+}
