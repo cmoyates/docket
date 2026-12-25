@@ -52,7 +52,10 @@ const readBody = async (incoming: IncomingMessage): Promise<string> => {
 };
 
 /** A model server on this computer that gives `answer`, and remembers what it was asked. */
-const modelServer = (answer: string, options: { tags?: unknown; redirect?: string } = {}) =>
+const modelServer = (
+  answer: string,
+  options: { tags?: unknown; redirect?: string; status?: number } = {},
+) =>
   Effect.acquireRelease(
     Effect.promise(async () => {
       const asked: Asked[] = [];
@@ -62,6 +65,8 @@ const modelServer = (answer: string, options: { tags?: unknown; redirect?: strin
         if (path === "/api/tags") {
           response.statusCode = options.tags === undefined ? 404 : 200;
           response.end(JSON.stringify(options.tags ?? {}));
+        } else if (options.status !== undefined) {
+          response.writeHead(options.status).end(answer);
         } else if (options.redirect === undefined) {
           response.end(JSON.stringify({ choices: [{ message: { content: answer } }] }));
         } else {
@@ -271,6 +276,16 @@ describe("the local model", () => {
       for (const [index] of newLines.entries()) {
         assert.include(everything, `${21 + index}| line${index};`);
       }
+    }),
+  );
+
+  it.live("passes on why the server refuses", () =>
+    Effect.gen(function* () {
+      const reason = JSON.stringify({ error: { message: "small was retired" } });
+      const told = yield* modelServer(reason, { status: 410 });
+      assert.include(failureOf(yield* run(told.address))?.message, "small was retired");
+      const silent = yield* modelServer("", { status: 404 });
+      assert.include(failureOf(yield* run(silent.address))?.message, "is installed");
     }),
   );
 

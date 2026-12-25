@@ -63,6 +63,9 @@ const Chat = Schema.Struct({
   ),
 });
 
+/** Why a server doesn't answer. */
+const Refusal = Schema.Struct({ error: Schema.Struct({ message: Schema.NonEmptyString }) });
+
 /** What Ollama says about its models. Those that run elsewhere have a `remote_host`. */
 const Models = Schema.Struct({
   models: Schema.Array(
@@ -308,8 +311,13 @@ const answerTo = Effect.fn("LocalProvider.answerTo")(function* (server: URL, que
     body: question,
   });
   if (!response.ok) {
+    const reason = yield* readJson(response).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Refusal)),
+      Effect.map(({ error }) => ` It said: ${error.message.slice(0, 300)}`),
+      Effect.orElseSucceed(() => " Check that the model's name is right and that it is installed."),
+    );
     return yield* rejected(
-      `The model server on this computer refused the request (HTTP ${response.status}). Check that the model's name is right and that it is installed.`,
+      `The model server on this computer refused the request (HTTP ${response.status}).${reason}`,
     );
   }
   return yield* readJson(response).pipe(

@@ -40,7 +40,14 @@ priv fn draw_consent(ink: Ink, mut v: ui.View<Msg>, question: workspace.ConsentQ
             paragraph(mut v, "question", "Send this change to ${question.recipient}? It runs on somebody else's computer.", ink.name)
             paragraph(mut v, "sent", "Sent: the changed lines, and three around them, of ${named_files(question.sent)} (${question.lines} lines).", ink.body)
             if !question.withheld.is_empty() { paragraph(mut v, "withheld", "Kept here: ${named_files(question.withheld)}.", ink.body) }
-            paragraph(mut v, "secrets", "${question.redacted} lines that look like secrets are replaced, but Docket can miss some. Your answer counts for this repository and this model.", ink.detail)
+            let secrets = if question.redacted == 0 {
+                "No line looks like a secret"
+            } else if question.redacted == 1 {
+                "One line that looks like a secret is replaced"
+            } else {
+                "${question.redacted} lines that look like secrets are replaced"
+            }
+            paragraph(mut v, "secrets", "$secrets, but Docket can miss some. Your answer counts for this repository and this model.", ink.detail)
         }
         button(ink, mut v, "keep", "Don't send", .Plain, .Run(.KeepHere))
         button(ink, mut v, "send", "Send and analyze", .Primary, .Run(.AllowSending))
