@@ -79,7 +79,7 @@ test "deleting goes through the question" {
 }
 
 test "the palette offers what the review allows now" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path(), .Normal, 0)?
@@ -99,7 +99,7 @@ test "the palette offers what the review allows now" {
 }
 
 test "choosing a file in the palette shows it" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = analyzed(folder.path(), .Normal)?

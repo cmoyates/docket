@@ -13,40 +13,44 @@ CREATE TABLE IF NOT EXISTS consents (
 
 pub fn consents_path(folder: str) -> str { "$folder/consents.sqlite" }
 
-priv fn run_on_consents(folder: str, statement: str, values: [Value]) -> Vec<Vec<Value>> needs { Sqlite } fails { StoreError } {
+priv fn open_consents(folder: str) -> Database needs { std.sys.Fs } fails { StoreError } {
     let database = Database.open(consents_path(folder))?
-    let outcome = try database.run_script(CONSENT_SCHEMA)
-    let rows: Vec<Vec<Value>> = []
-    if outcome is .Ok(_) {
-        match (try database.query(statement, values)) {
-            .Ok(found) => rows = found.clone()
-            .Err(error) => outcome = .Err(error)
-        }
+    if (try database.run_script(CONSENT_SCHEMA)) is .Err(error) {
+        database.close()
+        fail error
     }
+    database
+}
+
+priv fn change_consents(folder: str, statement: str, values: [Value]) needs { std.sys.Fs } fails { StoreError } {
+    let database = open_consents(folder)?
+    let outcome = try database.execute(statement, values)
     database.close()
-    outcome?
-    rows
+    let _ = outcome?
 }
 
 /// Whether code of `repository`, by its identity, may be sent to `recipient`.
-pub fn has_consent(folder: str, repository: domain.ContentDigest, recipient: str) -> bool needs { Sqlite, std.sys.Fs } fails { StoreError } {
+pub fn has_consent(folder: str, repository: domain.ContentDigest, recipient: str) -> bool needs { std.sys.Fs } fails { StoreError } {
     if !(std.sys.Fs.exists(consents_path(folder)) ?? true) { return false }
     let values: Vec<Value> = [text(repository.as_str()), .Text(recipient.clone())]
-    !run_on_consents(folder, "SELECT given_at FROM consents WHERE repository = ?1 AND recipient = ?2", values)?.is_empty()
+    let database = open_consents(folder)?
+    let found = try database.query("SELECT given_at FROM consents WHERE repository = ?1 AND recipient = ?2", values)
+    database.close()
+    !found?.is_empty()
 }
 
-pub fn give_consent(folder: str, repository: domain.ContentDigest, recipient: str, now: domain.UnixMillis) needs { Sqlite } fails { StoreError } {
+pub fn give_consent(folder: str, repository: domain.ContentDigest, recipient: str, now: domain.UnixMillis) needs { std.sys.Fs } fails { StoreError } {
     let values: Vec<Value> = [text(repository.as_str()), .Text(recipient.clone()), .Integer(now.value)]
-    let _ = run_on_consents(folder, "INSERT OR REPLACE INTO consents (repository, recipient, given_at) VALUES (?1, ?2, ?3)", values)?
+    change_consents(folder, "INSERT OR REPLACE INTO consents (repository, recipient, given_at) VALUES (?1, ?2, ?3)", values)?
 }
 
-pub fn withdraw_consent(folder: str, repository: domain.ContentDigest, recipient: str) needs { Sqlite } fails { StoreError } {
+pub fn withdraw_consent(folder: str, repository: domain.ContentDigest, recipient: str) needs { std.sys.Fs } fails { StoreError } {
     let values: Vec<Value> = [text(repository.as_str()), .Text(recipient.clone())]
-    let _ = run_on_consents(folder, "DELETE FROM consents WHERE repository = ?1 AND recipient = ?2", values)?
+    change_consents(folder, "DELETE FROM consents WHERE repository = ?1 AND recipient = ?2", values)?
 }
 
 test "consent is for one repository and one recipient" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = folder.path()

@@ -35,7 +35,7 @@ const PULL_REQUEST_COLUMNS: str = "review_id, repository, number, title, body, a
 /// Where pull requests are kept in the data folder.
 pub fn pull_requests_path(folder: str) -> str { "$folder/pull-requests.sqlite" }
 
-priv fn open_pull_requests(folder: str) -> Database needs { Sqlite } fails { StoreError } {
+priv fn open_pull_requests(folder: str) -> Database needs { std.sys.Fs } fails { StoreError } {
     let database = Database.open(pull_requests_path(folder))?
     if (try database.run_script(PULL_REQUEST_SCHEMA)) is .Err(error) {
         database.close()
@@ -45,7 +45,7 @@ priv fn open_pull_requests(folder: str) -> Database needs { Sqlite } fails { Sto
 }
 
 /// Keeps `pull_request` for the review `id`, in place of what was known about it.
-pub fn save_pull_request(folder: str, id: domain.ReviewId, pull_request: domain.PullRequest) needs { Sqlite } fails { StoreError } {
+pub fn save_pull_request(folder: str, id: domain.ReviewId, pull_request: domain.PullRequest) needs { std.sys.Fs } fails { StoreError } {
     let writes: Vec<Write> = [
         Write {
             text: "DELETE FROM pull_requests WHERE review_id = ?1 OR (repository = ?2 AND number = ?3)"
@@ -97,23 +97,23 @@ pub fn save_pull_request(folder: str, id: domain.ReviewId, pull_request: domain.
 pub struct StoredPullRequest { pub review_id: domain.ReviewId, pub pull_request: domain.PullRequest }
 
 /// The pull request that the review `id` is about, if it is about one.
-pub fn pull_request_of(folder: str, id: domain.ReviewId) -> Option<domain.PullRequest> needs { Sqlite, std.sys.Fs } fails { StoreError } {
+pub fn pull_request_of(folder: str, id: domain.ReviewId) -> Option<domain.PullRequest> needs { std.sys.Fs } fails { StoreError } {
     let found = find_pull_request(folder, "review_id = ?1", [text(id.as_str())])?
     if found is .Some(stored) { .Some(stored.pull_request.clone()) } else { .None }
 }
 
 /// What is known about the pull request `name`.
-pub fn known_pull_request(folder: str, name: domain.PullRequestName) -> Option<StoredPullRequest> needs { Sqlite, std.sys.Fs } fails { StoreError } {
+pub fn known_pull_request(folder: str, name: domain.PullRequestName) -> Option<StoredPullRequest> needs { std.sys.Fs } fails { StoreError } {
     find_pull_request(folder, "repository = ?1 AND number = ?2", [.Text(name.repository()), .Integer(name.number().to_i64())])?
 }
 
 /// Whether another review than `id` is about a pull request in `repository`.
-pub fn has_other_pull_requests(folder: str, repository: str, id: domain.ReviewId) -> bool needs { Sqlite, std.sys.Fs } fails { StoreError } {
+pub fn has_other_pull_requests(folder: str, repository: str, id: domain.ReviewId) -> bool needs { std.sys.Fs } fails { StoreError } {
     find_pull_request(folder, "repository = ?1 AND review_id <> ?2", [.Text(repository.clone()), text(id.as_str())])?.is_some()
 }
 
 /// Forgets the pull request that the review `id` is about.
-pub fn forget_pull_request(folder: str, id: domain.ReviewId) needs { Sqlite, std.sys.Fs } fails { StoreError } {
+pub fn forget_pull_request(folder: str, id: domain.ReviewId) needs { std.sys.Fs } fails { StoreError } {
     if !(std.sys.Fs.exists(pull_requests_path(folder)) ?? true) { return }
     let database = open_pull_requests(folder)?
     let outcome = try database.execute("DELETE FROM pull_requests WHERE review_id = ?1", [text(id.as_str())])
@@ -122,17 +122,17 @@ pub fn forget_pull_request(folder: str, id: domain.ReviewId) needs { Sqlite, std
 }
 
 priv fn find_pull_request(folder: str, condition: str, values: [Value]) -> Option<StoredPullRequest>
-    needs { Sqlite, std.sys.Fs }
+    needs { std.sys.Fs }
     fails { StoreError } {
     if !(std.sys.Fs.exists(pull_requests_path(folder)) ?? true) { return .None }
     let database = open_pull_requests(folder)?
-    let found = try read_pull_request(database, condition, values)
+    let found = try read_pull_request(mut database, condition, values)
     database.close()
     found?
 }
 
-priv fn read_pull_request(database: Database, condition: str, values: [Value]) -> Option<StoredPullRequest>
-    needs { Sqlite }
+priv fn read_pull_request(mut database: Database, condition: str, values: [Value]) -> Option<StoredPullRequest>
+    needs { std.sys.Fs }
     fails { StoreError } {
     let rows = database.query("SELECT $PULL_REQUEST_COLUMNS FROM pull_requests WHERE $condition LIMIT 1", values)?
     if rows.is_empty() { return .None }

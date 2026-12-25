@@ -5,7 +5,7 @@ const NAME: str = "octo/repo#1"
 
 /// A model in `folder/data` that takes the pretend GitHub in `folder` for the real one.
 priv fn connected(folder: str) -> Model
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Process }
     fails { WorkspaceError } {
     let model = opened("$folder/data", .Normal, 0)?
     model.workspace.github = github.Source { gh: "$folder/gh", address: "file://$folder/remote/" }
@@ -22,7 +22,7 @@ priv fn pretend(folder: str)
 
 /// Lets time pass until nothing is on its way.
 priv fn settle(mut model: Model)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     for _ in 0..2_000 {
         let _ = model.tick(at(5))
         if model.workspace.downloading().is_none() { return }
@@ -31,7 +31,7 @@ priv fn settle(mut model: Model)
 }
 
 priv fn ask_for(mut model: Model)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { domain.InvalidPullRequest } {
     model.dispatch(.OpenPullRequest(domain.PullRequestName.parse(NAME)?))
 }
@@ -44,7 +44,7 @@ priv fn disconnect(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// Downloads the pull request, looks at it, and closes Docket.
 priv fn first_visit(path: str)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError, domain.InvalidPullRequest, NoReviewOpen, ReviewIsOpen, NothingSelected } {
     let model = connected(path)?
     defer model.close()
@@ -61,7 +61,7 @@ priv fn first_visit(path: str)
 }
 
 test "a pull request is downloaded once, and then reviewed without a network" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = folder.path()
@@ -83,7 +83,7 @@ test "a pull request is downloaded once, and then reviewed without a network" {
 }
 
 test "a push to a pull request is noticed, and loaded when the reviewer says so" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = folder.path()
@@ -105,7 +105,7 @@ test "a push to a pull request is noticed, and loaded when the reviewer says so"
 }
 
 test "deleting the review deletes everything that was downloaded for it" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = folder.path()
@@ -125,7 +125,7 @@ test "deleting the review deletes everything that was downloaded for it" {
 }
 
 test "a pull request that arrives late doesn't take the reviewer away" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = folder.path()
@@ -147,7 +147,7 @@ test "a pull request that arrives late doesn't take the reviewer away" {
 }
 
 test "the palette takes a pasted address" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path(), .Normal, 0)?

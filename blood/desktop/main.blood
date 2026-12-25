@@ -15,7 +15,7 @@ const LEAST_HEIGHT: f32 = 600.0
 priv linear struct Reading { number: u64, thread: std.sys.Thread<workspace.Breakdown> }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, semantic.Grammars } {
         let options = match move (try Options.parse(std.os.args(), std.sys.Env.var("HOME"))) {
             .Ok(options) => move options
             .Err(problem) => {
@@ -61,7 +61,7 @@ priv fn window_spec(look: Look) -> ui.app.WindowSpec {
 
 priv fn run(options: Options) -> u8
     needs {
-        store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
+        std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
         ui.WindowHost
     } {
     let look = if options.dark ?? system_is_dark() { Look.dark() } else { Look.light() }
@@ -103,7 +103,7 @@ priv fn record(mut journal: Option<Journal>, entries: [workspace.LogEntry]) need
 
 priv fn show_window(mut app: App, mut model: workspace.Model, mut journal: Option<Journal>, palette: bool) -> u8
     needs {
-        store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
+        std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
         ui.WindowHost
     } {
     let window = ui.app.Runner.open<ui.app.Main, Msg>()

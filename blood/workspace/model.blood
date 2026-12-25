@@ -118,7 +118,7 @@ pub linear struct Model {
 }
 
 pub fn Model.open(folder: str, provider: analysis.Provider, now: domain.UnixMillis) -> Model
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Process }
     fails { WorkspaceError } {
     let model = Model {
         workspace: Workspace.open(folder, provider)?
@@ -146,20 +146,20 @@ pub fn Model.open(folder: str, provider: analysis.Provider, now: domain.UnixMill
 }
 
 /// Ends everything. A run in progress is recorded as interrupted when its review is opened again.
-pub fn Model.close(move model: Model) needs { store.Sqlite, std.sys.Process } {
+pub fn Model.close(move model: Model) needs { std.sys.Fs, std.sys.Process } {
     let Model { workspace, .. } = move model
     workspace.shut()
 }
 
 /// Carries out `command`. A problem becomes a notice, and changes nothing else.
 pub fn Model.dispatch(mut model: Model, command: Command)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     if (try model.carry_out(command)) is .Err(error) { model.report(error) }
 }
 
 /// Lets time pass: takes in what the provider sent. Returns whether the screen changed.
 pub fn Model.tick(mut model: Model, now: domain.UnixMillis) -> bool
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     // The queue says how old each review is.
     let aged = now.value / 60_000 != model.now.value / 60_000
     model.now = now
@@ -177,7 +177,7 @@ pub fn Model.tick(mut model: Model, now: domain.UnixMillis) -> bool
 
 /// Takes in a pull request that has arrived. Returns whether the screen changed.
 priv fn Model.take_download(mut model: Model) -> bool
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     match (try model.workspace.poll_download(model.now)) {
         .Ok(.Nothing) => return false
         .Ok(.Updated) => model.remember_open()
@@ -198,7 +198,7 @@ priv fn Model.report(mut model: Model, error: WorkspaceError) {
     model.notice = .Some(Notice { message: move message, reference: move reference })
 }
 
-priv fn Model.reload_inbox(mut model: Model) needs { store.Sqlite } fails { WorkspaceError } {
+priv fn Model.reload_inbox(mut model: Model) needs { std.sys.Fs } fails { WorkspaceError } {
     let list = model.workspace.reviews()?
     model.damaged_reviews = list.damaged
     model.reviews = list.readable.clone()
@@ -220,7 +220,7 @@ priv fn Model.remember_open(mut model: Model) {
 }
 
 priv fn Model.open_review(mut model: Model, id: domain.ReviewId)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     let cancelled: Option<WorkspaceError> = .None
     if model.workspace.is_open() {
@@ -236,7 +236,7 @@ priv fn Model.open_review(mut model: Model, id: domain.ReviewId)
 
 /// Opens a neighbour of the open review in the decision queue.
 priv fn Model.open_neighbour(mut model: Model, forward: bool)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     let rows = model.queue().rows()
     let .Some(position) = rows.find_index(|row| row.current) else { return }
@@ -397,7 +397,7 @@ priv fn Model.selected(model: Model) -> domain.FindingId fails { WorkspaceError 
     id.clone()
 }
 
-priv fn Model.close_review(mut model: Model) needs { store.Sqlite, std.sys.Process } fails { WorkspaceError } {
+priv fn Model.close_review(mut model: Model) needs { std.sys.Fs, std.sys.Process } fails { WorkspaceError } {
     if !model.workspace.is_open() { fail .NothingOpen }
     // A run whose end can't be saved is recorded as interrupted when the review is opened again, so
     // that is no reason to keep the reviewer here.
@@ -409,7 +409,7 @@ priv fn Model.close_review(mut model: Model) needs { store.Sqlite, std.sys.Proce
 }
 
 priv fn Model.carry_out(mut model: Model, command: Command)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     let now = model.now
     match command {

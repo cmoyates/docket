@@ -2,7 +2,7 @@
 namespace store
 
 test "a review's answers are forgotten, and nobody else's" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         // Nothing was ever asked.
@@ -36,7 +36,7 @@ priv fn snapshot(head: str) -> domain.ReviewSnapshot fails { domain.InvalidObjec
     }
 }
 
-priv fn add_review(store: Store) needs { Sqlite } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
+priv fn add_review(mut store: Store) needs { std.sys.Fs } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
     let review = ReviewRecord {
         id: review_id()?
         title: domain.Title.new("Change")?
@@ -50,7 +50,7 @@ priv fn add_review(store: Store) needs { Sqlite } fails { StoreError, domain.Inv
     store.create_review(review, snapshot("b")?, entry(.ReviewOpened))?
 }
 
-priv fn start(store: Store) needs { Sqlite } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
+priv fn start(mut store: Store) needs { std.sys.Fs } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
     let run = domain.AnalysisRun {
         id: domain.RunId.new("run_1")?
         review_id: review_id()?
@@ -70,16 +70,16 @@ test "the embedded migration is the released one" {
     }
 }
 
-priv fn write_and_close(folder: str) -> StoredReview needs { Sqlite, std.sys.Fs } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
+priv fn write_and_close(folder: str) -> StoredReview needs { std.sys.Fs } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
     let store = Store.open(folder)?
     defer store.close()
-    add_review(store)?
-    start(store)?
+    add_review(mut store)?
+    start(mut store)?
     store.load_review(review_id()?)?
 }
 
 test "a review reads back the same after reopening" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let before = write_and_close(folder.path())?
@@ -92,7 +92,7 @@ test "a review reads back the same after reopening" {
 }
 
 test "a second writer is refused while the first is open" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let first = Store.open(folder.path())?
@@ -109,15 +109,15 @@ test "a second writer is refused while the first is open" {
 }
 
 test "a failed change leaves no audit event behind" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let store = Store.open(folder.path())?
         defer store.close()
-        add_review(store)?
-        start(store)?
+        add_review(mut store)?
+        start(mut store)?
         // The run exists already.
-        let again: Option<()> = try start(store)
+        let again: Option<()> = try start(mut store)
         assert again == .None
         let stored = store.load_review(review_id()?)?
         assert stored.runs.len() == 1 && stored.audit.len() == 2
@@ -125,12 +125,12 @@ test "a failed change leaves no audit event behind" {
 }
 
 test "history cannot be rewritten but a review can be deleted" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let store = Store.open(folder.path())?
         defer store.close()
-        add_review(store)?
+        add_review(mut store)?
         for change in [
             "UPDATE audit_events SET kind = 'x'",
             "DELETE FROM audit_events",
@@ -147,13 +147,13 @@ test "history cannot be rewritten but a review can be deleted" {
 }
 
 test "a newer snapshot hides older runs but keeps them" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let store = Store.open(folder.path())?
         defer store.close()
-        add_review(store)?
-        start(store)?
+        add_review(mut store)?
+        start(mut store)?
         store.replace_snapshot(review_id()?, snapshot("c")?, .InputsLocked, entry(.InputsLocked))?
         let stored = store.load_review(review_id()?)?
         assert stored.snapshot == snapshot("c")? && stored.runs.is_empty()
@@ -161,16 +161,16 @@ test "a newer snapshot hides older runs but keeps them" {
     }
 }
 
-priv fn list_with_damage(folder: str) -> Vec<Result<ReviewSummary, StoreError>> needs { Sqlite, std.sys.Fs } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
+priv fn list_with_damage(folder: str) -> Vec<Result<ReviewSummary, StoreError>> needs { std.sys.Fs } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
     let store = Store.open(folder)?
     defer store.close()
-    add_review(store)?
+    add_review(mut store)?
     let _ = store.database.execute("UPDATE reviews SET status = 'nonsense'", [])?
     store.list_reviews()?
 }
 
 test "damage is reported and confined to its review" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let listed = list_with_damage(folder.path())?
@@ -186,7 +186,7 @@ test "damage is reported and confined to its review" {
 }
 
 test "the data folder is private" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let parent = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move parent)
         let folder = "${parent.path()}/new/docket"
@@ -197,31 +197,58 @@ test "the data folder is private" {
 }
 
 test "a failed migration changes nothing and leaves a backup" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = "${folder.path()}/reviews.sqlite"
         let first = "CREATE TABLE a (x); INSERT INTO a VALUES (7);"
         let database = Database.open(path)?
         defer database.close()
-        migrate(database, path, [first.clone()])?
-        assert (try migrate(database, path, [first.clone(), "DROP TABLE a; this is not SQL;"])).is_err()
+        migrate(mut database, path, [first.clone()])?
+        assert (try migrate(mut database, path, [first.clone(), "DROP TABLE a; this is not SQL;"])).is_err()
         assert database.query("SELECT x FROM a", [])? == [[Value.Integer(7)]]
         let backup = Database.open("${path}.v1.backup")?
         defer backup.close()
         assert backup.query("SELECT x FROM a", [])? == [[Value.Integer(7)]]
-        migrate(database, path, [first.clone(), "ALTER TABLE a ADD y;"])?
+        migrate(mut database, path, [first.clone(), "ALTER TABLE a ADD y;"])?
     }
 }
 
 test "a database from a newer Docket is left alone" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = "${folder.path()}/reviews.sqlite"
         let database = Database.open(path)?
         defer database.close()
         database.run_script("PRAGMA user_version = 9")?
-        assert (try migrate(database, path, ["CREATE TABLE a (x);"])) == .Err(.NewerDatabase)
+        assert (try migrate(mut database, path, ["CREATE TABLE a (x);"])) == .Err(.NewerDatabase)
+    }
+}
+
+/// Runs `script` with the SQLite that everybody else uses, and returns what it prints.
+priv fn with_c_sqlite(path: str, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("sqlite3")
+    command.args = [path.clone(), "PRAGMA foreign_keys = ON; $script"]
+    let output = std.sys.Process.run(command)?
+    std.text.from_utf8_lossy(output.stdout)
+}
+
+test "the file is an ordinary SQLite file, read and written by both" {
+    provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/reviews.sqlite"
+        // Some builds, such as Android's, turn this on. Neither Docket nor the orchestrator does, and
+        // Blood's engine doesn't write such files.
+        let _ = with_c_sqlite(path, "PRAGMA auto_vacuum = NONE; $MIGRATION_0001 PRAGMA user_version = 1;")?
+        let before = write_and_close(folder.path())?
+        assert with_c_sqlite(path, "PRAGMA integrity_check; PRAGMA foreign_key_check; SELECT COUNT(*) FROM runs;")? == "ok\n1\n"
+        let _ = with_c_sqlite(path, "UPDATE reviews SET title = 'Renamed';")?
+        let store = Store.open(folder.path())?
+        defer store.close()
+        let after = store.load_review(review_id()?)?
+        assert after.review.title == domain.Title.new("Renamed")?
+        assert after.snapshot == before.snapshot && after.audit == before.audit
     }
 }

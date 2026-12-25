@@ -36,7 +36,7 @@ doctor:
     done
     report gitleaks gitleaks version
     report blood blood --version
-    [[ -d blood/store/vendor && -d blood/semantic/vendor ]] || { echo "  C sources       MISSING (run: just setup)"; status=1; }
+    [[ -d blood/semantic/vendor ]] || { echo "  C sources       MISSING (run: just setup)"; status=1; }
     [[ -d node_modules ]] || { echo "  node_modules    MISSING (run: just setup)"; status=1; }
     exit "$status"
 

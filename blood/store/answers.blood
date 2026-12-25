@@ -6,16 +6,16 @@ namespace store
 pub fn answers_path(folder: str) -> str { "$folder/answers.sqlite" }
 
 /// Deletes the answers about one review. They may repeat its source.
-pub fn forget_answers(folder: str, id: domain.ReviewId) needs { Sqlite, std.sys.Fs } fails { StoreError } {
+pub fn forget_answers(folder: str, id: domain.ReviewId) needs { std.sys.Fs } fails { StoreError } {
     let path = answers_path(folder)
     if !(std.sys.Fs.exists(path) ?? true) { return }
     let database = Database.open(path)?
-    let outcome = try forget_in(database, id)
+    let outcome = try forget_in(mut database, id)
     database.close()
     outcome?
 }
 
-priv fn forget_in(database: Database, id: domain.ReviewId) needs { Sqlite } fails { StoreError } {
+priv fn forget_in(mut database: Database, id: domain.ReviewId) needs { std.sys.Fs } fails { StoreError } {
     // The orchestrator may have created the file, and stopped before the table.
     let tables = database.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'answers'", [])?
     if tables.is_empty() { return }

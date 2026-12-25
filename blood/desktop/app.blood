@@ -256,7 +256,7 @@ fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Requ
 
 /// Does what `msg` says.
 pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut cmds: ui.Cmds<Msg>)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     match move app.react(move msg, mut cmds) {
         .None => return
         .Some(.Do(command)) => {

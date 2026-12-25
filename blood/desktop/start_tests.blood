@@ -113,7 +113,7 @@ test "the log is private, and a full one is set aside" {
 }
 
 test "a report leaves out what it doesn't know, and creates nothing" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let data = "${folder.path()}/data"

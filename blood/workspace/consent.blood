@@ -40,14 +40,14 @@ fn Workspace.consent_question(ws: Workspace) -> Option<ConsentQuestion> {
     .Some(move question)
 }
 
-fn Workspace.give_consent(mut ws: Workspace, recipient: str, now: domain.UnixMillis) needs { store.Sqlite } fails { WorkspaceError } {
+fn Workspace.give_consent(mut ws: Workspace, recipient: str, now: domain.UnixMillis) needs { std.sys.Fs } fails { WorkspaceError } {
     if ws.open.is_empty() { fail .NothingOpen }
     stored(try store.give_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient, now))?
     ws.open[0].may_send = true
     ws.log.push(LogEntry.new(.Info, "consent.given").text("review_id", ws.open[0].review.id.as_str().to_owned()))
 }
 
-fn Workspace.withdraw_consent(mut ws: Workspace) needs { store.Sqlite } fails { WorkspaceError } {
+fn Workspace.withdraw_consent(mut ws: Workspace) needs { std.sys.Fs } fails { WorkspaceError } {
     if ws.open.is_empty() { fail .NothingOpen }
     let .Some(recipient) = ws.provider.sends_code_to else { return }
     stored(try store.withdraw_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient))?
@@ -56,7 +56,7 @@ fn Workspace.withdraw_consent(mut ws: Workspace) needs { store.Sqlite } fails { 
 }
 
 /// Finds out what the reviewer has agreed to. If that can't be read, they are asked again.
-fn Workspace.recall_consent(mut ws: Workspace) needs { store.Sqlite, std.sys.Fs } {
+fn Workspace.recall_consent(mut ws: Workspace) needs { std.sys.Fs } {
     let .Some(recipient) = ws.provider.sends_code_to else { return }
     match (try store.has_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient)) {
         .Ok(given) => ws.open[0].may_send = given

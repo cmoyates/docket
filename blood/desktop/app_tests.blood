@@ -1,7 +1,7 @@
 /// The whole interface under keys and clicks, without a window.
 namespace desktop
 
-priv fn opened(folder: str) -> workspace.Model needs { store.Sqlite, std.sys.Fs, std.sys.Process } fails { workspace.WorkspaceError } {
+priv fn opened(folder: str) -> workspace.Model needs { std.sys.Fs, std.sys.Process } fails { workspace.WorkspaceError } {
     let provider = analysis.Provider { source: .Demo(analysis.Mock { behavior: .Normal, pace: 100 }), sends_code_to: .None }
     workspace.Model.open(folder, provider, domain.UnixMillis { value: 0 })?
 }
@@ -28,7 +28,7 @@ priv fn hear(mut heard: Heard, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmd
 }
 
 priv fn act(mut window: ui.Scene<Msg>, mut app: App, mut model: workspace.Model, input: ui.Input)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     let heard = Heard { app: app.clone(), requests: [] }
     window.input_with(mut heard, input, |heard, mut v| draw(heard.app, mut v), hear)
     let Heard { app: after, requests } = move heard
@@ -41,17 +41,17 @@ priv fn act(mut window: ui.Scene<Msg>, mut app: App, mut model: workspace.Model,
 }
 
 priv fn press(mut window: ui.Scene<Msg>, mut app: App, mut model: workspace.Model, key: ui.KeyIn, mods: ui.Mods)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     act(mut window, mut app, mut model, .Key { key: key, mods: mods })
 }
 
 priv fn letters(mut window: ui.Scene<Msg>, mut app: App, mut model: workspace.Model, text: str)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     for i in 0..text.len() { press(mut window, mut app, mut model, .Char { ch: text.byte(i).to_u32() }, ui.Mods {}) }
 }
 
 priv fn click_on(mut window: ui.Scene<Msg>, mut app: App, mut model: workspace.Model, id: ui.Id) -> bool
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     let .Some(area) = window.rect_of(id) else { return false }
     let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0)
     act(mut window, mut app, mut model, .Down { x: x, y: y })
@@ -67,7 +67,7 @@ priv fn selected_finding(app: App) -> Option<workspace.FindingCard> {
 }
 
 test "a review from the first key to a judged finding with a note" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path())?
@@ -100,7 +100,7 @@ test "a review from the first key to a judged finding with a note" {
 }
 
 test "the palette finds a command, runs it, and leaves" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path())?
@@ -128,7 +128,7 @@ test "the palette finds a command, runs it, and leaves" {
 }
 
 test "the queue opens a review from beside the inbox" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path())?
@@ -147,7 +147,7 @@ test "the queue opens a review from beside the inbox" {
 }
 
 test "every scene has its place in the window, in both themes" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path())?
@@ -181,7 +181,7 @@ priv fn is_inside(window: ui.Scene<Msg>, child: ui.Id, container: ui.Id) -> bool
 }
 
 test "the selection stays in view, in the breakdown and in the palette" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let model = opened(folder.path())?
@@ -212,7 +212,7 @@ test "the selection stays in view, in the breakdown and in the palette" {
 }
 
 test "what the reviewer does is recorded at the time it is done" {
-    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+    provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         // The model last looked at the clock in 1970.

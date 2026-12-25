@@ -21,7 +21,7 @@ priv fn sample(number: str, title: str) -> domain.PullRequest fails { domain.Inv
 }
 
 test "a pull request comes back as it was, and a newer copy replaces it" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = folder.path()
@@ -42,7 +42,7 @@ test "a pull request comes back as it was, and a newer copy replaces it" {
 }
 
 test "forgetting one pull request leaves the others" {
-    provide { std.sys.Host, Sqlite } {
+    provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
         defer std.test.TempDir.close_quiet(move folder)
         let path = folder.path()

@@ -26,7 +26,7 @@ priv fn Workspace.review_of(ws: Workspace, pull_request: domain.PullRequest) -> 
 
 /// Opens the pull request `name` as it was last downloaded. Returns whether it ever was.
 fn Workspace.open_known_pull_request(mut ws: Workspace, name: domain.PullRequestName, now: domain.UnixMillis) -> bool
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     let known = stored(try store.known_pull_request(ws.folder, name))?
     let .Some(found) = known else { return false }
@@ -65,7 +65,7 @@ fn Workspace.downloading(ws: Workspace) -> Option<domain.PullRequestName> {
 
 /// Takes in what has arrived from GitHub.
 fn Workspace.poll_download(mut ws: Workspace, now: domain.UnixMillis) -> DownloadNews
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     if ws.downloads.is_empty_linear() { return .Nothing }
     let name = ws.downloads[0].name()
@@ -83,7 +83,7 @@ fn Workspace.poll_download(mut ws: Workspace, now: domain.UnixMillis) -> Downloa
 }
 
 priv fn Workspace.take_pull_request(mut ws: Workspace, pull_request: domain.PullRequest, now: domain.UnixMillis) -> DownloadNews
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
     let new = ws.review_of(pull_request)?
     let repository = read(try repo.Repository.open(new.repository))?
@@ -102,7 +102,7 @@ priv fn Workspace.take_pull_request(mut ws: Workspace, pull_request: domain.Pull
 /// Notices that the pull request is now meant for another branch. Its own commits are the same, but
 /// they change something else there.
 priv fn Workspace.notice_moved_base(mut ws: Workspace, repository: repo.Repository, now: domain.UnixMillis)
-    needs { store.Sqlite, std.sys.Process, std.sys.Env }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { WorkspaceError } {
     if ws.open[0].review.status is .Stale | .NeedsRebase { return }
     let target = read(try repository.resolve_commit(ws.open[0].review.target_ref))?
@@ -112,7 +112,7 @@ priv fn Workspace.notice_moved_base(mut ws: Workspace, repository: repo.Reposito
 
 /// Finds out whether the open review is about a pull request. Not knowing is no reason not to open
 /// it.
-fn Workspace.recall_pull_request(mut ws: Workspace) needs { store.Sqlite, std.sys.Fs } {
+fn Workspace.recall_pull_request(mut ws: Workspace) needs { std.sys.Fs } {
     match (try store.pull_request_of(ws.folder, ws.open[0].review.id)) {
         .Ok(found) => ws.open[0].pull_request = found.clone()
         .Err(error) => ws.log.push(LogEntry.new(.Warn, "github.unreadable").text("error", error.message()))
@@ -121,7 +121,7 @@ fn Workspace.recall_pull_request(mut ws: Workspace) needs { store.Sqlite, std.sy
 
 /// Deletes what was downloaded for the review `id`. The repository goes with the last review that
 /// needs it.
-fn Workspace.delete_download(mut ws: Workspace, id: domain.ReviewId) needs { store.Sqlite, std.sys.Fs, std.sys.Process } fails { WorkspaceError } {
+fn Workspace.delete_download(mut ws: Workspace, id: domain.ReviewId) needs { std.sys.Fs, std.sys.Process } fails { WorkspaceError } {
     let known = stored(try store.pull_request_of(ws.folder, id))?
     let .Some(pull_request) = known else { return }
     let repository = pull_request.name.repository()
