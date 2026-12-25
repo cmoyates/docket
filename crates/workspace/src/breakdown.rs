@@ -144,7 +144,8 @@ impl Breakdown {
                     .filter_map(|side| Some(((side, file.changed.path(side)?), file.text(side)?)))
             })
             .collect();
-        let changes = without_repetition(with_comments(compare(&versions), &sources), &sources);
+        let changes = with_notes(compare(&versions), &versions);
+        let changes = without_repetition(changes, &sources);
 
         let mut covered = Covered::default();
         for change in &changes {
@@ -165,7 +166,7 @@ impl Breakdown {
             files
                 .iter()
                 .zip(&versions)
-                .filter_map(|(file, versions)| other(file, versions, &covered)),
+                .flat_map(|(file, versions)| other(file, versions, &covered)),
         );
         items.sort_by_key(|item| {
             let place = item.target().map(|target| {
@@ -213,20 +214,23 @@ fn line(source: &SourceText, number: u32) -> Option<&[u8]> {
     source.line_bytes(LineRange::new(number, number).ok()?)
 }
 
-/// Adds the comments and attributes right above a symbol to its lines.
-fn with_comments(mut changes: Vec<SymbolChange>, sources: &SourceIndex<'_>) -> Vec<SymbolChange> {
-    const STARTS: [&[u8]; 5] = [b"//", b"/*", b"*", b"#[", b"@"];
-    let extend = |side: Side, place: &mut Place| {
-        let Some(source) = sources.get(&(side, &place.path)) else {
+/// Adds the comments and attributes right above a symbol to its lines. The parser says which lines
+/// hold nothing else, so that code behind a comment is not taken for a part of it.
+fn with_notes(mut changes: Vec<SymbolChange>, versions: &[FileVersions]) -> Vec<SymbolChange> {
+    let notes: BTreeMap<(Side, &RepoPath), &BTreeSet<u32>> = versions
+        .iter()
+        .flat_map(|file| [(Side::Old, &file.old), (Side::New, &file.new)])
+        .filter_map(|(side, version)| {
+            let (path, symbols) = version.as_ref()?;
+            Some(((side, path), &symbols.notes))
+        })
+        .collect();
+    let extend = |side: Side, (place, symbol): &mut (Place, Symbol)| {
+        let Some(notes) = notes.get(&(side, &place.path)) else {
             return;
         };
         let mut start = place.lines.start();
-        while start > 1
-            && line(source, start - 1).is_some_and(|text| {
-                let text = text.trim_ascii_start();
-                STARTS.iter().any(|begin| text.starts_with(begin))
-            })
-        {
+        while symbol.starts_line && start > 1 && notes.contains(&(start - 1)) {
             start -= 1;
         }
         if let Ok(lines) = LineRange::new(start, place.lines.end()) {
@@ -234,11 +238,11 @@ fn with_comments(mut changes: Vec<SymbolChange>, sources: &SourceIndex<'_>) -> V
         }
     };
     for change in &mut changes {
-        if let Some((place, _)) = &mut change.old {
-            extend(Side::Old, place);
+        if let Some(old) = &mut change.old {
+            extend(Side::Old, old);
         }
-        if let Some((place, _)) = &mut change.new {
-            extend(Side::New, place);
+        if let Some(new) = &mut change.new {
+            extend(Side::New, new);
         }
     }
     changes
@@ -316,7 +320,7 @@ fn only_members_changed(
         members.rest(side, &place.path, source, place.lines)
     };
     symbol.kind == SymbolKind::Type
-        && leftover(&rest(Side::Old, old), &rest(Side::New, new)).is_none()
+        && leftover(&rest(Side::Old, old), &rest(Side::New, new)) == (None, None)
 }
 
 /// The lines that items account for.
@@ -325,12 +329,14 @@ struct Covered(BTreeMap<(Side, RepoPath), Vec<LineRange>>);
 
 impl Covered {
     fn add(&mut self, side: Side, version: Option<&(Place, Symbol)>) {
-        if let Some((place, _)) = version {
-            self.0
-                .entry((side, place.path.clone()))
-                .or_default()
-                .push(place.lines);
-        }
+        let Some((place, symbol)) = version else {
+            return;
+        };
+        let ranges = self.0.entry((side, place.path.clone())).or_default();
+        // A line that it shares with other code is not accounted for by the symbol alone.
+        let start = place.lines.start() + u32::from(!symbol.starts_line);
+        let end = place.lines.end() - u32::from(!symbol.ends_line);
+        ranges.extend(LineRange::new(start, end));
     }
 
     /// The lines of `range` that no item accounts for. Empty lines don't count.
@@ -378,8 +384,12 @@ impl Covered {
     }
 }
 
-/// Where two versions of some lines differ, or `None` if they read the same.
-fn leftover(mut old: &[(u32, &[u8])], mut new: &[(u32, &[u8])]) -> Option<(Side, LineRange)> {
+/// The lines of each version from the first difference to the last. Both are `None` if they read
+/// the same.
+fn leftover(
+    mut old: &[(u32, &[u8])],
+    mut new: &[(u32, &[u8])],
+) -> (Option<LineRange>, Option<LineRange>) {
     while let ([(_, one), old_rest @ ..], [(_, other), new_rest @ ..]) = (old, new)
         && one == other
     {
@@ -390,13 +400,8 @@ fn leftover(mut old: &[(u32, &[u8])], mut new: &[(u32, &[u8])]) -> Option<(Side,
     {
         (old, new) = (old_rest, new_rest);
     }
-    let (side, lines) = if new.is_empty() {
-        (Side::Old, old)
-    } else {
-        (Side::New, new)
-    };
-    let range = LineRange::new(lines.first()?.0, lines.last()?.0).ok()?;
-    Some((side, range))
+    let range = |lines: &[(u32, &[u8])]| LineRange::new(lines.first()?.0, lines.last()?.0).ok();
+    (range(old), range(new))
 }
 
 fn target((place, _): &(Place, Symbol)) -> Target {
@@ -416,11 +421,14 @@ fn item(change: &SymbolChange) -> Option<Item> {
         _ if symbol.kind == SymbolKind::Test => Section::Tests,
         ChangeKind::Added => Section::Added,
         ChangeKind::Removed => Section::Removed,
-        ChangeKind::Moved => Section::Moved,
-        ChangeKind::SignatureChanged | ChangeKind::SignatureAndBodyChanged if exported => {
+        ChangeKind::Moved if !declared_differently(change) => Section::Moved,
+        ChangeKind::Moved | ChangeKind::SignatureChanged | ChangeKind::SignatureAndBodyChanged
+            if exported =>
+        {
             Section::Interface
         }
-        ChangeKind::SignatureChanged
+        ChangeKind::Moved
+        | ChangeKind::SignatureChanged
         | ChangeKind::SignatureAndBodyChanged
         | ChangeKind::BodyChanged => Section::Implementation,
     };
@@ -449,6 +457,14 @@ fn item(change: &SymbolChange) -> Option<Item> {
     })
 }
 
+/// Whether more than its name and place is different about a symbol that moved.
+fn declared_differently(change: &SymbolChange) -> bool {
+    let (Some((_, old)), Some((_, new))) = (&change.old, &change.new) else {
+        return false;
+    };
+    old.declaration != new.declaration || old.exported != new.exported
+}
+
 /// How the two versions of a symbol differ, as far as names tell.
 fn effects(change: &SymbolChange) -> Vec<String> {
     let (Some((old_place, old)), Some((new_place, new))) = (&change.old, &change.new) else {
@@ -461,6 +477,9 @@ fn effects(change: &SymbolChange) -> Vec<String> {
         }
         if old_place.path != new_place.path {
             effects.push(format!("Was in {}", old_place.path.as_str()));
+        }
+        if old.declaration != new.declaration {
+            effects.push("Its declaration is different too".to_owned());
         }
     }
     match (old.exported, new.exported) {
@@ -493,7 +512,7 @@ fn effects(change: &SymbolChange) -> Vec<String> {
 }
 
 /// What changed in a file beyond its symbols, if anything did.
-fn other(file: &File<'_>, versions: &FileVersions, covered: &Covered) -> Option<Item> {
+fn other(file: &File<'_>, versions: &FileVersions, covered: &Covered) -> Vec<Item> {
     let changed = file.changed;
     let mut notes: Vec<String> = Vec::new();
     match (changed.status, &changed.old_path) {
@@ -510,7 +529,7 @@ fn other(file: &File<'_>, versions: &FileVersions, covered: &Covered) -> Option<
         };
         changed.path(side).is_some() && read.is_none()
     });
-    let mut place = None;
+    let mut places = Vec::new();
     if changed.binary {
         notes.push("binary file".to_owned());
     } else if edited && unread {
@@ -534,13 +553,13 @@ fn other(file: &File<'_>, versions: &FileVersions, covered: &Covered) -> Option<
         if incomplete {
             notes.push("parts could not be parsed, so items may be missing".to_owned());
         }
-        place = uncovered(file, covered);
         if changed.whitespace_only {
             notes.push("whitespace only".to_owned());
-        } else if place.is_some() {
-            notes.push("imports, comments or other lines outside the items above".to_owned());
-        } else if !covered.has(changed) {
-            notes.push("a change that Docket can't describe".to_owned());
+        } else {
+            places = uncovered(file, covered);
+            if places.is_empty() && !covered.has(changed) {
+                notes.push("a change that Docket can't describe".to_owned());
+            }
         }
     } else if notes.is_empty() {
         notes.push(match changed.status {
@@ -549,46 +568,54 @@ fn other(file: &File<'_>, versions: &FileVersions, covered: &Covered) -> Option<
             _ => "no line changed".to_owned(),
         });
     }
-    if notes.is_empty() {
-        return None;
-    }
-    let target = |side: Side| {
-        let lines = place
-            .filter(|(changed_side, _)| *changed_side == side)
-            .map(|(_, lines)| lines);
+    let entry = |what: String, old: Option<Target>, new: Option<Target>| Item {
+        section: Section::Other,
+        name: changed.display_path().to_owned(),
+        what,
+        effects: Vec::new(),
+        old,
+        new,
+    };
+    let target = |side: Side, lines: Option<LineRange>| {
         Some(Target {
             path: changed.path(side)?.clone(),
             side,
             lines,
         })
     };
-    // Lines that are only gone can't be shown in the new version.
-    let only_removed = matches!(place, Some((Side::Old, _)));
-    Some(Item {
-        section: Section::Other,
-        name: changed.display_path().to_owned(),
-        what: notes.join(" · "),
-        effects: Vec::new(),
-        old: target(Side::Old),
-        new: if only_removed {
-            None
-        } else {
-            target(Side::New)
-        },
-    })
+    let about_file = (!notes.is_empty()).then(|| {
+        entry(
+            notes.join(" · "),
+            target(Side::Old, None),
+            target(Side::New, None),
+        )
+    });
+    let about_lines = places.into_iter().map(|(old, new)| {
+        entry(
+            "imports, comments or other lines outside the items above".to_owned(),
+            old.and_then(|lines| target(Side::Old, Some(lines))),
+            new.and_then(|lines| target(Side::New, Some(lines))),
+        )
+    });
+    about_file.into_iter().chain(about_lines).collect()
 }
 
-/// The first place in a file where lines changed that no item accounts for.
-fn uncovered(file: &File<'_>, covered: &Covered) -> Option<(Side, LineRange)> {
-    file.changed.hunks.iter().find_map(|hunk| {
-        let rest = |side: Side, start: u32, count: u32| {
-            let lines = LineRange::new(start, start.checked_add(count.checked_sub(1)?)?).ok()?;
-            Some(covered.rest(side, file.changed.path(side)?, file.text(side), lines))
-        };
-        let old = rest(Side::Old, hunk.old_start, hunk.old_count).unwrap_or_default();
-        let new = rest(Side::New, hunk.new_start, hunk.new_count).unwrap_or_default();
-        leftover(&old, &new)
-    })
+/// Every place in a file where lines changed that no item accounts for.
+fn uncovered(file: &File<'_>, covered: &Covered) -> Vec<(Option<LineRange>, Option<LineRange>)> {
+    let hunks = file.changed.hunks.iter();
+    hunks
+        .map(|hunk| {
+            let rest = |side: Side, start: u32, count: u32| {
+                let end = start.checked_add(count.checked_sub(1)?)?;
+                let lines = LineRange::new(start, end).ok()?;
+                Some(covered.rest(side, file.changed.path(side)?, file.text(side), lines))
+            };
+            let old = rest(Side::Old, hunk.old_start, hunk.old_count).unwrap_or_default();
+            let new = rest(Side::New, hunk.new_start, hunk.new_count).unwrap_or_default();
+            leftover(&old, &new)
+        })
+        .filter(|place| *place != (None, None))
+        .collect()
 }
 
 impl Covered {

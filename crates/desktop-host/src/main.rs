@@ -8,7 +8,7 @@ use docket_desktop_host::options::Options;
 use docket_desktop_host::{app, banner, diagnostics, start_journal};
 
 fn main() -> ExitCode {
-    let options = match Options::parse(rune::extra_args().iter().cloned()) {
+    let mut options = match Options::parse(rune::extra_args().iter().cloned()) {
         Ok(options) => options,
         Err(problem) => {
             report(&problem.to_string());
@@ -30,6 +30,12 @@ fn main() -> ExitCode {
         ));
     }
     tracing::info!(event = "app.start", build = banner());
+    // The same flags that `rune` takes out of `extra_args`.
+    options.headless = std::env::args_os().any(|argument| {
+        let argument = argument.to_string_lossy();
+        let flag = argument.split('=').next().unwrap_or_default();
+        matches!(flag, "--snap" | "--tree" | "--script")
+    });
     app::spec(options).run();
     ExitCode::SUCCESS
 }

@@ -77,6 +77,7 @@ fn measure(files: usize, functions: usize) -> Result<serde_json::Value, Box<dyn 
         mock: docket_analysis::MockBehavior::Normal,
         orchestrator: None,
         diagnostics: false,
+        headless: false,
     };
     let start = Instant::now();
     let mut window = app::spec(options).headless_runtime((1360.0, 860.0), Env::new(false, 1.0));

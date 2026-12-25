@@ -1,11 +1,15 @@
 //! The demo review in the real view tree, driven by clicks and keys through Rune's headless
 //! runtime: layout, hit testing, focus and the view all run; only the pixels are missing.
 
+use std::time::{Duration, Instant};
+
 use docket_analysis::MockBehavior;
 use docket_desktop_host::app::{self, HostState};
-use docket_desktop_host::options::Options;
+use docket_desktop_host::options::{First, Options};
 use docket_domain::decision::Disposition;
-use docket_workspace::{BreakdownView, ReviewScreen, ReviewTab, ReviewView, Screen};
+use docket_domain::text::Title;
+use docket_fixtures::{RepositoryBuilder, TreeFile};
+use docket_workspace::{BreakdownView, NewReview, ReviewScreen, ReviewTab, ReviewView, Screen};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::Value;
 
@@ -28,6 +32,7 @@ mod support {
                 mock,
                 orchestrator: None,
                 diagnostics: false,
+                headless: false,
             };
             let runtime =
                 app::spec(options).headless_runtime((1360.0, 860.0), Env::new(false, 1.0));
@@ -207,6 +212,54 @@ fn a_review_opens_on_what_changed_and_the_diff_is_one_step_behind() {
     window.type_text("b");
     window.press(Key::Escape);
     assert!(window.has("inbox/list"));
+}
+
+/// The other tests wait for the breakdown. A window doesn't: it draws, and time passes.
+#[test]
+fn a_large_change_appears_when_it_has_been_read() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let repository = folder.path().join("large.git");
+    let mut builder = RepositoryBuilder::create(&repository).expect("creates");
+    let mut commit = |value: u32, parent: Option<&str>| {
+        let functions: Vec<String> = (0..5_000)
+            .map(|number| format!("function f{number}() {{ return {value}; }}\n"))
+            .collect();
+        let text = functions.concat();
+        let file = TreeFile {
+            path: "a.ts",
+            content: text.as_bytes(),
+        };
+        builder.commit("change", parent, &[file]).expect("commits")
+    };
+    let base = commit(1, None);
+    let head = commit(2, Some(&base));
+    let options = Options {
+        data_folder: folder.path().join("data"),
+        first: Some(First::Change(NewReview {
+            title: Title::new("Large").expect("valid"),
+            repository,
+            target: base,
+            head,
+        })),
+        dark: Some(false),
+        mock: MockBehavior::Normal,
+        orchestrator: None,
+        diagnostics: false,
+        headless: false,
+    };
+    let mut runtime = app::spec(options).headless_runtime((1360.0, 860.0), Env::new(false, 1.0));
+    runtime.frame(0.05);
+    assert!(runtime.find("breakdown/reading").is_some());
+    let start = Instant::now();
+    while runtime.find("breakdown/item-0").is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "it never appears"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        runtime.frame(0.05);
+    }
+    assert!(runtime.find("breakdown/hidden").is_some());
 }
 
 #[test]

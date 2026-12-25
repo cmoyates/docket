@@ -21,6 +21,8 @@ pub struct Options {
     pub orchestrator: Option<PathBuf>,
     /// Print a report about this installation instead of opening a window.
     pub diagnostics: bool,
+    /// Rune draws without a window, on a clock that doesn't wait for other threads.
+    pub headless: bool,
 }
 
 /// What to open first.
@@ -109,6 +111,7 @@ impl Options {
             mock,
             orchestrator,
             diagnostics,
+            headless: false,
         })
     }
 }

@@ -11,4 +11,4 @@ Tests | the owner can describe a project | test · added |  | test/projects.test
 Tests | someone else can't rename a project | test · removed |  | test/projects.test.ts:12-15 before
 Everything else | assets/logo.bin | binary file |  | assets/logo.bin
 Everything else | docs/projects-api.md | renamed from docs/api.md · not a language that Docket breaks down |  | docs/projects-api.md
-Everything else | src/auth/session.ts | whitespace only |  | src/auth/session.ts:2-12
+Everything else | src/auth/session.ts | whitespace only |  | src/auth/session.ts

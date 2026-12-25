@@ -46,7 +46,7 @@ window "Docket"
       label "Changes that belong to no function, type or test above. Read them in the diff."
       button "assets/logo.bin binary file" ["unchecked"]
       button "docs/projects-api.md renamed from docs/api.md · not a language that Docket breaks down" ["unchecked"]
-      button "src/auth/session.ts whitespace only src/auth/session.ts:2–12 (after)" ["unchecked"]
+      button "src/auth/session.ts whitespace only" ["unchecked"]
   tab-list "Review"
     tab "Summary" ["unselected"]
     tab "Findings" ["selected"]

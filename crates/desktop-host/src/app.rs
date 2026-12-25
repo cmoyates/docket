@@ -53,6 +53,8 @@ pub struct HostState {
     pub(crate) palette: Option<Palette>,
     /// `None` follows the system.
     pub(crate) dark: Option<bool>,
+    /// Whether to wait for other threads, because the clock doesn't.
+    headless: bool,
     /// The wall clock when the window's own clock read zero.
     started_at: UnixMillis,
     /// The last jump the diff has made.
@@ -108,10 +110,14 @@ impl HostState {
             note: TextEdit::default(),
             palette: None,
             dark: options.dark,
+            headless: options.headless,
             started_at,
             followed: 0,
             followed_item: None,
         };
+        if state.headless {
+            state.finish_reading();
+        }
         state.follow_model();
         state
     }
@@ -174,6 +180,9 @@ impl HostState {
 
     /// Lets the application catch up with the clock, and the diff with the application.
     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        if self.headless {
+            self.finish_reading();
+        }
         let Ok(model) = &mut self.docket else {
             return false;
         };
@@ -379,6 +388,7 @@ mod tests {
             mock: docket_analysis::MockBehavior::Normal,
             orchestrator: None,
             diagnostics: false,
+            headless: false,
         });
         let mut checked = 0;
         for place in [Place::Breakdown, Place::Diff, Place::Inbox] {

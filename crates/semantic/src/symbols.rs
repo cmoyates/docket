@@ -19,6 +19,9 @@ const MAX_NAME_BYTES: usize = 256;
 /// Containers stop adding to a symbol's name once they are this long, in bytes.
 const MAX_CONTAINER_BYTES: usize = 512;
 
+/// How far to look for other code on the line of a symbol, in bytes. Further away counts as code.
+const MAX_AROUND: usize = 512;
+
 /// How deep types are listed within types. Reading a type reads all that is in it.
 const MAX_TYPE_DEPTH: usize = 16;
 
@@ -50,6 +53,12 @@ pub struct Symbol {
     pub lines: LineRange,
     /// The code before the body, without comments and layout.
     pub signature: ContentDigest,
+    /// The signature without the symbol's own name, to compare it after a rename.
+    pub declaration: ContentDigest,
+    /// Whether its first line holds no code before it.
+    pub starts_line: bool,
+    /// Whether its last line holds no code after it.
+    pub ends_line: bool,
     /// The body, without comments and layout.
     pub body: ContentDigest,
     pub calls: Vec<Call>,
@@ -65,6 +74,8 @@ pub struct FileSymbols {
     pub symbols: Vec<Symbol>,
     /// Comments, each with the lines it covers.
     pub comments: Vec<(LineRange, String)>,
+    /// The lines that hold a comment or an attribute and nothing else.
+    pub notes: BTreeSet<u32>,
     /// The parser had to skip something. What it found may be incomplete.
     pub has_errors: bool,
 }
@@ -179,6 +190,9 @@ impl<'a> Reader<'a> {
 
     fn visit<'tree>(&mut self, visit: &Visit<'tree>, pending: &mut Vec<Visit<'tree>>) {
         let node = visit.node;
+        if is_comment(node) || matches!(node.kind(), "attribute_item" | "decorator") {
+            self.add_notes(node);
+        }
         if is_comment(node) {
             if let Some(lines) = lines(node) {
                 self.found
@@ -279,6 +293,49 @@ impl<'a> Reader<'a> {
         (container, type_depth, exported)
     }
 
+    /// Notes the lines of a comment or attribute, unless it shares them with code.
+    fn add_notes(&mut self, node: Node<'_>) {
+        // Some comments include their line break.
+        let text = self.text(node).trim_end();
+        let end = node.start_byte() + text.len();
+        let (before, after) = self.around(node.start_byte(), end);
+        let row = u32::try_from(node.start_position().row);
+        let rows = u32::try_from(text.matches('\n').count());
+        if let (true, true, Ok(row), Ok(rows)) =
+            (before.trim().is_empty(), after.trim().is_empty(), row, rows)
+        {
+            self.found.notes.extend(row + 1..=row + 1 + rows);
+        }
+    }
+
+    /// What is on the first line before `start`, and on the last line after `end`. Text that
+    /// can't be read counts as code.
+    fn around(&self, start: usize, end: usize) -> (&'a str, &'a str) {
+        let is_break = |byte: &u8| *byte == b'\n';
+        let before = self.text.get(..start).unwrap_or_default();
+        let after = self.text.get(end..).unwrap_or_default();
+        // All of a minified file can be on one line, so only the nearest part is looked at.
+        let near = before.len().saturating_sub(MAX_AROUND);
+        let line_start = match before[near..].iter().rposition(is_break) {
+            Some(at) => Some(near + at + 1),
+            None => (near == 0).then_some(0),
+        };
+        let mut nearest = after.iter().take(MAX_AROUND);
+        let line_end = match nearest.position(is_break) {
+            Some(at) => Some(at),
+            None => (after.len() <= MAX_AROUND).then_some(after.len()),
+        };
+        let read = |bytes: Option<&'a [u8]>| {
+            bytes
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .unwrap_or("?")
+        };
+        (
+            read(line_start.and_then(|start| before.get(start..))),
+            read(line_end.and_then(|end| after.get(..end))),
+        )
+    }
+
     fn comments_inside(&mut self, node: Node<'_>) {
         for comment in descendants(node)
             .into_iter()
@@ -348,7 +405,19 @@ impl<'a> Reader<'a> {
                 .filter(|node| !is_comment(**node) && !is_optional_punctuation(**node))
                 .map(|node| self.text(*node))
         };
+        let own_name = node.child_by_field_name("name").map(|name| name.id());
+        let (before, after) = self.around(node.start_byte(), node.end_byte());
         let symbol = Symbol {
+            declaration: ContentDigest::of_fields(
+                nodes
+                    .iter()
+                    .filter(|node| node.child_count() == 0 && !in_body(**node))
+                    .filter(|node| !is_comment(**node) && !is_optional_punctuation(**node))
+                    .filter(|node| Some(node.id()) != own_name)
+                    .map(|node| self.text(*node)),
+            ),
+            starts_line: before.split_whitespace().all(is_declaration_word),
+            ends_line: is_end_of_declaration(after),
             name,
             kind,
             exported,
@@ -401,6 +470,20 @@ impl<'a> Reader<'a> {
             line: lines(name)?.start(),
         })
     }
+}
+
+/// Words that belong to a declaration, although the parser puts them outside of it.
+fn is_declaration_word(word: &str) -> bool {
+    matches!(
+        word,
+        "export" | "default" | "declare" | "const" | "let" | "var"
+    )
+}
+
+/// Whether only the end of a declaration and a comment to the end of the line are in `text`.
+fn is_end_of_declaration(text: &str) -> bool {
+    let rest = text.trim_start_matches([';', ',', ' ', '\t', '\r']);
+    rest.is_empty() || rest.starts_with("//")
 }
 
 /// Tokens that a formatter adds and removes.
