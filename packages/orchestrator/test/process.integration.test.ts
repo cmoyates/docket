@@ -1,5 +1,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -11,8 +15,11 @@ import { demoRequest } from "./support.ts";
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
-const start = (fault = "none") => {
-  const child = spawn("bun", [main, fault], { stdio: ["pipe", "pipe", "pipe"] });
+const start = (fault = "none", options: { more?: string[]; folder?: string } = {}) => {
+  const child = spawn("bun", [main, fault, ...(options.more ?? [])], {
+    stdio: ["pipe", "pipe", "pipe"],
+    cwd: options.folder,
+  });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let log = "";
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
@@ -71,6 +78,43 @@ describe("the orchestrator process", () => {
     await orchestrator.next();
     orchestrator.close();
     assert.strictEqual(await exitCode(orchestrator.exit), 0);
+  });
+
+  it("sends nothing to a proxy that a .env file names", async () => {
+    const asked: string[] = [];
+    const proxy = createServer((incoming, response) => {
+      asked.push(incoming.url ?? "");
+      response.end("{}");
+    });
+    await new Promise<void>((resolve) => {
+      proxy.listen(0, "127.0.0.1", resolve);
+    });
+    const listening = proxy.address();
+    const port = typeof listening === "object" ? listening?.port : undefined;
+    const folder = await mkdtemp(join(tmpdir(), "docket-"));
+    const names = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
+    await writeFile(
+      join(folder, ".env"),
+      names.map((name) => `${name}=http://127.0.0.1:${port}`).join("\n"),
+    );
+    // Nothing listens on port 1, so an answer could only come from the proxy.
+    const orchestrator = start("local", { more: ["http://127.0.0.1:1", "small"], folder });
+    await orchestrator.next();
+    const file = {
+      newPath: "a.ts",
+      status: "added",
+      hunks: [
+        {
+          range: { oldStart: 0, oldCount: 0, newStart: 1, newCount: 1 },
+          oldLines: [],
+          newLines: ["secret"],
+        },
+      ],
+    };
+    orchestrator.send({ ...demoRequest, files: [file] });
+    await orchestrator.exit;
+    proxy.close();
+    assert.isEmpty(asked);
   });
 
   it("refuses a request it can't read, without repeating it", async () => {

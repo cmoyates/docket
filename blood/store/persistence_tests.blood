@@ -1,6 +1,22 @@
 /// What survives closing the database, and what the database refuses.
 namespace store
 
+test "a review's answers are forgotten, and nobody else's" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        // Nothing was ever asked.
+        forget_answers(folder.path(), review_id()?)?
+        assert !std.sys.Fs.exists(answers_path(folder.path()))?
+        let database = Database.open(answers_path(folder.path()))?
+        defer database.close()
+        forget_answers(folder.path(), review_id()?)?
+        database.run_script("CREATE TABLE answers (question TEXT, review_id TEXT, answer TEXT); INSERT INTO answers VALUES ('q', 'review_1', 'a'), ('q', 'review_2', 'a')")?
+        forget_answers(folder.path(), review_id()?)?
+        assert database.query("SELECT review_id FROM answers", [])? == [[.Text("review_2")]]
+    }
+}
+
 priv fn review_id() -> domain.ReviewId fails { domain.InvalidIdentifier } { domain.ReviewId.new("review_1")? }
 
 priv fn entry(kind: AuditKind) -> AuditEntry {

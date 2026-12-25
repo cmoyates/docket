@@ -43,7 +43,7 @@ priv fn system_is_dark() -> bool needs { std.sys.Process } {
 
 priv fn provider_for(options: Options) -> analysis.Provider {
     let source: analysis.ProviderSource = match options.orchestrator {
-        .Some(file) => .Orchestrator(orchestrator_command(file, options.model))
+        .Some(file) => .Orchestrator(orchestrator_command(file, options.model, options.data_folder))
         .None => .Local(analysis.Mock { behavior: options.mock, pace: MOCK_PACE })
     }
     analysis.Provider { source: move source, sends_code_elsewhere: false }

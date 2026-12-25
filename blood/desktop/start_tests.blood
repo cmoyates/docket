@@ -64,18 +64,18 @@ test "mistakes in the command line are named" {
 }
 
 test "an orchestrator in TypeScript runs in Bun, any other by itself" {
-    let script = orchestrator_command("packages/orchestrator/src/main.ts", .None)
+    let script = orchestrator_command("packages/orchestrator/src/main.ts", .None, "/data")
     assert script.program == "bun" && script.arguments == ["packages/orchestrator/src/main.ts"]
-    let program = orchestrator_command("dist/orchestrator", .None)
+    let program = orchestrator_command("dist/orchestrator", .None, "/data")
     assert program.program == "dist/orchestrator" && program.arguments.is_empty()
 }
 
 test "a model on this computer is handed to the orchestrator" {
     assert problem_with(["--model", "small"]) == Option<InvalidOptions>.Some(.ModelWithoutOrchestrator)
     let options = parse(["--orchestrator", "dist/orchestrator", "--model", "small"])?
-    assert orchestrator_command("dist/orchestrator", options.model).arguments == ["local", "http://127.0.0.1:11434", "small"]
+    assert orchestrator_command("dist/orchestrator", options.model, "/data").arguments == ["local", "http://127.0.0.1:11434", "small", "/data/answers.sqlite"]
     let elsewhere = parse(["--orchestrator", "x.ts", "--model", "small", "--model-server", "http://127.0.0.1:1234"])?
-    assert orchestrator_command("x.ts", elsewhere.model).arguments == ["x.ts", "local", "http://127.0.0.1:1234", "small"]
+    assert orchestrator_command("x.ts", elsewhere.model, "/data").arguments == ["x.ts", "local", "http://127.0.0.1:1234", "small", "/data/answers.sqlite"]
 }
 
 test "the log is private, and a full one is set aside" {

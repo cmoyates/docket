@@ -630,8 +630,10 @@ fn Workspace.reopen(mut ws: Workspace, now: domain.UnixMillis) needs { store.Sql
 }
 
 /// Deletes a review and its whole history from this machine.
-fn Workspace.delete_review(mut ws: Workspace, id: domain.ReviewId, now: domain.UnixMillis) needs { store.Sqlite, std.sys.Process } fails { WorkspaceError } {
+fn Workspace.delete_review(mut ws: Workspace, id: domain.ReviewId, now: domain.UnixMillis) needs { store.Sqlite, std.sys.Process, std.sys.Fs } fails { WorkspaceError } {
     if !ws.open.is_empty() && ws.open[0].review.id == id { ws.close_review(now) }
+    // First, so that a failure leaves the review there to be deleted again.
+    stored(try store.forget_answers(ws.folder, id))?
     stored(try ws.store.delete_review(id))?
     ws.log.push(LogEntry.new(.Info, "review.delete").text("review_id", id.as_str().to_owned()))
 }

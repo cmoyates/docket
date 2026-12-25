@@ -1,6 +1,8 @@
 import { FindingCategory, Severity } from "@docket/contracts";
 import { Clock, Effect, Layer, Ref, Schema, Stream } from "effect";
 
+import { digestOf, noCache } from "./answer-cache.ts";
+import type { AnswerCache } from "./answer-cache.ts";
 import { AnalysisProvider, ProviderFailure } from "./provider.ts";
 import type { AnalyzeRequest, Proposal } from "./provider.ts";
 
@@ -11,7 +13,7 @@ const TIME_BUDGET = 9 * 60 * 1000;
 /** Small enough for the context window that model servers start with. */
 const MAX_PART_CHARACTERS = 8000;
 const MAX_LINES_AT_ONCE = 100;
-const MAX_LINE_CHARACTERS = 400;
+const MAX_LINE_CHARACTERS = 2000;
 const MAX_FINDINGS_IN_PART = 5;
 const MAX_CITED_LINES = 200;
 
@@ -21,6 +23,8 @@ export interface LocalModel {
   /** A server with the OpenAI chat interface: Ollama, LM Studio or llama.cpp. */
   readonly server: string;
   readonly model: string;
+  /** Where answers are remembered. Without it, every question is asked. */
+  readonly cache?: AnswerCache;
 }
 
 type FileContext = AnalyzeRequest["files"][number];
@@ -114,7 +118,7 @@ const refuseCloudModel = Effect.fn("LocalProvider.refuseCloudModel")(function* (
   const cloud = rejected(
     "That model runs in Ollama's cloud and not on this computer. Docket didn't send it anything.",
   );
-  if (/[:-]cloud$/u.test(model)) {
+  if (/[:-]cloud$/iu.test(model)) {
     return yield* cloud;
   }
   const response = yield* ask(new URL("/api/tags", server));
@@ -122,12 +126,23 @@ const refuseCloudModel = Effect.fn("LocalProvider.refuseCloudModel")(function* (
     // Not Ollama. The other servers have no such list, and no cloud models.
     return undefined;
   }
-  const listed = yield* readJson(response).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Models)),
-    Effect.orElseSucceed(() => ({ models: [] })),
+  const list = yield* readJson(response);
+  if (typeof list !== "object" || list === null || !("models" in list)) {
+    // LM Studio answers paths that it doesn't know, with an error and no models.
+    return undefined;
+  }
+  // From here on it is Ollama, and what isn't known to be local is refused.
+  const { models } = yield* Schema.decodeUnknownEffect(Models)(list).pipe(
+    Effect.mapError(() => rejected("Docket can't tell whether that model runs on this computer.")),
   );
-  const names = new Set([model, `${model}:latest`]);
-  if (listed.models.some(({ name, remote_host }) => names.has(name) && remote_host !== undefined)) {
+  // Ollama doesn't tell capital letters from small ones.
+  const wanted = model.toLowerCase();
+  const names = new Set([wanted, `${wanted}:latest`]);
+  const matching = models.filter(({ name }) => names.has(name.toLowerCase()));
+  if (matching.length === 0) {
+    return yield* rejected("Ollama has no model of that name on this computer.");
+  }
+  if (matching.some(({ remote_host }) => remote_host !== undefined)) {
     return yield* cloud;
   }
   return undefined;
@@ -151,7 +166,13 @@ const cut = (hunk: Hunk): readonly Hunk[] => {
 };
 
 const numbered = (lines: readonly string[], start: number): string =>
-  lines.map((line, index) => `${start + index}| ${line.slice(0, MAX_LINE_CHARACTERS)}`).join("\n");
+  lines
+    .map((line, index) =>
+      line.length > MAX_LINE_CHARACTERS
+        ? `${start + index}| ${line.slice(0, MAX_LINE_CHARACTERS)} [the rest of this line is not shown]`
+        : `${start + index}| ${line}`,
+    )
+    .join("\n");
 
 const describeHunk = ({ newLines, oldLines, range }: Hunk): string =>
   `Before (old):\n${numbered(oldLines, range.oldStart)}\nAfter (new):\n${numbered(newLines, range.newStart)}`;
@@ -173,6 +194,22 @@ export const partsOf = (files: readonly FileContext[]): readonly Part[] =>
     }
     return parts.map((hunks) => ({ file, hunks }));
   });
+
+const cutPlacesIn = (
+  path: string | null | undefined,
+  lines: readonly string[],
+  start: number,
+): readonly string[] =>
+  lines.flatMap((line, index) =>
+    line.length > MAX_LINE_CHARACTERS ? [`${path ?? "unknown"}:${start + index}`] : [],
+  );
+
+/** The lines that are too long to be shown whole. */
+const cutLines = ({ file, hunks }: Part): readonly string[] =>
+  hunks.flatMap(({ newLines, oldLines, range }) => [
+    ...cutPlacesIn(file.newPath, newLines, range.newStart),
+    ...cutPlacesIn(file.oldPath, oldLines, range.oldStart),
+  ]);
 
 const describePart = ({ file, hunks }: Part): string =>
   `File: ${file.newPath ?? file.oldPath ?? "unknown"} (${file.status})\n\n${hunks.map(describeHunk).join("\n\n")}`;
@@ -227,25 +264,24 @@ const proposalsFor = (part: Part, partIndex: number, findings: readonly ModelFin
     ]);
   });
 
-/** What the model says about a part, or nothing if its answer can't be read. */
-const review = Effect.fn("LocalProvider.review")(function* (
-  server: URL,
-  model: string,
-  part: Part,
-) {
+const questionAbout = (model: string, part: Part): string =>
+  JSON.stringify({
+    model,
+    temperature: 0,
+    stream: false,
+    response_format: answerFormat,
+    messages: [
+      { role: "system", content: INSTRUCTIONS },
+      { role: "user", content: describePart(part) },
+    ],
+  });
+
+/** What the model answers, or nothing if it isn't a chat answer. */
+const answerTo = Effect.fn("LocalProvider.answerTo")(function* (server: URL, question: string) {
   const response = yield* ask(new URL("/v1/chat/completions", server), {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      model,
-      temperature: 0,
-      stream: false,
-      response_format: answerFormat,
-      messages: [
-        { role: "system", content: INSTRUCTIONS },
-        { role: "user", content: describePart(part) },
-      ],
-    }),
+    body: question,
   });
   if (!response.ok) {
     return yield* rejected(
@@ -254,16 +290,20 @@ const review = Effect.fn("LocalProvider.review")(function* (
   }
   return yield* readJson(response).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Chat)),
-    Effect.flatMap((chat) =>
-      Schema.decodeEffect(Schema.fromJsonString(ModelAnswer))(chat.choices[0].message.content),
-    ),
-    Effect.map((answer) => answer.findings),
-    Effect.catchTag("SchemaError", () => Effect.undefined),
+    Effect.map((chat) => chat.choices[0].message.content),
+    Effect.catchTag("SchemaError", () => Effect.succeed("")),
   );
 });
 
+/** The findings in an answer, or nothing if it can't be read. */
+const findingsIn = (answer: string) =>
+  Schema.decodeEffect(Schema.fromJsonString(ModelAnswer))(answer).pipe(
+    Effect.map(({ findings }) => findings),
+    Effect.catchTag("SchemaError", () => Effect.undefined),
+  );
+
 /** Reviews a change with a model that runs on this computer. It connects to nothing else. */
-export const layerLocalProvider = ({ model, server }: LocalModel) => {
+export const layerLocalProvider = ({ cache = noCache, model, server }: LocalModel) => {
   const analyze = (request: AnalyzeRequest) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -273,7 +313,9 @@ export const layerLocalProvider = ({ model, server }: LocalModel) => {
             "Docket only uses a model server on this computer, such as http://127.0.0.1:11434.",
           );
         }
-        yield* refuseCloudModel(url, model);
+        // Asked once, and only if there is something to send: a review that is all remembered
+        // needs no server.
+        const mayAsk = yield* Effect.cached(refuseCloudModel(url, model));
         const parts = partsOf(request.files);
         const total = parts.length;
         if (total === 0) {
@@ -295,11 +337,17 @@ export const layerLocalProvider = ({ model, server }: LocalModel) => {
                 retryable: false,
               });
             }
-            const findings = yield* review(url, model, part);
+            const question = questionAbout(model, part);
+            const digest = digestOf(`${url.origin} ${question}`);
+            const remembered = yield* cache.find(digest);
+            const answer =
+              remembered ?? (yield* mayAsk.pipe(Effect.andThen(answerTo(url, question))));
+            const findings = yield* findingsIn(answer);
             if (findings === undefined) {
               yield* Ref.update(unread, (count) => count + 1);
               return [progress(index + 1)];
             }
+            yield* cache.keep(digest, request.reviewId, answer);
             return [...proposalsFor(part, index, findings), progress(index + 1)];
           });
 
@@ -313,19 +361,32 @@ export const layerLocalProvider = ({ model, server }: LocalModel) => {
           ),
         );
         // A part that was not reviewed must not look like one without findings.
+        const cutPlaces = parts.flatMap(cutLines);
         const verdict = Stream.unwrap(
           Ref.get(unread).pipe(
-            Effect.map((count) =>
-              count === 0
+            Effect.map((count) => {
+              const gaps = [
+                ...(count > 0
+                  ? [
+                      `The model's answer about ${count} of ${total} parts of the change couldn't be read, so they weren't reviewed.`,
+                    ]
+                  : []),
+                ...(cutPlaces.length > 0
+                  ? [
+                      `${cutPlaces.length} lines were too long to show the model whole, the first at ${cutPlaces[0]?.slice(0, 500)}. Read them yourself.`,
+                    ]
+                  : []),
+              ];
+              return gaps.length === 0
                 ? Stream.empty
                 : Stream.fail(
                     new ProviderFailure({
                       category: "protocol",
-                      message: `The model's answer about ${count} of ${total} parts of the change couldn't be read, so they weren't reviewed.`,
+                      message: gaps.join(" "),
                       retryable: false,
                     }),
-                  ),
-            ),
+                  );
+            }),
           ),
         );
         return Stream.concat(reviews, verdict);

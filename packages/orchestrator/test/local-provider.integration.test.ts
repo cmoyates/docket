@@ -5,6 +5,7 @@ import { decodeProviderEvent } from "@docket/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Stream } from "effect";
 
+import { noCache, openAnswerCache } from "../src/answer-cache.ts";
 import { layerLocalProvider, partsOf } from "../src/local-provider.ts";
 import type { AnalyzeRequest } from "../src/provider.ts";
 import { runAnalysis } from "../src/run-analysis.ts";
@@ -87,12 +88,12 @@ const modelServer = (answer: string, options: { tags?: unknown; redirect?: strin
   );
 
 /** Everything one run sends, decoded as strictly as Docket decodes it. */
-const run = (server: string, model = "small") =>
-  runAnalysis(request).pipe(
+const run = (server: string, model = "small", cache = noCache, what = request) =>
+  runAnalysis(what).pipe(
     Stream.mapEffect((event) => decodeProviderEvent(event)),
     Stream.runCollect,
     Effect.map((events) => Array.from(events)),
-    Effect.provide(layerLocalProvider({ server, model })),
+    Effect.provide(layerLocalProvider({ cache, server, model })),
   );
 
 /** How the last run ended, if it failed. */
@@ -159,10 +160,78 @@ describe("the local model", () => {
     Effect.gen(function* () {
       const tags = { models: [{ name: "mine:latest", remote_host: "https://ollama.com:443" }] };
       const { address, asked } = yield* modelServer("{}", { tags });
-      for (const model of ["kimi:cloud", "gpt-oss:120b-cloud", "mine", "mine:latest"]) {
+      for (const model of [
+        "kimi:cloud",
+        "Kimi:Cloud",
+        "gpt-oss:120b-cloud",
+        "mine",
+        "Mine:LATEST",
+      ]) {
         assert.include(failureOf(yield* run(address, model))?.message, "cloud");
       }
       assert.isEmpty(chats(asked));
+    }),
+  );
+
+  it.live("asks about the same code once, also for another review and without the server", () =>
+    Effect.gen(function* () {
+      const cache = yield* openAnswerCache(":memory:");
+      const { address, asked, server } = yield* modelServer(
+        JSON.stringify({ findings: [finding] }),
+      );
+      const first = yield* run(address, "small", cache);
+      const longer = { ...request, files: [...request.files, file("src/b.ts", 2)] };
+      yield* run(address, "small", cache, longer);
+      assert.lengthOf(chats(asked), 2, "only the added file was a new question");
+      yield* run(address, "other", cache);
+      assert.lengthOf(chats(asked), 3, "another model is asked itself");
+      server.closeAllConnections();
+      server.close();
+      const again = yield* run(address, "small", cache, { ...request, reviewId: "review_2" });
+      assert.deepStrictEqual(
+        again.filter(({ kind }) => kind !== "run.progress").map(({ payload }) => payload),
+        first.filter(({ kind }) => kind !== "run.progress").map(({ payload }) => payload),
+      );
+    }),
+  );
+
+  it.live("doesn't remember an answer it can't read, and works if the cache can't be opened", () =>
+    Effect.gen(function* () {
+      const cache = yield* openAnswerCache(":memory:");
+      const { address, asked } = yield* modelServer("nonsense");
+      yield* run(address, "small", cache);
+      yield* run(address, "small", cache);
+      assert.lengthOf(chats(asked), 2);
+      const broken = yield* openAnswerCache("/no/such/folder/answers.sqlite");
+      yield* run(address, "small", broken);
+      assert.lengthOf(chats(asked), 3);
+    }),
+  );
+
+  it.live("refuses a model that Ollama doesn't list, or a list it can't read", () =>
+    Effect.gen(function* () {
+      for (const tags of [{ models: [] }, { models: [{ title: "small" }] }]) {
+        const { address, asked } = yield* modelServer("{}", { tags });
+        assert.strictEqual(failureOf(yield* run(address))?.category, "rejected");
+        assert.isEmpty(chats(asked));
+      }
+    }),
+  );
+
+  it.live("says which lines were too long to show whole", () =>
+    Effect.gen(function* () {
+      const { address, asked } = yield* modelServer(JSON.stringify({ findings: [] }));
+      const long = file("src/a.ts", 1);
+      const hunks = long.hunks.map((hunk) => ({
+        ...hunk,
+        newLines: [`${"x".repeat(5000)}evil()`],
+      }));
+      const events = yield* run(address, "small", noCache, {
+        ...request,
+        files: [{ ...long, hunks }],
+      });
+      assert.include(failureOf(events)?.message, "src/a.ts:21");
+      assert.include(chats(asked)[0]?.body, "[the rest of this line is not shown]");
     }),
   );
 

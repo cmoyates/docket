@@ -157,11 +157,12 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
 
 /// How to start the orchestrator in `file`: a TypeScript file needs Bun, anything else is a
 /// program.
-fn orchestrator_command(file: str, model: Option<LocalModel>) -> analysis.SidecarCommand {
+/// It remembers the model's answers in `data_folder`.
+fn orchestrator_command(file: str, model: Option<LocalModel>, data_folder: str) -> analysis.SidecarCommand {
     let script = file.ends_with(".ts")
     let arguments: Vec<str> = if script { [file.clone()] } else { [] }
     if model is .Some(local) {
-        for argument in ["local", local.server, local.name] { arguments.push(argument.clone()) }
+        for argument in ["local", local.server, local.name, store.answers_path(data_folder)] { arguments.push(argument.clone()) }
     }
     analysis.SidecarCommand {
         program: if script { "bun" } else { file.clone() }
