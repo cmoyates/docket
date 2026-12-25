@@ -1,0 +1,113 @@
+/// Runs `git` with a clean environment and bounded output.
+namespace repo
+
+/// The most output Docket reads from one command.
+const MAX_OUTPUT_BYTES: u64 = 67_108_864
+/// How long one command may take.
+const TIMEOUT_SECONDS: u64 = 30
+const TIMEOUT_NS: u64 = 30_000_000_000
+
+/// Reading the repository failed. The messages name commands, never paths or file contents.
+@derive(Eq, Show)
+pub enum GitError {
+    NotARepository
+    Unavailable
+    Failed { command: str }
+    TimedOut { command: str }
+    TooMuchOutput { command: str }
+    UnknownRevision
+    NoCommonAncestor
+    TooManyFiles { count: u64, limit: u64 }
+    NonUtf8Path
+    UnexpectedOutput { command: str }
+}
+
+pub fn GitError.message(error: GitError) -> str {
+    match error {
+        .NotARepository => "the folder is not a Git repository, or can't be read"
+        .Unavailable => "git could not be run"
+        .Failed(command) => "git $command failed"
+        .TimedOut(command) => "git $command took longer than $TIMEOUT_SECONDS seconds"
+        .TooMuchOutput(command) => "git $command produced more output than Docket reads"
+        .UnknownRevision => "no commit goes by that name"
+        .NoCommonAncestor => "the two commits share no history"
+        .TooManyFiles { count, limit } => "the change touches $count files; Docket reviews at most $limit"
+        .NonUtf8Path => "a changed file's name is not valid UTF-8"
+        .UnexpectedOutput(command) => "git $command answered in a form Docket doesn't understand"
+    }
+}
+
+/// The environment Git gets. Inherited `GIT_*` variables would redirect a command to another
+/// repository.
+priv fn clean_environment() -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for name in ["PATH", "HOME", "XDG_CONFIG_HOME", "DEVELOPER_DIR", "TMPDIR"] {
+        if std.sys.Env.var(name) is .Some(value) { entries.push("$name=$value") }
+    }
+    entries.push("LC_ALL=C")
+    entries.push("GIT_OPTIONAL_LOCKS=0")
+    entries.push("GIT_TERMINAL_PROMPT=0")
+    // A partial clone must fail instead of fetching.
+    entries.push("GIT_NO_LAZY_FETCH=1")
+    entries
+}
+
+/// `git` for one repository, with settings no repository can override.
+priv fn git(git_dir: str, arguments: [str], variables: [str]) -> std.sys.Command needs { std.sys.Env } {
+    let command = std.sys.command("git")
+    command.args = [
+        "--git-dir",
+        git_dir.clone(),
+        "--no-pager",
+        "--no-replace-objects",
+        "--literal-pathspecs",
+        // Settings that could start a program or hide a change.
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.attributesFile=/dev/null",
+    ]
+    for argument in arguments { command.args.push(argument.clone()) }
+    // With `--git-dir` alone, Git would take the current folder for a work tree.
+    command.cwd = git_dir.clone()
+    let environment = clean_environment()
+    for variable in variables { environment.push(variable.clone()) }
+    command.env = .Some(move environment)
+    command.stderr = .Null
+    command.timeout_ns = TIMEOUT_NS
+    command
+}
+
+priv fn failure_of(kind: std.sys.IoKind, command: str) -> GitError {
+    if kind == .TimedOut { GitError.TimedOut(command.clone()) } else { GitError.Unavailable }
+}
+
+priv struct Answer { output: Vec<u8>, success: bool }
+
+/// Runs `git arguments`, whose first is the command's name.
+priv fn run_with_status(git_dir: str, arguments: [str], variables: [str]) -> Answer
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let name = arguments[0].clone()
+    let command = git(git_dir, arguments, variables)
+    let result = try { std.sys.run_bytes(command, MAX_OUTPUT_BYTES)? } catch {
+        std.sys.IoError { kind, .. } => fail failure_of(kind, name)
+    }
+    if result.timed_out { fail .TimedOut(move name) }
+    if result.truncated { fail .TooMuchOutput(move name) }
+    if result.spawn is .Some(_) { fail .Unavailable }
+    Answer { success: result.status == .Code(0), output: result.stdout.clone() }
+}
+
+priv fn run(git_dir: str, arguments: [str], variables: [str]) -> Vec<u8>
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let answer = run_with_status(git_dir, arguments, variables)?
+    if !answer.success { fail .Failed(arguments[0].clone()) }
+    answer.output.clone()
+}
+
+/// The output as one trimmed line of text.
+priv fn line(output: [u8]) -> str { std.text.from_utf8_lossy(output).trim_end() }

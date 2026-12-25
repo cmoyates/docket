@@ -1,0 +1,32 @@
+/// Where things are in the tree of the window, for what has to be found again: to focus it, or to
+/// scroll it into view.
+namespace desktop
+
+priv fn columns_id() -> ui.Id { ui.key("docket").child("columns") }
+
+fn queue_list_id() -> ui.Id { columns_id().child("queue").child("list") }
+
+fn queue_row_key(id: domain.ReviewId) -> str { "review-${id.as_str()}" }
+
+fn queue_row_id(id: domain.ReviewId) -> ui.Id { queue_list_id().child("content").child(queue_row_key(id)) }
+
+priv fn workspace_id() -> ui.Id { columns_id().child("main").child("workspace") }
+
+fn diff_id() -> ui.Id { workspace_id().child("diff") }
+
+/// The breakdown and the panel start at their top for each review, so each review has its own.
+fn App.review_key(app: App, name: str) -> str {
+    if app.review is .Some(id) { "$name-${id.as_str()}" } else { name.clone() }
+}
+
+fn App.breakdown_id(app: App) -> ui.Id { workspace_id().child(app.review_key("breakdown")) }
+
+fn App.note_id(app: App) -> ui.Id {
+    workspace_id().child("side").child(app.review_key("Findings")).child("content").child("card").child("note").child("field")
+}
+
+priv fn palette_id() -> ui.Id { ui.key("docket").child("palette").child("center").child("middle").child("panel") }
+
+fn palette_field_id() -> ui.Id { palette_id().child("search") }
+
+fn palette_list_id() -> ui.Id { palette_id().child("list") }

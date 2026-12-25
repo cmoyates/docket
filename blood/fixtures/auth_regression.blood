@@ -1,0 +1,71 @@
+/// A pull request that quietly drops an ownership check. See
+/// `fixtures/repositories/auth-regression/README.md` for what it contains and why.
+namespace fixtures.auth_regression
+
+/// The branch the change targets.
+pub const BASE_BRANCH: str = "main"
+/// The change under review.
+pub const HEAD_BRANCH: str = "update-project-details"
+/// The change after a force-push.
+pub const REWRITTEN_BRANCH: str = "update-project-details-rewritten"
+
+/// The commits' SHAs, the same on every machine.
+pub const BASE_SHA: str = "53f616446c0ae68eea7829072671830085962f51"
+pub const HEAD_SHA: str = "c403afba81b75b9d326418e0aed7b6f1a39d98df"
+pub const REWRITTEN_SHA: str = "56bff907d913c1565c2c3a50c53f2795ac66adfe"
+
+priv fn logo(tail: [u8]) -> fixtures.TreeFile {
+    let content: Vec<u8> = [0]
+    content.append_move(std.bytes.of_str("DOCKET"))
+    content.push(0)
+    for byte in tail { content.push(byte) }
+    fixtures.TreeFile { path: "assets/logo.bin", content: move content }
+}
+
+priv fn source(version: str, path: str) -> fixtures.TreeFile fails { fixtures.FixtureError } {
+    let .Some(text) = embedded("$version/${path}.fixture") else { fail .Io(path.clone()) }
+    fixtures.TreeFile.text(path, text)
+}
+
+/// Builds the repository at `git_dir`. Building it again changes nothing.
+pub fn build(git_dir: str) needs { std.sys.Process, std.sys.Env } fails { fixtures.FixtureError } {
+    let repository = fixtures.Builder.create(git_dir)?
+    let base = repository.commit("Projects API with ownership checks", .None, [
+        logo([1, 2, 3]),
+        source("base", "docs/api.md")?,
+        source("base", "src/api/legacy.ts")?,
+        source("base", "src/api/projects.ts")?,
+        source("base", "src/api/store.ts")?,
+        source("base", "src/auth/ownership.ts")?,
+        source("base", "src/auth/session.ts")?,
+        source("base", "src/util/format.ts")?,
+        source("base", "test/projects.test.ts")?,
+    ])?
+    repository.set_branch(BASE_BRANCH, base)?
+    for (version, branch) in [("head", HEAD_BRANCH), ("rewritten", REWRITTEN_BRANCH)] {
+        let commit = repository.commit("Let updateProject change the description", .Some(base.clone()), [
+            logo([4, 5, 6, 7]),
+            source("head", "docs/projects-api.md")?,
+            source(version, "src/api/projects.ts")?,
+            source("base", "src/api/store.ts")?,
+            source("base", "src/auth/ownership.ts")?,
+            source("head", "src/auth/session.ts")?,
+            source("head", "src/util/format.ts")?,
+            source("head", "test/projects.test.ts")?,
+        ])?
+        repository.set_branch(branch, commit)?
+    }
+}
+
+test "the embedded files are the fixtures" {
+    provide { std.sys.Host } {
+        for version in ["base", "head", "rewritten"] {
+            for path in ["docs/api.md", "docs/projects-api.md", "src/api/projects.ts", "src/auth/session.ts", "test/projects.test.ts"] {
+                let name = "$version/${path}.fixture"
+                let file = "../fixtures/repositories/auth-regression/$name"
+                if !std.sys.Fs.exists(file)? { continue }
+                assert embedded(name) == .Some(std.sys.Fs.read_text(file)?)
+            }
+        }
+    }
+}

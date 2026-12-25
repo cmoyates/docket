@@ -1,0 +1,109 @@
+/// Reads the hunk headers of `git diff-tree --patch`. Only positions are kept: the text itself
+/// comes from the blobs.
+namespace repo
+
+const PATCH_COMMAND: str = "diff-tree --patch"
+
+/// What a patch says about one file.
+@derive(Eq, Show, Default)
+priv struct FilePatch {
+    hunks: Vec<domain.HunkRange>
+    additions: u32
+    deletions: u32
+    binary: bool
+}
+
+priv fn unexpected_patch() -> GitError { .UnexpectedOutput(PATCH_COMMAND) }
+
+/// Reads a decimal `u32` at `at`, or nothing if there is none or it is too large.
+priv fn read_number(text: [u8], mut at: u64) -> Option<u32> {
+    let start = at
+    let number: u64 = 0
+    while at < text.len() && text[at] >= '0' && text[at] <= '9' {
+        number = number * 10 + (text[at] - '0').to_u64()
+        if number > 4_294_967_295 { return .None }
+        at += 1
+    }
+    if at == start { return .None }
+    .Some(number.to_u32())
+}
+
+/// Reads `<sign>start[,count]`. A missing count means one.
+priv fn read_range(text: [u8], sign: u8, mut at: u64) -> Option<(u32, u32)> {
+    if at >= text.len() || text[at] != sign { return .None }
+    at += 1
+    let .Some(start) = read_number(text, mut at) else { return .None }
+    if at < text.len() && text[at] == ',' {
+        at += 1
+        let .Some(count) = read_number(text, mut at) else { return .None }
+        return .Some((start, count))
+    }
+    .Some((start, 1))
+}
+
+/// Parses `@@ -1,4 +1,5 @@`.
+priv fn read_hunk(line: [u8]) -> Option<domain.HunkRange> {
+    let at: u64 = 3
+    let .Some((old_start, old_count)) = read_range(line, '-', mut at) else { return .None }
+    if at >= line.len() || line[at] != ' ' { return .None }
+    at += 1
+    let .Some((new_start, new_count)) = read_range(line, '+', mut at) else { return .None }
+    if at + 2 >= line.len() || line[at] != ' ' || line[at + 1] != '@' { return .None }
+    .Some(domain.HunkRange { old_start: old_start, old_count: old_count, new_start: new_start, new_count: new_count })
+}
+
+/// Skips a hunk's body by its line counts, and counts its changed lines.
+priv fn read_body(output: [u8], hunk: domain.HunkRange, mut at: u64, mut file: FilePatch) fails { GitError } {
+    let old_left = hunk.old_count
+    let new_left = hunk.new_count
+    while old_left > 0 || new_left > 0 {
+        let .Some((start, end)) = next_part(output, '\n', mut at) else { fail unexpected_patch() }
+        if start == end { fail unexpected_patch() }
+        let mark = output[start]
+        // "\ No newline at end of file"
+        if mark == '\\' { continue }
+        if mark != ' ' && mark != '-' && mark != '+' { fail unexpected_patch() }
+        if mark != '+' {
+            if old_left == 0 { fail unexpected_patch() }
+            old_left -= 1
+        }
+        if mark != '-' {
+            if new_left == 0 { fail unexpected_patch() }
+            new_left -= 1
+        }
+        if mark == '-' { file.deletions += 1 }
+        if mark == '+' { file.additions += 1 }
+    }
+}
+
+priv fn starts_with(line: [u8], prefix: str) -> bool {
+    if line.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if line[i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+/// One entry per `diff --git` section, in order. A hunk's body is skipped by its line counts, so
+/// file content that looks like a header can't be mistaken for one.
+priv fn parse_patch(output: [u8]) -> Vec<FilePatch> fails { GitError } {
+    let files: Vec<FilePatch> = []
+    let at: u64 = 0
+    while next_part(output, '\n', mut at) is .Some((start, end)) {
+        let line = output[start..end]
+        if starts_with(line, "diff --git ") {
+            files.push(FilePatch.default())
+        } else if starts_with(line, "@@ -") {
+            if files.is_empty() { fail unexpected_patch() }
+            let .Some(hunk) = read_hunk(line) else { fail unexpected_patch() }
+            let last = files.len() - 1
+            read_body(output, hunk, mut at, mut files[last])?
+            files[last].hunks.push(hunk)
+        } else if starts_with(line, "Binary files ") {
+            if files.is_empty() { fail unexpected_patch() }
+            let last = files.len() - 1
+            files[last].binary = true
+        }
+    }
+    files
+}

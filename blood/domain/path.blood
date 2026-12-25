@@ -1,0 +1,98 @@
+/// Repository-relative paths and Git object names.
+namespace domain
+
+/// The longest repository path Docket accepts, in bytes.
+pub const MAX_PATH_LENGTH: u64 = 4096
+
+/// Why text is not a repository path.
+@derive(Copy, Eq, Show)
+pub enum InvalidRepoPath {
+    Empty
+    TooLong
+    Absolute
+    /// A repository path has no empty, '.' or '..' segment.
+    UnsafeSegment
+    Nul
+}
+
+/// Whether a segment is empty, `.` or `..`.
+priv fn is_unsafe_segment(length: u64, dots: u64) -> bool { length <= 2 && dots == length }
+
+priv fn path_problem(text: str) -> Option<InvalidRepoPath> {
+    if text.is_empty() { return .Some(.Empty) }
+    if text.len() > MAX_PATH_LENGTH { return .Some(.TooLong) }
+    if text.starts_with("/") { return .Some(.Absolute) }
+    for i in 0..text.len() {
+        if text.byte(i) == '\0' { return .Some(.Nul) }
+    }
+    // The current segment's length, and how many of its characters are dots.
+    let length: u64 = 0
+    let dots: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte == '/' {
+            if is_unsafe_segment(length, dots) { return .Some(.UnsafeSegment) }
+            length = 0
+            dots = 0
+        } else {
+            length += 1
+            if byte == '.' { dots += 1 }
+        }
+    }
+    if is_unsafe_segment(length, dots) { .Some(.UnsafeSegment) } else { .None }
+}
+
+priv fn is_repo_path(text: str) -> bool { match path_problem(text) { .None => true, .Some(_) => false } }
+
+type RepoPathText = str where is_repo_path(self)
+
+/// A `/`-separated path inside a repository. It can't be absolute or climb out with `..`, so
+/// joining it to a repository root stays inside the root (symbolic links aside).
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct RepoPath { priv text: RepoPathText }
+
+pub fn RepoPath.new(text: str) -> RepoPath fails { InvalidRepoPath } {
+    if path_problem(text) is .Some(problem) { fail problem }
+    RepoPath { text: RepoPathText(text.clone()) }
+}
+
+pub fn RepoPath.as_str(path: RepoPath) -> view str from { path } { lend(path.text) }
+
+/// The last segment.
+pub fn RepoPath.file_name(path: RepoPath) -> str {
+    let text = path.as_str()
+    let start = (try std.text.rfind(text, "/")).ok()
+    if start is .Some(slash) { text[slash + 1..].clone() } else { text.to_owned() }
+}
+
+/// The text after the file name's last dot, if there is one.
+pub fn RepoPath.extension(path: RepoPath) -> Option<str> {
+    let name = path.file_name()
+    let last_dot = (try std.text.rfind(name, ".")).ok()
+    if last_dot is .Some(dot) && dot > 0 { .Some(name[dot + 1..].clone()) } else { .None }
+}
+
+/// The text is not a full Git object name.
+@derive(Copy, Eq, Show)
+pub struct InvalidObjectId {}
+
+priv fn is_object_id(text: str) -> bool { is_hex_of_length(text, 40) || is_hex_of_length(text, 64) }
+
+type ObjectIdText = str where is_object_id(self)
+
+/// A full Git object name: 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal characters.
+/// Abbreviations are refused, because they can become ambiguous.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct ObjectId { priv text: ObjectIdText }
+
+pub fn ObjectId.new(text: str) -> ObjectId fails { InvalidObjectId } {
+    if !is_object_id(text) { fail InvalidObjectId {} }
+    ObjectId { text: ObjectIdText(text.clone()) }
+}
+
+pub fn ObjectId.as_str(id: ObjectId) -> view str from { id } { lend(id.text) }
+
+/// Ten characters, for display only.
+pub fn ObjectId.short(id: ObjectId) -> str { id.as_str()[0..10].clone() }

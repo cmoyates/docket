@@ -1,0 +1,138 @@
+/// What Docket needs from a provider: a session it can poll and cancel, whether the provider is in
+/// this process or behind a pipe.
+namespace analysis
+
+/// Something a session produced.
+@derive(Eq, Show)
+pub enum SessionEvent {
+    /// One encoded [[domain.ProviderEvent]], not yet checked.
+    Message(Vec<u8>)
+    /// The session is over and nothing more will come.
+    Closed(domain.FailureCategory)
+}
+
+/// Who analyses a change.
+@derive(Eq, Show)
+pub enum ProviderSource {
+    /// The written review for the demo change, and Docket's own checks for every other. Both work
+    /// offline.
+    Local(Mock)
+    /// The written review, whatever the change is.
+    Demo(Mock)
+    Checks
+    /// The orchestrator, in its own process. It only has the local mock: a greeting that says
+    /// otherwise ends the run.
+    Orchestrator(SidecarCommand)
+}
+
+@derive(Eq, Show)
+pub struct Provider {
+    pub source: ProviderSource
+    /// Whether the change leaves this machine when this provider analyses it.
+    pub sends_code_elsewhere: bool
+}
+
+/// One analysis in progress, or one that is being cleaned up. [[Session.close]] ends it.
+pub linear struct Session {
+    priv review_id: domain.ReviewId
+    priv run_id: domain.RunId
+    /// What will be said, oldest first, from `next` on.
+    priv events: Vec<SessionEvent>
+    priv next: u64
+    priv next_at: i64
+    priv pace: i64
+    /// Whether it ignores a cancellation.
+    priv stalls: bool
+    /// Whether Docket's own checks still have to run. They wait for the first poll, so that the
+    /// reviewer sees that the analysis started.
+    priv checks_due: bool
+    /// The orchestrator's process, if there is one.
+    priv sidecars: Vec<Sidecar>
+}
+
+/// Starts one analysis. A provider that can't start says so through the session.
+pub fn Provider.start(provider: Provider, change: repo.LoadedSnapshot, review_id: domain.ReviewId, run_id: domain.RunId, now: domain.UnixMillis) -> Session
+    needs { std.sys.Process, std.sys.Env } {
+    let session = Session {
+        review_id: review_id.clone()
+        run_id: run_id.clone()
+        events: []
+        next: 0
+        next_at: now.value
+        pace: 0
+        stalls: false
+        checks_due: false
+        sidecars: Vec.new_linear<Sidecar>()
+    }
+    match provider.source {
+        .Local(mock) => {
+            if Mock.knows(change.snapshot.head) { session.replay(mock, change) } else { session.checks_due = true }
+        }
+        .Demo(mock) => session.replay(mock, change)
+        .Checks => session.checks_due = true
+        .Orchestrator(command) => {
+            match move (try Sidecar.start(command, change, review_id, run_id, now)) {
+                .Ok(sidecar) => session.sidecars.push_linear(move sidecar)
+                .Err(_) => session.events.push(.Closed(.Unavailable))
+            }
+        }
+    }
+    session
+}
+
+priv fn Session.replay(mut session: Session, mock: Mock, change: repo.LoadedSnapshot) {
+    let (events, stalls) = mock.play(change.snapshot, session.review_id, session.run_id)
+    session.events = move events
+    session.stalls = stalls
+    session.pace = mock.pace
+    session.next_at += mock.pace
+}
+
+priv fn checked(change: repo.LoadedSnapshot, review_id: domain.ReviewId, run_id: domain.RunId) -> Vec<Vec<u8>>
+    needs { semantic.Grammars }
+    fails { Unusable } {
+    check(change)?.encode(change, review_id, run_id)?
+}
+
+/// What arrived since the last call. `change` is the one the session was started for.
+pub fn Session.poll(mut session: Session, change: repo.LoadedSnapshot, now: domain.UnixMillis) -> Vec<SessionEvent>
+    needs { std.sys.Process, semantic.Grammars } {
+    if session.checks_due {
+        session.checks_due = false
+        match (try checked(change, session.review_id, session.run_id)) {
+            .Ok(messages) => {
+                for message in messages { session.events.push(.Message(message.clone())) }
+            }
+            .Err(_) => session.events.push(.Closed(.Internal))
+        }
+    }
+    let due: Vec<SessionEvent> = []
+    while now.value >= session.next_at && session.next < session.events.len() {
+        due.push(session.events[session.next].clone())
+        session.next += 1
+        session.next_at += session.pace
+    }
+    for i in 0..session.sidecars.len_linear() { due.append_move(session.sidecars[i].poll(now)) }
+    due
+}
+
+/// Asks the provider to stop. Docket doesn't wait for the answer.
+pub fn Session.cancel(mut session: Session, now: domain.UnixMillis) needs { std.sys.Process } {
+    session.checks_due = false
+    if !session.stalls { session.next = session.events.len() }
+    for i in 0..session.sidecars.len_linear() { session.sidecars[i].cancel(now) }
+}
+
+/// Whether closing a cancelled session would interrupt a process that still has time to leave.
+pub fn Session.is_leaving(mut session: Session, now: domain.UnixMillis) -> bool {
+    for i in 0..session.sidecars.len_linear() {
+        if !session.sidecars[i].may_be_reaped(now) { return true }
+    }
+    false
+}
+
+/// Ends the session at once, and its process with it.
+pub fn Session.close(move session: Session) needs { std.sys.Process } {
+    let Session { sidecars, .. } = move session
+    sidecars.drain_with(|move sidecar| sidecar.reap())
+}

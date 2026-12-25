@@ -1,0 +1,16 @@
+/// The application without a window: the review lifecycle, what the reviewer is looking at, and what
+/// a screen shows. A user interface only draws [[Screen]] and sends [[Command]].
+Package {
+    name: "workspace"
+    caps: [.Fs, .Process, .Env, .Clock]
+    deps: [
+        Dep { name: "analysis", caps: [.Fs, .Process, .Env], allow_ffi: true },
+        Dep { name: "domain" },
+        Dep { name: "evidence" },
+        Dep { name: "fixtures", caps: [.Fs, .Process, .Env] },
+        Dep { name: "repo", caps: [.Fs, .Process, .Env] },
+        Dep { name: "semantic", allow_ffi: true },
+        Dep { name: "store", caps: [.Fs], allow_ffi: true },
+        Dep { name: "surfaces" },
+    ]
+}

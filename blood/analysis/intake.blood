@@ -1,0 +1,232 @@
+/// Checks a provider's messages against the protocol and the snapshot, one at a time.
+namespace analysis
+
+/// The provider broke the protocol. The run can't go on.
+@derive(Eq, Show)
+pub enum ProtocolViolation {
+    Decode { error: domain.DecodeError }
+    WrongRun
+    WrongSnapshot
+    SequenceGap { expected: u32, actual: u32 }
+    SequenceReused { sequence: u32 }
+    /// Results came before the introduction.
+    NotStarted
+    StartedTwice
+    TooManyEvents
+    ReferenceReused { reference: domain.ProviderRef }
+}
+
+pub fn ProtocolViolation.message(violation: ProtocolViolation) -> str {
+    match violation {
+        .Decode(error) => error.message()
+        .WrongRun => "the message belongs to another run"
+        .WrongSnapshot => "the message is about other commits"
+        .SequenceGap { expected, actual } => "message $expected is missing; $actual came instead"
+        .SequenceReused(sequence) => "two different messages have the number $sequence"
+        .NotStarted => "the provider sent results before introducing itself"
+        .StartedTwice => "the provider introduced itself twice"
+        .TooManyEvents => "the run sent more than ${domain.MAX_EVENTS_PER_RUN} messages"
+        .ReferenceReused(reference) => "two proposals share the name ${reference.as_str()}"
+    }
+}
+
+/// A panel as it is shown and stored, once Docket's identifiers are in it.
+pub struct SurfaceStep {
+    pub id: domain.SurfaceId
+    pub document: Result<surfaces.SurfaceDocument<domain.EvidenceId, domain.FindingId>, surfaces.SurfaceError>
+}
+
+/// What one message amounted to.
+pub enum IntakeStep {
+    /// A repeated delivery, something already known, or a message after the end.
+    Nothing
+    Started(domain.ProviderIdentity)
+    Progress(domain.Progress)
+    Evidence(domain.Evidence)
+    EvidenceRejected(evidence.EvidenceRejection)
+    Finding(domain.Finding)
+    Surface(SurfaceStep)
+    Finished(domain.RunStatus)
+}
+
+/// The state of one run's conversation.
+pub struct RunIntake {
+    priv review_id: domain.ReviewId
+    priv run_id: domain.RunId
+    priv base: domain.ObjectId
+    priv head: domain.ObjectId
+    priv provider: Option<domain.ProviderIdentity>
+    priv next_sequence: u32
+    priv seen: Set<str>
+    priv finished: bool
+    /// Every reference that evidence was proposed under, accepted or not.
+    priv evidence_refs: Set<str>
+    priv accepted: surfaces.Accepted
+    /// By identifier.
+    priv evidence: Map<str, domain.Evidence>
+    /// The normalized title of each finding, to tell a repetition from a second finding.
+    priv titles: Map<str, str>
+    priv surface_refs: Set<str>
+}
+
+pub fn RunIntake.new(review_id: domain.ReviewId, run_id: domain.RunId, snapshot: domain.ReviewSnapshot) -> RunIntake {
+    RunIntake {
+        review_id: review_id.clone()
+        run_id: run_id.clone()
+        base: snapshot.base.clone()
+        head: snapshot.head.clone()
+        provider: .None
+        next_sequence: 0
+        seen: Set.new()
+        finished: false
+        evidence_refs: Set.new()
+        accepted: surfaces.Accepted { evidence: Map.new(), findings: Map.new() }
+        evidence: Map.new()
+        titles: Map.new()
+        surface_refs: Set.new()
+    }
+}
+
+/// Checks one encoded message.
+pub fn RunIntake.accept(mut intake: RunIntake, message: [u8], change: repo.LoadedSnapshot, now: domain.UnixMillis) -> IntakeStep
+    fails { ProtocolViolation } {
+    let event = try { domain.ProviderEvent.decode(message)? } catch { error => fail .Decode(error) }
+    if event.review_id != intake.review_id || event.run_id != intake.run_id { fail .WrongRun }
+    if event.snapshot.base_sha != intake.base || event.snapshot.head_sha != intake.head { fail .WrongSnapshot }
+    if intake.finished { return .Nothing }
+    let id = event.event_id.as_str().to_owned()
+    if event.sequence < intake.next_sequence {
+        if intake.seen.contains(id) { return .Nothing }
+        fail .SequenceReused(event.sequence)
+    }
+    if event.sequence > intake.next_sequence {
+        fail .SequenceGap { expected: intake.next_sequence, actual: event.sequence }
+    }
+    if event.sequence >= domain.MAX_EVENTS_PER_RUN { fail .TooManyEvents }
+    intake.next_sequence += 1
+    intake.seen.insert(move id)
+    intake.admit(event.body, change, now)?
+}
+
+priv fn RunIntake.admit(mut intake: RunIntake, body: domain.EventBody, change: repo.LoadedSnapshot, now: domain.UnixMillis) -> IntakeStep
+    fails { ProtocolViolation } {
+    if intake.provider.is_none() {
+        // A provider may fail before it can introduce itself.
+        if body.is_terminal() && !(body is .RunCompleted(_)) { return intake.finish(body) }
+        if body is .RunStarted(identity) {
+            intake.provider = .Some(identity.clone())
+            return .Started(identity.clone())
+        }
+        fail .NotStarted
+    }
+    match body {
+        .RunStarted(_) => fail .StartedTwice
+        .RunProgress(progress) => .Progress(progress)
+        .EvidenceProposed(proposal) => intake.admit_evidence(proposal, change, now)?
+        .FindingProposed(proposal) => intake.admit_finding(proposal)?
+        .SurfaceProposed(proposal) => intake.admit_surface(proposal)?
+        _ => intake.finish(body)
+    }
+}
+
+priv fn RunIntake.finish(mut intake: RunIntake, body: domain.EventBody) -> IntakeStep {
+    intake.finished = true
+    .Finished(match body {
+        .RunCompleted(completion) => .Completed(completion.usage)
+        .RunFailed(failure) => .Failed {
+            category: failure.category
+            message: failure.message.clone()
+            retryable: failure.retryable
+        }
+        _ => .Cancelled
+    })
+}
+
+priv fn RunIntake.admit_evidence(mut intake: RunIntake, proposal: domain.EvidenceProposal, change: repo.LoadedSnapshot, now: domain.UnixMillis) -> IntakeStep
+    fails { ProtocolViolation } {
+    let reference = proposal.evidence_ref.as_str().to_owned()
+    if intake.evidence_refs.contains(reference) { fail .ReferenceReused(proposal.evidence_ref.clone()) }
+    intake.evidence_refs.insert(reference.clone())
+    let provenance: domain.Provenance = match intake.provider {
+        .Some(provider) => .Provider { run_id: intake.run_id.clone(), provider: provider.name.clone() }
+        .None => fail .NotStarted
+    }
+    match (try evidence.resolve(change.snapshot, change.sources, proposal, provenance, now)) {
+        .Ok(resolved) => {
+            let id = resolved.id.as_str().to_owned()
+            intake.accepted.evidence.insert(move reference, resolved.id.clone())
+            if intake.evidence.contains(id) { return .Nothing }
+            intake.evidence.insert(move id, resolved.clone())
+            .Evidence(resolved.clone())
+        }
+        .Err(rejection) => .EvidenceRejected(rejection)
+    }
+}
+
+priv fn RunIntake.admit_finding(mut intake: RunIntake, proposal: domain.FindingProposal) -> IntakeStep fails { ProtocolViolation } {
+    let reference = proposal.finding_ref.as_str().to_owned()
+    if intake.accepted.findings.contains(reference) { fail .ReferenceReused(proposal.finding_ref.clone()) }
+    // Citations that didn't resolve are dropped, and the support drops with them.
+    let evidence_ids: Vec<domain.EvidenceId> = []
+    let precisions: Vec<domain.AnchorPrecision> = []
+    let primary: Option<domain.PrimaryEvidence> = .None
+    for cited in proposal.evidence_refs {
+        let .Some(id) = intake.accepted.evidence.lookup_str(cited.as_str()) else { continue }
+        if evidence_ids.contains(id) { continue }
+        if intake.evidence.lookup_str(id.as_str()) is .Some(record) {
+            precisions.push(record.anchor.precision)
+            if primary.is_none() {
+                primary = .Some(domain.PrimaryEvidence { anchor: record.anchor.clone(), digest: record.content_digest.clone() })
+            }
+        }
+        evidence_ids.push(move id)
+    }
+    let title = proposal.title.as_str().trim().lower()
+    let fingerprint = domain.FindingFingerprint {
+        review_id: intake.review_id.clone()
+        category: proposal.category
+        primary: move primary
+        title: proposal.title.clone()
+        ordinal: 0
+    }
+    let id = fingerprint.finding_id()
+    while intake.titles.lookup_str(id.as_str()) is .Some(known) {
+        if known == title {
+            intake.accepted.findings.insert(move reference, id.clone())
+            return .Nothing
+        }
+        fingerprint.ordinal += 1
+        id = fingerprint.finding_id()
+    }
+    intake.titles.insert(id.as_str().to_owned(), move title)
+    intake.accepted.findings.insert(move reference, id.clone())
+    .Finding(domain.Finding {
+        id: move id
+        run_id: intake.run_id.clone()
+        title: proposal.title.clone()
+        category: proposal.category
+        severity: proposal.severity
+        confidence: proposal.confidence
+        claim: proposal.claim.clone()
+        hypothesis: proposal.hypothesis.clone()
+        evidence_ids: move evidence_ids
+        support: domain.Support.from_precisions(precisions)
+        suggested_verification: proposal.suggested_verification.clone()
+    })
+}
+
+priv fn read_surface(document: str, accepted: surfaces.Accepted) -> surfaces.SurfaceDocument<domain.EvidenceId, domain.FindingId>
+    fails { surfaces.SurfaceError } {
+    surfaces.bind(surfaces.parse(document)?, accepted)?
+}
+
+priv fn RunIntake.admit_surface(mut intake: RunIntake, proposal: domain.SurfaceProposal) -> IntakeStep fails { ProtocolViolation } {
+    let reference = proposal.surface_ref.as_str().to_owned()
+    if intake.surface_refs.contains(reference) { fail .ReferenceReused(proposal.surface_ref.clone()) }
+    let digest = domain.ContentDigest.of_fields([intake.run_id.as_str().to_owned(), reference.clone()])
+    intake.surface_refs.insert(move reference)
+    .Surface(SurfaceStep {
+        id: domain.SurfaceId.from_digest("surface", digest)
+        document: try read_surface(proposal.document, intake.accepted)
+    })
+}

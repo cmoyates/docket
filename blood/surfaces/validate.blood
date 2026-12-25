@@ -1,0 +1,233 @@
+/// Checks a document against the catalog's limits and turns its references into real identifiers.
+namespace surfaces
+
+pub const MAX_DOCUMENT_BYTES: u64 = 65_536
+pub const MAX_COMPONENTS: u64 = 200
+/// The deepest nesting, the root being 1.
+pub const MAX_DEPTH: u64 = 8
+/// The most evidence and finding references in one document.
+pub const MAX_REFERENCES: u64 = 200
+const MAX_CHILDREN: u64 = 50
+const MAX_COLUMNS: u64 = 8
+const MAX_ROWS: u64 = 50
+
+/// Why a document was refused.
+@derive(Eq, Show)
+pub enum SurfaceError {
+    TooLarge
+    NotInCatalog
+    TooManyComponents
+    TooDeep
+    TooManyReferences
+    BadShape
+    DuplicateComponent { id: domain.ProviderRef }
+    MissingComponent { id: domain.ProviderRef }
+    ReusedComponent { id: domain.ProviderRef }
+    UnusedComponent { id: domain.ProviderRef }
+    UnknownEvidence { id: domain.ProviderRef }
+    UnknownFinding { id: domain.ProviderRef }
+}
+
+/// The reason in words. It is for the reviewer, who sees it in the panel's place.
+pub fn SurfaceError.message(error: SurfaceError) -> str {
+    match error {
+        .TooLarge => "the panel is larger than $MAX_DOCUMENT_BYTES bytes"
+        .NotInCatalog => "the panel uses a component, property or value that isn't in the catalog"
+        .TooManyComponents => "the panel has more than $MAX_COMPONENTS components"
+        .TooDeep => "the panel nests deeper than $MAX_DEPTH levels"
+        .TooManyReferences => "the panel has more than $MAX_REFERENCES references"
+        .BadShape => "a list or table in the panel is empty, too long, or has rows of uneven length"
+        .DuplicateComponent(id) => "two components share the identifier ${id.as_str()}"
+        .MissingComponent(id) => "the panel refers to a component that isn't there: ${id.as_str()}"
+        .ReusedComponent(id) => "the component ${id.as_str()} is used twice, or inside itself"
+        .UnusedComponent(id) => "the component ${id.as_str()} is never shown"
+        .UnknownEvidence(id) => "the panel cites evidence that Docket didn't accept: ${id.as_str()}"
+        .UnknownFinding(id) => "the panel shows a finding that Docket didn't accept: ${id.as_str()}"
+    }
+}
+
+/// Decodes and checks a provider's document, given as JSON.
+pub fn parse(document: str) -> SurfaceDocument<domain.ProviderRef, domain.ProviderRef> fails { SurfaceError } {
+    if document.len() > MAX_DOCUMENT_BYTES { fail .TooLarge }
+    let decoded = try { std.json.decode<SurfaceDocument<domain.ProviderRef, domain.ProviderRef>>(document)? } catch { std.json.Bad { .. } => fail .NotInCatalog }
+    validate(decoded)?
+    decoded
+}
+
+/// A component that is still to be visited, and how deep it is.
+priv struct Pending { id: domain.ProviderRef, depth: u64 }
+
+priv fn validate(document: SurfaceDocument<domain.ProviderRef, domain.ProviderRef>) fails { SurfaceError } {
+    if document.components.len() > MAX_COMPONENTS { fail .TooManyComponents }
+    let positions: Map<str, u64> = Map.new()
+    let references: u64 = 0
+    for i in 0..document.components.len() {
+        let node = document.components[i]
+        if !is_well_formed(node.component) { fail .BadShape }
+        if positions.contains_str(node.id.as_str()) { fail .DuplicateComponent(node.id.clone()) }
+        positions.insert(node.id.as_str().to_owned(), i)
+        references += reference_count(node.component)
+    }
+    if references > MAX_REFERENCES { fail .TooManyReferences }
+    // Every component may be reached once, so a second visit, and with it any cycle, is an error.
+    let visited = Vec.filled<bool>(document.components.len(), false)
+    let pending: Vec<Pending> = [Pending { id: document.root.clone(), depth: 1 }]
+    while pending.try_pop() is .Some(next) {
+        if next.depth > MAX_DEPTH { fail .TooDeep }
+        let .Some(position) = positions.lookup_str(next.id.as_str()) else { fail .MissingComponent(next.id.clone()) }
+        if visited[position] { fail .ReusedComponent(next.id.clone()) }
+        visited[position] = true
+        for child in children(document.components[position].component) {
+            pending.push(Pending { id: child.clone(), depth: next.depth + 1 })
+        }
+    }
+    let unused: Vec<domain.ProviderRef> = []
+    for i in 0..visited.len() {
+        if !visited[i] { unused.push(document.components[i].id.clone()) }
+    }
+    unused.sort()
+    if !unused.is_empty() { fail .UnusedComponent(unused[0].clone()) }
+}
+
+/// The components right inside `component`.
+pub fn children<E: Clone, F: Clone>(component: Component<E, F>) -> Vec<domain.ProviderRef> {
+    match component {
+        .Stack(children) => children.clone()
+        .Row(children) => children.clone()
+        .Section { children, .. } => children.clone()
+        .Tabs(tabs) => {
+            let inside: Vec<domain.ProviderRef> = []
+            for tab in tabs { inside.push(tab.child.clone()) }
+            inside
+        }
+        _ => []
+    }
+}
+
+priv fn fits(count: u64, limit: u64) -> bool { count >= 1 && count <= limit }
+
+priv fn is_well_formed(component: Component<domain.ProviderRef, domain.ProviderRef>) -> bool {
+    match component {
+        .Stack(children) => fits(children.len(), MAX_CHILDREN)
+        .Row(children) => fits(children.len(), MAX_CHILDREN)
+        .Section { children, .. } => fits(children.len(), MAX_CHILDREN)
+        .Tabs(tabs) => fits(tabs.len(), MAX_COLUMNS)
+        .FindingList(findings) => fits(findings.len(), MAX_CHILDREN)
+        .StatusList(items) => fits(items.len(), MAX_CHILDREN)
+        .TestMatrix { columns, rows } => {
+            let even = fits(columns.len(), MAX_COLUMNS) && fits(rows.len(), MAX_ROWS)
+            for row in rows {
+                if row.cells.len() != columns.len() { even = false }
+            }
+            even
+        }
+        _ => true
+    }
+}
+
+priv fn reference_count(component: Component<domain.ProviderRef, domain.ProviderRef>) -> u64 {
+    match component {
+        .CodeReference(_) | .EvidenceBadge(_) | .DiffExcerpt(_) | .Action { .. } => 1
+        .FindingList(findings) => findings.len()
+        .StatusList(items) => {
+            let count: u64 = 0
+            for item in items {
+                if item.evidence != .None { count += 1 }
+            }
+            count
+        }
+        .TestMatrix { rows, .. } => {
+            let count: u64 = 0
+            for row in rows {
+                for cell in row.cells {
+                    if cell.evidence != .None { count += 1 }
+                }
+            }
+            count
+        }
+        _ => 0
+    }
+}
+
+/// What Docket accepted from the provider, by the provider's references.
+pub struct Accepted {
+    pub evidence: Map<str, domain.EvidenceId>
+    pub findings: Map<str, domain.FindingId>
+}
+
+priv fn Accepted.cited(accepted: Accepted, reference: domain.ProviderRef) -> domain.EvidenceId fails { SurfaceError } {
+    if accepted.evidence.lookup_str(reference.as_str()) is .Some(id) { return id }
+    fail .UnknownEvidence(reference.clone())
+}
+
+priv fn Accepted.cited_if_any(accepted: Accepted, reference: Option<domain.ProviderRef>) -> Option<domain.EvidenceId> fails { SurfaceError } {
+    match reference {
+        .Some(id) => .Some(accepted.cited(id)?)
+        .None => .None
+    }
+}
+
+priv fn Accepted.finding(accepted: Accepted, reference: domain.ProviderRef) -> domain.FindingId fails { SurfaceError } {
+    if accepted.findings.lookup_str(reference.as_str()) is .Some(id) { return id }
+    fail .UnknownFinding(reference.clone())
+}
+
+/// Replaces the provider's references with the evidence and findings Docket accepted from it. A
+/// panel that cites anything else is refused whole.
+pub fn bind(document: SurfaceDocument<domain.ProviderRef, domain.ProviderRef>, accepted: Accepted) -> SurfaceDocument<domain.EvidenceId, domain.FindingId> fails { SurfaceError } {
+    let components: Vec<ComponentNode<domain.EvidenceId, domain.FindingId>> = []
+    for node in document.components {
+        components.push(ComponentNode { id: node.id.clone(), component: bind_component(node.component, accepted)? })
+    }
+    SurfaceDocument {
+        catalog_version: document.catalog_version
+        title: document.title.clone()
+        root: document.root.clone()
+        components: move components
+    }
+}
+
+priv fn bind_component(component: Component<domain.ProviderRef, domain.ProviderRef>, accepted: Accepted) -> Component<domain.EvidenceId, domain.FindingId> fails { SurfaceError } {
+    match component {
+        .Heading(text) => .Heading(text.clone())
+        .Paragraph(text) => .Paragraph(text.clone())
+        .CodeReference(evidence) => .CodeReference(accepted.cited(evidence)?)
+        .EvidenceBadge(evidence) => .EvidenceBadge(accepted.cited(evidence)?)
+        .DiffExcerpt(evidence) => .DiffExcerpt(accepted.cited(evidence)?)
+        .Metric { label, value } => .Metric { label: label.clone(), value: value.clone() }
+        .Stack(children) => .Stack(children.clone())
+        .Row(children) => .Row(children.clone())
+        .Section { title, children } => .Section { title: title.clone(), children: children.clone() }
+        .Tabs(tabs) => .Tabs(tabs.clone())
+        .FindingList(findings) => {
+            let bound: Vec<domain.FindingId> = []
+            for finding in findings { bound.push(accepted.finding(finding)?) }
+            .FindingList(move bound)
+        }
+        .StatusList(items) => {
+            let bound: Vec<StatusItem<domain.EvidenceId>> = []
+            for item in items {
+                bound.push(StatusItem { label: item.label.clone(), status: item.status, evidence: accepted.cited_if_any(item.evidence)? })
+            }
+            .StatusList(move bound)
+        }
+        .TestMatrix { columns, rows } => {
+            let bound: Vec<MatrixRow<domain.EvidenceId>> = []
+            for row in rows {
+                let cells: Vec<MatrixCell<domain.EvidenceId>> = []
+                for cell in row.cells {
+                    cells.push(MatrixCell { status: cell.status, evidence: accepted.cited_if_any(cell.evidence)? })
+                }
+                bound.push(MatrixRow { label: row.label.clone(), cells: move cells })
+            }
+            .TestMatrix { columns: columns.clone(), rows: move bound }
+        }
+        .Action { label, action } => {
+            let bound: Action<domain.EvidenceId, domain.FindingId> = match action {
+                .NavigateToEvidence(evidence) => .NavigateToEvidence(accepted.cited(evidence)?)
+                .OpenFinding(finding) => .OpenFinding(accepted.finding(finding)?)
+            }
+            .Action { label: label.clone(), action: move bound }
+        }
+    }
+}

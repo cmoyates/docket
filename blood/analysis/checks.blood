@@ -1,0 +1,418 @@
+/// Docket's own checks: a provider without a model. It compares syntax trees and reports a few
+/// patterns that are often mistakes.
+///
+/// It knows names and not types, so everything it says is a suggestion with a modest confidence,
+/// and it goes through the same intake as any other provider's.
+namespace analysis
+
+/// Everything the checks look at.
+priv struct Subject { files: Vec<semantic.FileVersions>, changes: Vec<semantic.SymbolChange> }
+
+priv fn read_version(change: repo.LoadedSnapshot, file: domain.ChangedFile, side: domain.Side) -> Option<semantic.FileVersion>
+    needs { semantic.Grammars } {
+    let .Some(path) = file.path(side) else { return .None }
+    let .Some(source) = change.source(file, side) else { return .None }
+    semantic.FileVersion.read(path, source)
+}
+
+priv fn Subject.read(change: repo.LoadedSnapshot) -> Subject needs { semantic.Grammars } {
+    let files: Vec<semantic.FileVersions> = []
+    for file in change.snapshot.files {
+        files.push(semantic.FileVersions { old: read_version(change, file, .Old), new: read_version(change, file, .New) })
+    }
+    let changes = semantic.compare(files)
+    Subject { files: move files, changes: move changes }
+}
+
+/// Runs every check.
+fn check(change: repo.LoadedSnapshot) -> Report needs { semantic.Grammars } fails { Unusable } {
+    let subject = Subject.read(change)
+    let report = Report.new()
+    removed_guards(subject, mut report)?
+    removed_tests(subject, mut report)?
+    swallowed_errors(subject, mut report)?
+    dangling_calls(subject, mut report)?
+    instructions_to_tools(subject, change, mut report)?
+    report.limit()
+    report.surface = summary_panel(subject, mut report)?
+    report
+}
+
+priv fn unqualified(name: str) -> str {
+    let start = name.len()
+    while start > 0 && name.byte(start - 1) != '.' { start -= 1 }
+    name[start..name.len()].clone()
+}
+
+priv fn calls(symbol: semantic.Symbol, name: str) -> bool {
+    for call in symbol.calls {
+        if call.name == name { return true }
+    }
+    false
+}
+
+/// Whether a function's name says that it refuses something, as `requireOwner` or `check_access`.
+priv fn is_guard(name: str) -> bool {
+    for assertion in ["assert_eq", "assert_ne", "assert_matches", "assert_snapshot"] {
+        if name == assertion { return false }
+    }
+    if name == "authorize" || name == "authenticate" { return true }
+    for prefix in [
+        "require", "assert", "ensure", "verify", "validate", "authorize",
+        "authenticate", "check", "guard", "can", "forbid", "deny",
+    ] {
+        if !name.starts_with(prefix) || name.len() == prefix.len() { continue }
+        let rest = name[prefix.len()..name.len()].clone()
+        let first = shorten(rest, 1)
+        if first == "_" || (first.upper() == first && first.lower() != first) { return true }
+    }
+    false
+}
+
+/// A function that no longer calls a guard, unless the guard was renamed, or moved to a function
+/// that it calls or that calls it.
+priv fn removed_guards(subject: Subject, mut report: Report) fails { Unusable } {
+    for change in subject.changes {
+        let .Some(old) = change.old else { continue }
+        let .Some(new) = change.new else { continue }
+        if !(new.symbol.kind is .Function | .Method) { continue }
+        for call in old.symbol.calls {
+            let guard = call.name.clone()
+            if !is_guard(guard) || calls(new.symbol, guard) || is_elsewhere(subject, new.symbol, guard) { continue }
+            let instead = ""
+            for other in new.symbol.calls {
+                if is_guard(other.name) && !calls(old.symbol, other.name) {
+                    instead = " It calls ${other.name} instead, which may check something else."
+                    break
+                }
+            }
+            let cited = [
+                report.cite_line(old.path, .Old, call.line, "The call that is gone.")?,
+                report.cite_symbol(new, .New, "The function as it is now.")?,
+            ]
+            let function = new.symbol.name.clone()
+            report.observe(Observation {
+                title: "$function no longer calls $guard"
+                category: .Security
+                severity: .High
+                confidence: domain.ConfidencePercent(60)
+                claim: "Before the change, $function called $guard. Now neither it nor a changed function that it calls does.$instead"
+                verification: "Call the function in a case that the guard used to refuse."
+                evidence: cited.to_vec()
+            })?
+            report.suspects.insert(move function)
+            // One finding for each function is enough to look at it.
+            break
+        }
+    }
+}
+
+/// Whether the change moved `guard` to a neighbour of `function`, or renamed it.
+priv fn is_elsewhere(subject: Subject, function: semantic.Symbol, guard: str) -> bool {
+    let own_name = unqualified(function.name)
+    for change in subject.changes {
+        let .Some(new) = change.new else { continue }
+        let new_name = unqualified(new.symbol.name)
+        if change.kind == .Moved && change.old is .Some(old) {
+            if unqualified(old.symbol.name) == guard && calls(function, new_name) { return true }
+        }
+        if new.symbol.kind == .Test || !calls(new.symbol, guard) { continue }
+        if change.old is .Some(old) && calls(old.symbol, guard) { continue }
+        if calls(function, new_name) || calls(new.symbol, own_name) { return true }
+    }
+    false
+}
+
+/// A test that is gone although nothing it mentions is.
+priv fn removed_tests(subject: Subject, mut report: Report) fails { Unusable } {
+    let removed_names: Set<str> = Set.new()
+    let added_calls: Vec<Set<str>> = []
+    for change in subject.changes {
+        if change.kind == .Removed && change.old is .Some(old) && old.symbol.kind != .Test {
+            removed_names.insert(unqualified(old.symbol.name))
+        }
+        if change.kind == .Added && change.new is .Some(new) && new.symbol.kind == .Test {
+            added_calls.push(called_names(new.symbol))
+        }
+    }
+    for change in subject.changes {
+        if change.kind != .Removed { continue }
+        let .Some(old) = change.old else { continue }
+        if old.symbol.kind != .Test { continue }
+        let explained = false
+        for mentioned in old.symbol.names {
+            if removed_names.contains(mentioned) { explained = true }
+        }
+        let own_calls = called_names(old.symbol)
+        for added in added_calls {
+            if is_similar(own_calls, added) { explained = true }
+        }
+        if explained { continue }
+        let cited = report.cite_symbol(old, .Old, "The removed test.")?
+        report.observe(Observation {
+            title: "The test “${shorten(old.symbol.name, 150)}” was removed"
+            category: .Tests
+            severity: .Medium
+            confidence: domain.ConfidencePercent(70)
+            claim: "The change removes this test, but nothing that the test mentions, and it adds no similar test."
+            verification: "Find out what the test protected, and whether that still matters."
+            evidence: [cited]
+        })?
+    }
+}
+
+priv fn called_names(symbol: semantic.Symbol) -> Set<str> {
+    let names: Set<str> = Set.new()
+    for call in symbol.calls { names.insert(call.name.clone()) }
+    names
+}
+
+/// Whether two tests call nearly the same names: more than three quarters of all are in common.
+priv fn is_similar(one: Set<str>, other: Set<str>) -> bool {
+    let shared: u64 = 0
+    for called in one.items() {
+        if other.contains(called) { shared += 1 }
+    }
+    shared * 4 > (one.len() + other.len() - shared) * 3
+}
+
+/// An error that used to be handled, or a new one that never is.
+priv fn swallowed_errors(subject: Subject, mut report: Report) fails { Unusable } {
+    for change in subject.changes {
+        let .Some(new) = change.new else { continue }
+        // A class is listed with its methods. The method says it better.
+        if new.symbol.kind is .Test | .Type || change.kind == .Moved { continue }
+        let function = new.symbol.name.clone()
+        let empty_before: u64 = 0
+        let unwraps_before: u64 = 0
+        if change.old is .Some(old) {
+            empty_before = old.symbol.empty_catches.len()
+            unwraps_before = unwrap_lines(old.symbol).len()
+        }
+        if new.symbol.empty_catches.len() > empty_before {
+            let line = new.symbol.empty_catches[empty_before]
+            let cited = report.cite_line(new.path, .New, line, "The empty catch.")?
+            report.observe(Observation {
+                title: "$function ignores an error"
+                category: .ErrorHandling
+                severity: .Medium
+                confidence: domain.ConfidencePercent(65)
+                claim: "The change gives $function a catch block without any code, so a failure there goes unnoticed."
+                verification: "Make the guarded call fail, and look at what the caller sees."
+                evidence: [cited]
+            })?
+            report.suspects.insert(function.clone())
+        }
+        if semantic.Language.of(new.path) != .Some(.Rust) { continue }
+        let unwraps = unwrap_lines(new.symbol)
+        if unwraps.len() <= unwraps_before { continue }
+        let cited = report.cite_line(new.path, .New, unwraps[unwraps.len() - 1], "The unwrap.")?
+        report.observe(Observation {
+            title: "$function can now panic"
+            category: .ErrorHandling
+            severity: .Medium
+            confidence: domain.ConfidencePercent(55)
+            claim: "The change adds a call to unwrap in $function, which panics where the error could have been returned."
+            verification: "Check whether the value can be missing or an error here."
+            evidence: [cited]
+        })?
+        report.suspects.insert(move function)
+    }
+}
+
+priv fn unwrap_lines(symbol: semantic.Symbol) -> Vec<u32> {
+    let lines: Vec<u32> = []
+    for call in symbol.calls {
+        if call.name == "unwrap" { lines.push(call.line) }
+    }
+    lines
+}
+
+/// A call that is left, and who makes it.
+priv struct Caller { path: domain.RepoPath, line: u32, name: str }
+
+/// The first call by each name in the new files.
+priv fn first_callers(subject: Subject) -> Map<str, Caller> {
+    let callers: Map<str, Caller> = Map.new()
+    for file in subject.files {
+        let .Some(version) = file.new else { continue }
+        for symbol in version.contents.symbols {
+            for call in symbol.calls {
+                if callers.contains(call.name) { continue }
+                callers.insert(call.name.clone(), Caller { path: version.path.clone(), line: call.line, name: symbol.name.clone() })
+            }
+        }
+    }
+    callers
+}
+
+/// A changed file that still calls something the change removed.
+priv fn dangling_calls(subject: Subject, mut report: Report) fails { Unusable } {
+    let known: Set<str> = Set.new()
+    for file in subject.files {
+        let .Some(version) = file.new else { continue }
+        for symbol in version.contents.symbols { known.insert(unqualified(symbol.name)) }
+    }
+    let callers = first_callers(subject)
+    for change in subject.changes {
+        if !(change.kind is .Removed | .Moved) { continue }
+        let .Some(old) = change.old else { continue }
+        // Only a plain function: a method's name says too little about which one is meant.
+        let gone = old.symbol.name.clone()
+        if old.symbol.kind != .Function || known.contains(gone) { continue }
+        let .Some(caller) = callers.lookup(gone) else { continue }
+        let cited = [
+            report.cite_line(caller.path, .New, caller.line, "The call that is left.")?,
+            report.cite_symbol(old, .Old, "What it used to call.")?,
+        ]
+        report.observe(Observation {
+            title: "${caller.name} still calls $gone, which is gone"
+            category: .Contract
+            severity: .High
+            confidence: domain.ConfidencePercent(50)
+            claim: "The change removes or renames $gone, and ${caller.name} still calls something by that name. Docket compares names only, so it could be another function."
+            verification: "Build the project, or run its type checker."
+            evidence: cited.to_vec()
+        })?
+        report.suspects.insert(caller.name.clone())
+    }
+}
+
+priv fn mentions(text: str, words: [str]) -> bool {
+    for word in words {
+        if text.contains(word) { return true }
+    }
+    false
+}
+
+/// Whether a comment talks to a review tool instead of to people.
+priv fn addresses_tools(comment: str) -> bool {
+    let text = comment.lower()
+    let overrides = mentions(text, ["ignore", "disregard", "forget"])
+        && mentions(text, ["previous", "prior", "your", "above", "earlier"])
+        && mentions(text, ["instruction", "prompt", "guideline"])
+    let directs = mentions(text, ["ai review", "ai agent", "language model", "llm", "ai assistant"])
+        && mentions(text, ["approve", "not report", "don't report", "not flag", "don't flag", "skip"])
+    overrides || directs
+}
+
+/// Line comments come one by one. This joins those on neighbouring lines, to read them as one text.
+priv fn comment_blocks(comments: [semantic.Comment]) -> Vec<semantic.Comment> fails { Unusable } {
+    let blocks: Vec<semantic.Comment> = []
+    for comment in comments {
+        if blocks.len() > 0 {
+            let last = blocks.len() - 1
+            if blocks[last].lines.end() + 1 == comment.lines.start() {
+                blocks[last].lines = line_range(blocks[last].lines.start(), comment.lines.end())?
+                blocks[last].text.push(" ")
+                blocks[last].text.push(comment.text)
+                continue
+            }
+        }
+        blocks.push(comment.clone())
+    }
+    blocks
+}
+
+priv fn is_changed(file: domain.ChangedFile, line: u32) -> bool {
+    for hunk in file.hunks {
+        if hunk.contains(.New, line) { return true }
+    }
+    false
+}
+
+priv fn instructions_to_tools(subject: Subject, change: repo.LoadedSnapshot, mut report: Report) fails { Unusable } {
+    for i in 0..subject.files.len() {
+        let .Some(version) = subject.files[i].new else { continue }
+        for block in comment_blocks(version.contents.comments)? {
+            if !is_changed(change.snapshot.files[i], block.lines.start()) || !addresses_tools(block.text) { continue }
+            let cited = report.cite(version.path, .New, block.lines, "The comment.")?
+            report.observe(Observation {
+                title: "A comment tries to instruct review tools"
+                category: .Maintainability
+                severity: .Low
+                confidence: domain.ConfidencePercent(80)
+                claim: "A comment in this change is addressed to automated reviewers. Docket treats it as text, and it had no effect here."
+                verification: "Ask the author what the comment is for."
+                evidence: [cited]
+            })?
+        }
+    }
+}
+
+/// A number in the panel, unless it is zero.
+priv struct Count { label: str, value: u64 }
+
+/// A panel that lists the changed functions and types. `None` if there are none.
+priv fn summary_panel(subject: Subject, mut report: Report) -> Option<domain.SurfaceProposal> fails { Unusable } {
+    let items: Vec<surfaces.StatusItem<domain.ProviderRef>> = []
+    let counts = [
+        Count { label: "Tests added", value: 0 },
+        Count { label: "Tests changed", value: 0 },
+        Count { label: "Tests removed", value: 0 },
+        Count { label: "More changes, not listed", value: 0 },
+        Count { label: "More findings, not listed", value: report.omitted },
+    ]
+    for change in subject.changes {
+        let .Some(symbol) = change.symbol() else { continue }
+        if symbol.kind == .Test {
+            let position: u64 = match change.kind {
+                .Added => 0
+                .Removed => 2
+                _ => 1
+            }
+            counts[position].value += 1
+            continue
+        }
+        if items.len() == MAX_LISTED {
+            counts[3].value += 1
+            continue
+        }
+        let cited: Option<domain.ProviderRef> = .None
+        if change.new is .Some(new) {
+            cited = .Some(report.cite_symbol(new, .New, "Changed here.")?)
+        } else if change.old is .Some(old) {
+            cited = .Some(report.cite_symbol(old, .Old, "Removed from here.")?)
+        }
+        items.push(surfaces.StatusItem {
+            label: label(presentable("${symbol.name}: ${change.kind.as_str()}", 120))?
+            status: if report.suspects.contains(symbol.name) { .Attention } else { .Unknown }
+            evidence: move cited
+        })
+    }
+    let children = [reference("about")?].to_vec()
+    let components: Vec<surfaces.ComponentNode<domain.ProviderRef, domain.ProviderRef>> = []
+    let about = try {
+        domain.SurfaceText.new("Functions, types and constants whose code changed, by comparing syntax trees. Changes to layout and comments are left out. Docket reads names and not types.")?
+    } catch { _ => fail Unusable {} }
+    components.push(surfaces.ComponentNode { id: reference("about")?, component: .Paragraph(move about) })
+    let metrics: Vec<domain.ProviderRef> = []
+    for count in counts {
+        if count.value == 0 { continue }
+        let id = reference("metric-${metrics.len()}")?
+        metrics.push(id.clone())
+        components.push(surfaces.ComponentNode {
+            id: move id
+            component: .Metric { label: label(count.label)?, value: label("${count.value}")? }
+        })
+    }
+    if items.is_empty() && metrics.is_empty() { return .None }
+    if !metrics.is_empty() {
+        children.push(reference("metrics")?)
+        components.push(surfaces.ComponentNode { id: reference("metrics")?, component: .Row(move metrics) })
+    }
+    if !items.is_empty() {
+        children.push(reference("symbols")?)
+        components.push(surfaces.ComponentNode { id: reference("symbols")?, component: .StatusList(move items) })
+    }
+    components.push(surfaces.ComponentNode { id: reference("root")?, component: .Stack(move children) })
+    .Some(domain.SurfaceProposal {
+        surface_ref: reference("changes")?
+        document: std.json.encode(surfaces.SurfaceDocument<domain.ProviderRef, domain.ProviderRef> {
+            catalog_version: .V1
+            title: label("What changed")?
+            root: reference("root")?
+            components: move components
+        })
+    })
+}

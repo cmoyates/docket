@@ -10,7 +10,7 @@ window "Docket"
   button "Split"
   tab-list "View"
     tab "Breakdown" ["unselected"]
-    tab "Diff" ["focused", "selected"]
+    tab "Diff" ["selected"]
   button "Analyze again"
   button "Complete review"
   list-box "Changed files" ["clips"]
@@ -74,4 +74,4 @@ window "Docket"
       list-box-option "high Any signed-in user can change any project cites code · undecided" ["selected"]
       list-box-option "medium No test covers an update by someone else cites code · undecided" ["unselected"]
       button "Go to the removed check"
-  label "⌘/Ctrl+K commands · Esc breakdown · j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · c comment · [ ] files · v split"
+  label "⌘/Ctrl+K commands · Esc breakdown · j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · c comment · [ ] files · v split · q queue"

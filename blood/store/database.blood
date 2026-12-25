@@ -1,0 +1,198 @@
+/// One SQLite connection: statements with bound values, and transactions.
+namespace store
+
+/// SQLite, in C.
+pub extern service Sqlite {
+    fn open(path: [u8], mut out: Slot) -> i32 = "docket_sql_open"
+    fn close(connection: u64) = "docket_sql_close"
+    fn prepare(connection: u64, text: [u8], mut out: Slot, mut rest: Slot) -> i32 = "docket_sql_prepare"
+    fn bind_text(statement: u64, index: i32, text: [u8]) -> i32 = "docket_sql_bind_text"
+    fn bind_integer(statement: u64, index: i32, value: i64) -> i32 = "docket_sql_bind_integer"
+    fn step(statement: u64) -> i32 = "docket_sql_step"
+    fn column_count(statement: u64) -> i32 = "docket_sql_column_count"
+    fn column_type(statement: u64, column: i32) -> i32 = "docket_sql_column_type"
+    fn column_integer(statement: u64, column: i32) -> i64 = "docket_sql_column_integer"
+    fn column_text(statement: u64, column: i32, mut out: [u8]) -> u64 = "docket_sql_column_text"
+    fn finalize(statement: u64) = "docket_sql_finalize"
+    fn changes(connection: u64) -> i64 = "docket_sql_changes"
+    fn in_transaction(connection: u64) -> i32 = "docket_sql_in_transaction"
+}
+
+/// A number that C writes.
+@repr(C) @derive(Copy, Default)
+pub struct Slot { value: u64 }
+
+const SQLITE_OK: i32 = 0
+const SQLITE_BUSY: i32 = 5
+const SQLITE_LOCKED: i32 = 6
+const SQLITE_CORRUPT: i32 = 11
+const SQLITE_NOT_A_DATABASE: i32 = 26
+const SQLITE_ROW: i32 = 100
+const SQLITE_DONE: i32 = 101
+const TYPE_INTEGER: i32 = 1
+const TYPE_NULL: i32 = 5
+
+/// The database could not be used. Nothing was half-written.
+@derive(Eq, Show)
+pub enum StoreError {
+    InUse
+    NewerDatabase
+    Folder
+    Damaged { what: str }
+    NotADatabase
+    UnknownReview
+    Database { code: i32 }
+}
+
+pub fn StoreError.message(error: StoreError) -> str {
+    match error {
+        .InUse => "another Docket is using this data folder"
+        .NewerDatabase => "the review database was made by a newer Docket"
+        .Folder => "the data folder can't be created or read"
+        .Damaged(what) => "the review database holds a damaged $what"
+        .NotADatabase => "the review database can't be read: it may be damaged"
+        .UnknownReview => "the review is not in the database"
+        .Database(_) => "the review database failed"
+    }
+}
+
+/// The error behind a SQLite result, whose low byte is the kind of failure.
+priv fn error_of(code: i32) -> StoreError {
+    match code & 255 {
+        SQLITE_BUSY | SQLITE_LOCKED => .InUse
+        SQLITE_CORRUPT | SQLITE_NOT_A_DATABASE => .NotADatabase
+        _ => .Database(code)
+    }
+}
+
+@derive(Eq, Show)
+enum Value {
+    Text { text: str }
+    Integer { number: i64 }
+    Null
+}
+
+/// An open connection. [[Database.close]] ends it, and the file's lock with it.
+linear struct Database { handle: u64 }
+
+fn Database.open(path: str) -> Database needs { Sqlite } fails { StoreError } {
+    let slot = Slot.default()
+    let code = Sqlite.open(std.bytes.of_str(path), mut slot)
+    if code != SQLITE_OK { fail error_of(code) }
+    Database { handle: slot.value }
+}
+
+fn Database.close(move database: Database) needs { Sqlite } {
+    let Database { handle } = move database
+    Sqlite.close(handle)
+}
+
+/// A prepared statement, or 0 if `text` holds none, and where the next one starts.
+@derive(Copy)
+priv struct Prepared { statement: u64, rest: u64 }
+
+priv fn prepare(connection: u64, text: [u8]) -> Prepared needs { Sqlite } fails { StoreError } {
+    let statement = Slot.default()
+    let rest = Slot.default()
+    let code = Sqlite.prepare(connection, text, mut statement, mut rest)
+    if code != SQLITE_OK { fail error_of(code) }
+    Prepared { statement: statement.value, rest: rest.value }
+}
+
+priv fn read_column(statement: u64, column: i32) -> Value needs { Sqlite } {
+    let kind = Sqlite.column_type(statement, column)
+    if kind == TYPE_NULL { return .Null }
+    if kind == TYPE_INTEGER { return .Integer(Sqlite.column_integer(statement, column)) }
+    let nothing: Vec<u8> = []
+    let length = Sqlite.column_text(statement, column, mut nothing)
+    let bytes = Vec.filled<u8>(length, 0)
+    let _ = Sqlite.column_text(statement, column, mut bytes)
+    .Text(std.text.from_utf8_lossy(bytes))
+}
+
+/// Binds `values` and collects all rows. The caller finalizes.
+priv fn run_statement(statement: u64, values: [Value]) -> Vec<Vec<Value>> needs { Sqlite } fails { StoreError } {
+    for i in 0..values.len() {
+        let index = (i + 1).to_i32()
+        let code = match values[i] {
+            .Text(text) => Sqlite.bind_text(statement, index, std.bytes.of_str(text))
+            .Integer(number) => Sqlite.bind_integer(statement, index, number)
+            // Unbound parameters are null.
+            .Null => SQLITE_OK
+        }
+        if code != SQLITE_OK { fail error_of(code) }
+    }
+    let rows: Vec<Vec<Value>> = []
+    loop {
+        let code = Sqlite.step(statement)
+        if code == SQLITE_DONE { break }
+        if code != SQLITE_ROW { fail error_of(code) }
+        let row: Vec<Value> = []
+        for column in 0..Sqlite.column_count(statement) { row.push(read_column(statement, column)) }
+        rows.push(move row)
+    }
+    rows
+}
+
+/// Runs one statement and returns its rows.
+fn Database.query(database: Database, text: str, values: [Value]) -> Vec<Vec<Value>> needs { Sqlite } fails { StoreError } {
+    let prepared = prepare(database.handle, std.bytes.of_str(text))?
+    let result = try run_statement(prepared.statement, values)
+    Sqlite.finalize(prepared.statement)
+    match result {
+        .Ok(rows) => rows
+        .Err(error) => fail error
+    }
+}
+
+/// Runs one statement and returns how many rows it changed.
+fn Database.execute(database: Database, text: str, values: [Value]) -> i64 needs { Sqlite } fails { StoreError } {
+    let _ = database.query(text, values)?
+    Sqlite.changes(database.handle)
+}
+
+/// Runs every statement in `script`.
+fn Database.run_script(database: Database, script: str) needs { Sqlite } fails { StoreError } {
+    let text = std.bytes.of_str(script)
+    let at: u64 = 0
+    while at < text.len() {
+        let prepared = prepare(database.handle, text[at..text.len()])?
+        if prepared.statement != 0 {
+            let result = try run_statement(prepared.statement, [])
+            Sqlite.finalize(prepared.statement)
+            if result is .Err(error) { fail error }
+        }
+        at += prepared.rest
+    }
+}
+
+/// One statement of a change.
+struct Write {
+    text: str
+    values: Vec<Value>
+    /// Whether the change is wrong if this affects no row.
+    required: bool
+}
+
+priv fn run_writes(database: Database, writes: [Write]) needs { Sqlite } fails { StoreError } {
+    for write in writes {
+        let changed = database.execute(write.text, write.values)?
+        if write.required && changed == 0 { fail .UnknownReview }
+    }
+}
+
+/// Gives up the open transaction, and says whether that worked. It is called with an error at hand,
+/// which is the one to report.
+fn Database.roll_back(database: Database) -> bool needs { Sqlite } { (try database.run_script("ROLLBACK")) is .Ok(_) }
+
+/// Runs `writes` in a transaction that is kept only if all of them work.
+fn Database.write(database: Database, writes: [Write]) needs { Sqlite } fails { StoreError } {
+    database.run_script("BEGIN IMMEDIATE")?
+    let outcome = try run_writes(database, writes)
+    if outcome is .Ok(_) { outcome = try database.run_script("COMMIT") }
+    if outcome is .Err(error) {
+        // SQLite may have rolled back already. The first error is the one to report.
+        if Sqlite.in_transaction(database.handle) != 0 { let _ = database.roll_back() }
+        fail error
+    }
+}

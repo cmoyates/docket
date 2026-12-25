@@ -1,0 +1,46 @@
+/// What goes to the local log. By rule it holds identifiers, counts and fixed words: no source
+/// text, path, title or repository name (`docs/docket/observability.md`).
+namespace workspace
+
+@derive(Eq, Show)
+priv enum LogValue { Text(str), Number(i64) }
+
+@derive(Eq, Show)
+priv struct LogField { name: str, value: LogValue }
+
+/// One event.
+@derive(Eq, Show)
+pub struct LogEntry {
+    pub level: std.log.Level
+    pub event: str
+    priv fields: Vec<LogField>
+}
+
+pub fn LogEntry.new(level: std.log.Level, event: str) -> LogEntry { LogEntry { level: level, event: event.clone(), fields: [] } }
+
+pub fn LogEntry.text(move entry: LogEntry, name: str, value: str) -> LogEntry {
+    entry.fields.push(LogField { name: name.clone(), value: .Text(value.clone()) })
+    entry
+}
+
+pub fn LogEntry.number(move entry: LogEntry, name: str, value: i64) -> LogEntry {
+    entry.fields.push(LogField { name: name.clone(), value: .Number(value) })
+    entry
+}
+
+/// The event as one line of JSON.
+pub fn LogEntry.to_line(entry: LogEntry, now: domain.UnixMillis) -> str {
+    let parts: Vec<str> = [
+        "\"time\":${now.value}",
+        "\"level\":${std.json.encode(entry.level.as_str())}",
+        "\"event\":${std.json.encode(entry.event)}",
+    ]
+    for field in entry.fields {
+        let value = match field.value {
+            .Text(text) => std.json.encode(text)
+            .Number(number) => "$number"
+        }
+        parts.push("${std.json.encode(field.name)}:$value")
+    }
+    "{${std.text.join(parts, ",")}}"
+}

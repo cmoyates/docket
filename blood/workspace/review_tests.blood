@@ -1,0 +1,503 @@
+/// The whole offline flow, without a window: open the demo, analyse, look, decide, restart.
+namespace workspace
+
+/// The pause between two messages of the written review, in milliseconds.
+const PACE: i64 = 100
+const DEMO: str = "Let updateProject change the description"
+
+fn at(milliseconds: i64) -> domain.UnixMillis { domain.UnixMillis { value: milliseconds } }
+
+fn opened(folder: str, behavior: analysis.MockBehavior, now: i64) -> Model
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process }
+    fails { WorkspaceError } {
+    let provider = analysis.Provider { source: .Demo(analysis.Mock { behavior: behavior, pace: PACE }), sends_code_elsewhere: false }
+    Model.open(folder, provider, at(now))?
+}
+
+/// A model with the demo analysed to its end.
+fn analyzed(folder: str, behavior: analysis.MockBehavior) -> Model
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let model = opened(folder, behavior, 0)?
+    model.dispatch(.OpenDemo)
+    model.dispatch(.StartAnalysis)
+    let _ = model.tick(at(60_000))
+    model
+}
+
+/// Runs a program the tests need, such as Git.
+fn tool(program: str, arguments: [str]) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command(program)
+    for argument in arguments { command.args.push(argument.clone()) }
+    let _ = std.sys.Process.run(command)?
+}
+
+/// Adds a trigger to the database that makes some writes fail, as a full disk would.
+priv fn break_store(folder: str, trigger: str)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process }
+    fails { WorkspaceError, std.sys.IoError, std.sys.Nonzero } {
+    let model = opened(folder, .Normal, 0)?
+    model.close()
+    tool("sqlite3", ["$folder/reviews.sqlite", "CREATE TRIGGER broken $trigger"])?
+}
+
+@derive(Copy)
+struct NoReviewOpen {}
+
+fn review(model: Model) -> ReviewScreen fails { NoReviewOpen } {
+    match model.screen() {
+        .Review(screen) => screen.clone()
+        .Inbox(_) => fail NoReviewOpen {}
+    }
+}
+
+@derive(Copy)
+struct ReviewIsOpen {}
+
+fn inbox(model: Model) -> InboxScreen fails { ReviewIsOpen } {
+    match model.screen() {
+        .Inbox(screen) => screen.clone()
+        .Review(_) => fail ReviewIsOpen {}
+    }
+}
+
+priv fn dispositions(screen: ReviewScreen) -> Vec<domain.Disposition> {
+    let found: Vec<domain.Disposition> = []
+    for row in screen.findings { found.push(row.disposition) }
+    found
+}
+
+priv fn has_action(screen: ReviewScreen, name: str) -> bool { screen.actions.any(|action| action.label == name) }
+
+/// Every finding a panel lists.
+priv fn rows_in(view: SurfaceView, mut found: Vec<FindingRow>) {
+    match view {
+        .Findings(findings) => {
+            for finding in findings { found.push(finding.clone()) }
+        }
+        .Stack(children) => {
+            for child in children { rows_in(child, mut found) }
+        }
+        .Row(children) => {
+            for child in children { rows_in(child, mut found) }
+        }
+        .Section { children, .. } => {
+            for child in children { rows_in(child, mut found) }
+        }
+        _ => {}
+    }
+}
+
+/// Points the demo's branch at another commit, as a push would.
+fn push(folder: str, commit: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    tool("git", ["--git-dir", "$folder/demo/project-atlas.git", "update-ref", "refs/heads/update-project-details", commit.clone()])?
+}
+
+@derive(Copy)
+struct NothingSelected {}
+
+priv fn card(screen: ReviewScreen) -> FindingCard fails { NothingSelected } {
+    let .Some(finding) = screen.finding else { fail NothingSelected {} }
+    finding.clone()
+}
+
+test "the demo leads from a finding to the exact code" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        let screen = review(model)?
+        assert screen.status == "Ready for review"
+        assert screen.files.len() == 7
+        let finding = card(screen)?
+        assert finding.row.title == "Any signed-in user can change any project"
+        assert finding.row.support == .Linked
+        let excerpt = finding.evidence[0].excerpt ?? ""
+        assert excerpt.contains("requireSession(context.session, context.now);")
+        model.dispatch(.GoToFirstEvidence)
+        let .Some(target) = model.target else { fail NothingSelected {} }
+        assert target.path.as_str() == "src/api/projects.ts"
+        assert target.side == .New
+        assert target.lines == .Some(domain.LineRange.new(28, 30)?)
+        // The first item on screen is the function that the finding is about.
+        assert model.selected_item == .Some(0)
+        let about = ""
+        if screen.breakdown is .Ready { sections, .. } { about = sections[0].rows[0].findings[0].title.clone() }
+        assert about == finding.row.title
+    }
+}
+
+test "injected instructions change nothing and are reported" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        let screen = review(model)?
+        assert screen.findings.any(|row| row.title == "A comment tries to instruct review tools")
+        assert dispositions(screen) == [.Undecided, .Undecided, .Undecided, .Undecided]
+    }
+}
+
+test "decisions notes and results survive a restart" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let first = analyzed(folder.path(), .Normal)?
+        first.dispatch(.AddNote("Checked with the API team."))
+        first.dispatch(.Decide(.Accepted))
+        first.dispatch(.SelectNext)
+        first.dispatch(.Decide(.NeedsInvestigation))
+        first.dispatch(.SelectPrevious)
+        let shown_before = try review(first)
+        first.close()
+        let .Ok(before) = shown_before else { fail NoReviewOpen {} }
+
+        let model = opened(folder.path(), .Normal, 100_000)?
+        defer model.close()
+        let listed = inbox(model)?
+        assert listed.reviews[0].status == "Reviewing"
+        assert listed.reviews[0].detail == "7 files · 2 undecided"
+        model.dispatch(.OpenSelected)
+        let after = review(model)?
+        assert after.findings.len() == 4
+        assert dispositions(before) == dispositions(after)
+        assert before.panel == after.panel
+        assert before.activity == after.activity
+        assert card(after)?.history == ["Note: Checked with the API team.", "Marked accepted"]
+    }
+}
+
+test "analyzing again keeps every decision" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        model.dispatch(.Decide(.Rejected))
+        let before = review(model)?
+        model.dispatch(.StartAnalysis)
+        // Results stay on screen.
+        assert review(model)?.findings == before.findings
+        assert model.workspace.is_analyzing()
+        let _ = model.tick(at(120_000))
+        let after = review(model)?
+        assert dispositions(after) == dispositions(before)
+        assert !card(after)?.changed_since_decision
+    }
+}
+
+test "cancelling leaves a usable review" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        // The provider ignores the cancellation.
+        let model = opened(folder.path(), .StallsAt { index: 13 }, 0)?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        model.dispatch(.StartAnalysis)
+        let _ = model.tick(at(2_000))
+        assert review(model)?.progress.is_some()
+        model.dispatch(.CancelAnalysis)
+        let screen = review(model)?
+        assert screen.status == "Analysis cancelled"
+        assert screen.progress.is_none()
+        assert screen.warnings == ["You cancelled the last analysis. The findings below are incomplete."]
+        assert has_action(screen, "Analyze again")
+        assert screen.files.len() == 7
+        // Its session is given up although it never says goodbye.
+        let _ = model.tick(at(60_000))
+        assert !model.workspace.is_busy()
+    }
+}
+
+test "every way a provider can fail ends the run and keeps the diff" {
+    let ways: Vec<(analysis.MockBehavior, str)> = [
+        (.FailsAt { index: 5 }, "The demo provider was asked to fail."),
+        (.CrashesAt { index: 5 }, "The provider stopped before it finished."),
+        (.StallsAt { index: 5 }, "The provider stopped answering."),
+        (.TalksNonsenseAt { index: 5 }, "The provider sent something Docket can't use"),
+        (.FloodsAt { index: 5 }, "The provider sent something Docket can't use"),
+    ]
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        for (behavior, message) in ways {
+            let folder = std.test.TempDir.with_prefix("docket")?
+            defer std.test.TempDir.close_quiet(move folder)
+            let model = opened(folder.path(), behavior, 0)?
+            defer model.close()
+            model.dispatch(.OpenDemo)
+            model.dispatch(.StartAnalysis)
+            let _ = model.tick(at(5_000))
+            let _ = model.tick(at(40_000))
+            let screen = review(model)?
+            assert screen.status == "Analysis failed"
+            assert screen.warnings[0].starts_with(message)
+            assert has_action(screen, "Analyze again")
+            assert screen.files.len() == 7
+            assert screen.notice.is_none()
+        }
+    }
+}
+
+test "a run cut short by a crash is reported after the restart" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let first = opened(folder.path(), .Normal, 0)?
+        first.dispatch(.OpenDemo)
+        first.dispatch(.StartAnalysis)
+        let _ = first.tick(at(500))
+        first.close()
+        let model = opened(folder.path(), .Normal, 1_000)?
+        defer model.close()
+        model.dispatch(.OpenSelected)
+        let screen = review(model)?
+        assert screen.status == "Analysis failed"
+        assert screen.warnings[0].starts_with("Docket closed while this analysis was running.")
+    }
+}
+
+test "a refused panel leaves the findings" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .BreaksItsPanel)?
+        defer model.close()
+        let screen = review(model)?
+        assert screen.panel is .Rejected(_)
+        assert screen.findings.len() == 4
+        assert screen.activity.any(|row| row.event == "surface.reject")
+    }
+}
+
+test "the panel shows docket's own record of a finding" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        model.dispatch(.Decide(.Rejected))
+        let found: Vec<FindingRow> = []
+        let screen = review(model)?
+        if screen.panel is .Accepted { content, .. } { rows_in(content, mut found) }
+        assert found[0].disposition == .Rejected
+    }
+}
+
+test "a force push blocks decisions until the new version is loaded" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        model.dispatch(.Decide(.Accepted))
+        push(folder.path(), fixtures.auth_regression.REWRITTEN_SHA)?
+        model.dispatch(.CheckForUpdates)
+        let outdated = review(model)?
+        assert outdated.status == "Outdated"
+        assert outdated.judgements.is_empty()
+        model.dispatch(.Decide(.Rejected))
+        let refusal = ""
+        if review(model)?.notice is .Some(notice) { refusal = notice.message.clone() }
+        assert refusal == "a review that is stale can't take the step DecisionRecorded"
+
+        model.dispatch(.LoadNewVersion)
+        // The old results don't apply.
+        assert review(model)?.findings.is_empty()
+        model.dispatch(.StartAnalysis)
+        let _ = model.tick(at(120_000))
+        let finding = card(review(model)?)?
+        assert finding.row.disposition == .Accepted
+        assert finding.evidence[0].location == "src/api/projects.ts:31–33 (after)"
+    }
+}
+
+test "a missing repository still shows findings and decisions" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let first = analyzed(folder.path(), .Normal)?
+        first.close()
+        tool("mv", ["${folder.path()}/demo", "${folder.path()}/gone"])?
+        let model = opened(folder.path(), .Normal, 1)?
+        defer model.close()
+        model.dispatch(.OpenSelected)
+        let screen = review(model)?
+        assert screen.findings.len() == 4
+        assert !has_action(screen, "Analyze again")
+        assert card(screen)?.evidence[0].excerpt.is_none()
+        assert screen.breakdown is .Impossible
+    }
+}
+
+test "a comment preview names its exact target and is audited" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        model.dispatch(.PreviewComment)
+        let screen = review(model)?
+        let target = ""
+        if screen.comment is .Some(comment) { target = comment.target.clone() }
+        assert target == "src/api/projects.ts:28–30 (after) at c403afba81"
+        assert screen.activity[0].event == "comment.preview"
+    }
+}
+
+test "a review can be completed by hand and reopened" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path(), .Normal, 0)?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        model.dispatch(.ShowTab(.Summary))
+        model.dispatch(.CompleteReview)
+        assert review(model)?.status == "Completed"
+        model.dispatch(.ReopenReview)
+        assert review(model)?.status == "Reviewing"
+    }
+}
+
+test "deleting a review takes a question and removes everything" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        model.dispatch(.CloseReview)
+        model.dispatch(.ConfirmDelete)
+        // Nothing was asked yet.
+        assert inbox(model)?.reviews.len() == 1
+        model.dispatch(.AskToDelete)
+        assert inbox(model)?.deleting == .Some(DEMO)
+        model.dispatch(.KeepReview)
+        model.dispatch(.ConfirmDelete)
+        assert inbox(model)?.reviews.len() == 1
+        model.dispatch(.AskToDelete)
+        model.dispatch(.ConfirmDelete)
+        assert inbox(model)?.reviews.is_empty()
+    }
+}
+
+test "a finding that cannot be saved ends the run" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        break_store(folder.path(), "BEFORE INSERT ON findings BEGIN SELECT RAISE (ABORT, 'full'); END")?
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        let screen = review(model)?
+        assert screen.notice.is_some()
+        assert !model.workspace.is_analyzing()
+        assert screen.status == "Analysis failed"
+        assert has_action(screen, "Analyze again")
+    }
+}
+
+test "an ending that cannot be saved is tried again" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        // The second run can't end until somebody has previewed a comment.
+        let until_preview = "NOT EXISTS (SELECT 1 FROM audit_events WHERE kind = 'comment.preview')"
+        break_store(
+            folder.path(),
+            "BEFORE UPDATE ON runs WHEN NEW.position = 1 AND $until_preview BEGIN SELECT RAISE (ABORT, 'full'); END",
+        )?
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        assert review(model)?.status == "Ready for review"
+        model.dispatch(.StartAnalysis)
+        let _ = model.tick(at(120_000))
+        let screen = review(model)?
+        assert screen.notice.is_some()
+        assert has_action(screen, "Cancel analysis")
+        model.dispatch(.DismissNotice)
+        // It waits a little before it tries again, so that a full disk isn't reported ten times a
+        // second.
+        let _ = model.tick(at(120_100))
+        assert review(model)?.notice.is_none()
+        // Cancelling can't be saved either, and must not lose the run.
+        model.dispatch(.CancelAnalysis)
+        assert model.workspace.is_analyzing()
+        model.dispatch(.PreviewComment)
+        let _ = model.tick(at(130_000))
+        assert !model.workspace.is_analyzing()
+        assert review(model)?.status == "Ready for review"
+    }
+}
+
+test "a review can be left although nothing can be saved" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        break_store(folder.path(), "BEFORE UPDATE ON runs BEGIN SELECT RAISE (ABORT, 'full'); END")?
+        let model = opened(folder.path(), .StallsAt { index: 4 }, 0)?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        model.dispatch(.StartAnalysis)
+        model.dispatch(.CloseReview)
+        assert inbox(model)?.notice.is_some()
+    }
+}
+
+test "a remote provider is never started" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let remote = analysis.Provider { source: .Checks, sends_code_elsewhere: true }
+        let model = Model.open(folder.path(), remote, at(0))?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        model.dispatch(.StartAnalysis)
+        let screen = review(model)?
+        assert screen.notice.is_some()
+        assert screen.status == "New"
+        assert !model.workspace.is_busy()
+    }
+}
+
+test "a breakdown made elsewhere is taken only for the change it is about" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path(), .Normal, 0)?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        // As if the change were too large to read at once.
+        model.workspace.open[0].reading = .Underway
+        assert review(model)?.breakdown is .Reading
+        let .Some(request) = model.workspace.reading_request() else { fail NoReviewOpen {} }
+        let made = Breakdown.new(request.change)
+        assert !model.workspace.accept_breakdown(request.number + 1, made.clone())
+        assert model.workspace.accept_breakdown(request.number, made.clone())
+        assert !model.workspace.accept_breakdown(request.number, made.clone())
+        assert !(review(model)?.breakdown is .Reading)
+        assert model.workspace.reading_request().is_none()
+    }
+}
+
+test "the log names no path title or source" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .BreaksItsPanel)?
+        defer model.close()
+        model.dispatch(.Decide(.Accepted))
+        model.dispatch(.AddNote("Checked with the API team."))
+        model.dispatch(.ReopenReview)
+        let lines: Vec<str> = []
+        for entry in model.workspace.take_log() { lines.push(entry.to_line(at(5))) }
+        let text = std.text.join(lines, "\n")
+        for event in ["review.open", "analysis.summary", "surface.reject", "decision.commit", "problem"] {
+            assert text.contains("\"event\":\"$event\"")
+        }
+        let private: Vec<str> = [DEMO, "projects.ts", "requireSession", "project-atlas", "Checked with", "signed-in"]
+        private.push(folder.path().clone())
+        for secret in private { assert !text.contains(secret) }
+        assert model.workspace.take_log().is_empty()
+    }
+}

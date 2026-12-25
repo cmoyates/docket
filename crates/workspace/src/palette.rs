@@ -5,6 +5,7 @@ use docket_domain::decision::Disposition;
 
 use crate::breakdown::Section;
 use crate::model::{Command, ReviewTab, ReviewView};
+use crate::queue::Queue;
 use crate::screen::{BreakdownView, InboxScreen, ReviewScreen, Screen};
 
 /// The most items a palette lists. Typing reaches the others.
@@ -18,6 +19,8 @@ pub enum PaletteAction {
     WriteNote,
     /// Switch between a unified and a split diff.
     ToggleSplit,
+    /// Show or hide the decision queue.
+    ToggleQueue,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,13 +41,13 @@ pub struct PaletteResults {
 
 impl PaletteResults {
     #[must_use]
-    pub fn search(screen: &Screen, query: &str) -> Self {
+    pub fn search(screen: &Screen, queue: &Queue, query: &str) -> Self {
         let words: Vec<Vec<char>> = query
             .split_whitespace()
             .map(|word| word.chars().flat_map(char::to_lowercase).collect())
             .collect();
         let mut groups: Vec<(u32, Vec<(u32, PaletteItem)>)> = Vec::new();
-        for item in items(screen) {
+        for item in items(screen, queue) {
             let Some(score) = score(&item, &words) else {
                 continue;
             };
@@ -170,10 +173,30 @@ impl Letters {
     }
 }
 
-fn items(screen: &Screen) -> Vec<PaletteItem> {
+fn items(screen: &Screen, queue: &Queue) -> Vec<PaletteItem> {
     match screen {
         Screen::Inbox(inbox) => inbox_items(inbox),
-        Screen::Review(review) => review_items(review),
+        Screen::Review(review) => {
+            let mut items = review_items(review);
+            items.extend(queue.rows().filter(|row| !row.current).map(|row| {
+                run(
+                    "Reviews",
+                    row.title.clone(),
+                    Some(row.repository.clone()),
+                    Command::OpenReview(row.id.clone()),
+                )
+            }));
+            items
+        }
+    }
+}
+
+fn toggle_queue() -> PaletteItem {
+    PaletteItem {
+        group: "View",
+        title: "Show or hide the decision queue".to_owned(),
+        detail: None,
+        action: PaletteAction::ToggleQueue,
     }
 }
 
@@ -219,6 +242,7 @@ fn inbox_items(inbox: &InboxScreen) -> Vec<PaletteItem> {
             Command::AskToDelete,
         ));
     }
+    items.push(toggle_queue());
     items
 }
 
@@ -283,6 +307,7 @@ fn review_items(review: &ReviewScreen) -> Vec<PaletteItem> {
             action: PaletteAction::ToggleSplit,
         });
     }
+    items.push(toggle_queue());
     items.extend(review.findings.iter().map(|finding| {
         let disposition = match finding.disposition {
             Disposition::NeedsInvestigation => "needs investigation",
@@ -348,7 +373,7 @@ mod tests {
     }
 
     fn titles(screen: &Screen, query: &str) -> Vec<String> {
-        PaletteResults::search(screen, query)
+        PaletteResults::search(screen, &Queue::default(), query)
             .items
             .into_iter()
             .map(|item| item.title)
@@ -363,10 +388,14 @@ mod tests {
                 "Beta",
                 "Alpha",
                 "Open the demo review",
-                "Delete the selected review…"
+                "Delete the selected review…",
+                "Show or hide the decision queue"
             ]
         );
-        assert_eq!(titles(&inbox(&[]), ""), ["Open the demo review"]);
+        assert_eq!(
+            titles(&inbox(&[]), ""),
+            ["Open the demo review", "Show or hide the decision queue"]
+        );
     }
 
     #[test]
@@ -404,7 +433,7 @@ mod tests {
     #[test]
     fn the_group_of_the_best_match_comes_first_and_stays_together() {
         let screen = inbox(&["Undo delete", "Redo"]);
-        let results = PaletteResults::search(&screen, "de");
+        let results = PaletteResults::search(&screen, &Queue::default(), "de");
         let found: Vec<(&str, &str)> = results
             .items
             .iter()
@@ -416,6 +445,7 @@ mod tests {
                 ("Actions", "Delete the selected review…"),
                 ("Actions", "Open the demo review"),
                 ("Reviews", "Undo delete"),
+                ("View", "Show or hide the decision queue"),
             ]
         );
     }
@@ -425,14 +455,14 @@ mod tests {
         let names: Vec<String> = (0..150).map(|number| format!("Change {number}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let screen = inbox(&names);
-        let all = PaletteResults::search(&screen, "");
-        assert_eq!((all.items.len(), all.hidden), (100, 52));
+        let all = PaletteResults::search(&screen, &Queue::default(), "");
+        assert_eq!((all.items.len(), all.hidden), (100, 53));
         assert_eq!(titles(&screen, "149"), ["Change 149"]);
     }
 
     #[test]
     fn deleting_goes_through_the_question() {
-        let results = PaletteResults::search(&inbox(&["Beta"]), "delete");
+        let results = PaletteResults::search(&inbox(&["Beta"]), &Queue::default(), "delete");
         assert_eq!(
             results.items.first().map(|item| &item.action),
             Some(&PaletteAction::Run(Command::AskToDelete))

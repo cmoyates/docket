@@ -1,0 +1,186 @@
+/// The immutable input of a review: two commits and the files that differ between them.
+namespace domain
+
+/// Which repository a review is about. The display name is for people; it is never logged.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct RepositoryRef {
+    /// A digest of the canonical local path, so a repository has one identity on this machine.
+    pub identity: ContentDigest
+    pub display_name: Name
+}
+
+/// What happened to a file between base and head.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum FileStatus {
+    Added
+    Modified
+    Deleted
+    Renamed
+    Copied
+    /// The kind of entry changed, such as a file that became a symbolic link.
+    TypeChanged
+}
+
+/// Where one hunk is. A count of zero means the hunk has no lines on that side; its start is then
+/// the line after which the change applies.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct HunkRange {
+    pub old_start: u32
+    pub old_count: u32
+    pub new_start: u32
+    pub new_count: u32
+}
+
+pub fn HunkRange.contains(hunk: HunkRange, side: Side, line: u32) -> bool {
+    let (start, count) = match side {
+        .Old => (hunk.old_start, hunk.old_count)
+        .New => (hunk.new_start, hunk.new_count)
+    }
+    line >= start && line - start < count
+}
+
+/// One file of a snapshot's manifest.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct ChangedFile {
+    /// Absent for an added file.
+    @std.Json(omit_empty) pub old_path: Option<RepoPath>
+    /// Absent for a deleted file.
+    @std.Json(omit_empty) pub new_path: Option<RepoPath>
+    pub status: FileStatus
+    pub binary: bool
+    /// The only differences are in whitespace.
+    pub whitespace_only: bool
+    @std.Json(omit_empty) pub old_blob: Option<ObjectId>
+    @std.Json(omit_empty) pub new_blob: Option<ObjectId>
+    pub additions: u32
+    pub deletions: u32
+    /// Changed regions with three lines of context, as Git reports them.
+    pub hunks: Vec<HunkRange>
+}
+
+pub fn ChangedFile.path(file: ChangedFile, side: Side) -> Option<RepoPath> {
+    match side {
+        .Old => file.old_path.clone()
+        .New => file.new_path.clone()
+    }
+}
+
+pub fn ChangedFile.blob(file: ChangedFile, side: Side) -> Option<ObjectId> {
+    match side {
+        .Old => file.old_blob.clone()
+        .New => file.new_blob.clone()
+    }
+}
+
+/// The path to show: the new one, or the old one for a deleted file.
+pub fn ChangedFile.display_path(file: ChangedFile) -> str {
+    if file.new_path is .Some(path) { return path.as_str().to_owned() }
+    if file.old_path is .Some(path) { return path.as_str().to_owned() }
+    ""
+}
+
+/// Two commits and everything that differs between them, fixed when the review locks its inputs.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct ReviewSnapshot {
+    pub repository: RepositoryRef
+    /// The commit the change is compared with: the merge base of the target branch and the head.
+    pub base: ObjectId
+    pub head: ObjectId
+    pub files: Vec<ChangedFile>
+    pub created_at: UnixMillis
+}
+
+/// Identifies the inputs: equal for the same repository, commits and changes, whenever the
+/// snapshot was taken.
+pub fn ReviewSnapshot.fingerprint(snapshot: ReviewSnapshot) -> ContentDigest {
+    let fields: Vec<str> = [
+        snapshot.repository.identity.as_str().to_owned(),
+        snapshot.base.as_str().to_owned(),
+        snapshot.head.as_str().to_owned(),
+    ]
+    let sides: [Side; 2] = [.Old, .New]
+    for file in snapshot.files {
+        for side in sides {
+            fields.push(if file.path(side) is .Some(path) { path.as_str().to_owned() } else { "" })
+            fields.push(if file.blob(side) is .Some(blob) { blob.as_str().to_owned() } else { "" })
+        }
+    }
+    ContentDigest.of_fields(fields)
+}
+
+/// The position in `files` of the changed file with `path` on `side`.
+pub fn ReviewSnapshot.file_index(snapshot: ReviewSnapshot, side: Side, path: RepoPath) -> Option<u64> {
+    for i in 0..snapshot.files.len() {
+        if snapshot.files[i].path(side) is .Some(candidate) && candidate == path { return .Some(i) }
+    }
+    .None
+}
+
+pub fn ReviewSnapshot.commit(snapshot: ReviewSnapshot, side: Side) -> ObjectId {
+    match side {
+        .Old => snapshot.base.clone()
+        .New => snapshot.head.clone()
+    }
+}
+
+/// A file version's bytes, indexed by line.
+@derive(Eq)
+pub struct SourceText {
+    priv bytes: Vec<u8>
+    /// The offset at which each line starts.
+    priv line_starts: Vec<u64>
+}
+
+pub fn SourceText.new(move bytes: Vec<u8>) -> SourceText {
+    let line_starts: Vec<u64> = []
+    let at_line_start = true
+    for i in 0..bytes.len() {
+        if at_line_start { line_starts.push(i) }
+        at_line_start = bytes[i] == '\n'
+    }
+    SourceText { bytes: move bytes, line_starts: move line_starts }
+}
+
+/// The number of lines. A final line break does not start another line.
+pub fn SourceText.line_count(source: SourceText) -> u64 { source.line_starts.len() }
+
+pub fn SourceText.bytes(source: SourceText) -> [u8] { source.bytes.view_of() }
+
+/// The whole text. Bytes that aren't UTF-8 become replacement characters.
+pub fn SourceText.to_text(source: SourceText) -> str { std.text.from_utf8_lossy(source.bytes) }
+
+/// Where the bytes of `lines` start and end, line breaks included, or `None` if the file is shorter.
+priv fn SourceText.span(source: SourceText, lines: LineRange) -> Option<(u64, u64)> {
+    let first = lines.start().to_u64() - 1
+    let after = lines.end().to_u64()
+    if after > source.line_count() { return .None }
+    let end = if after < source.line_count() { source.line_starts[after] } else { source.bytes.len() }
+    .Some((source.line_starts[first], end))
+}
+
+/// The bytes of `lines`, with their line breaks, or `None` if the file is shorter.
+pub fn SourceText.line_bytes(source: SourceText, lines: LineRange) -> Option<Vec<u8>> {
+    if source.span(lines) is .Some((start, end)) { .Some(source.bytes.view_of()[start..end].to_vec()) } else { .None }
+}
+
+/// The text of `lines` without the last line break.
+pub fn SourceText.excerpt(source: SourceText, lines: LineRange) -> Option<str> {
+    let .Some((start, end)) = source.span(lines) else { return .None }
+    let ends_with_break = end > start && source.bytes[end - 1] == '\n'
+    let last = if ends_with_break { end - 1 } else { end }
+    .Some(std.text.from_utf8_lossy(source.bytes.view_of()[start..last]))
+}
+
+/// The digest of the exact bytes of `lines`.
+pub fn SourceText.line_digest(source: SourceText, lines: LineRange) -> Option<ContentDigest> {
+    if source.span(lines) is .Some((start, end)) {
+        .Some(ContentDigest.of_bytes(source.bytes.view_of()[start..end]))
+    } else {
+        .None
+    }
+}

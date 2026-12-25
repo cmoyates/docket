@@ -1,0 +1,150 @@
+/// Syntax trees, as flat arrays of nodes in source order.
+namespace semantic
+
+/// The languages Docket reads.
+@derive(Copy, Eq, Hash, Show)
+pub enum Language {
+    /// TypeScript and JavaScript without JSX.
+    TypeScript
+    /// TypeScript and JavaScript with JSX.
+    Tsx
+    Rust
+}
+
+pub fn Language.of(path: domain.RepoPath) -> Option<Language> {
+    let .Some(extension) = path.extension() else { return .None }
+    match extension {
+        "ts" | "mts" | "cts" => .Some(.TypeScript)
+        "tsx" | "jsx" | "js" | "mjs" | "cjs" => .Some(.Tsx)
+        "rs" => .Some(.Rust)
+        _ => .None
+    }
+}
+
+priv fn Language.number(language: Language) -> u32 {
+    match language {
+        .TypeScript => 0
+        .Tsx => 1
+        .Rust => 2
+    }
+}
+
+/// The same layout as `DocketNode` in tree.c.
+@repr(C) @derive(Copy, Default)
+struct RawNode {
+    kind: u32
+    field: u32
+    start: u32
+    end: u32
+    start_row: u32
+    end_row: u32
+    parent: u32
+    subtree_end: u32
+    flags: u32
+}
+
+/// The tree-sitter parser, in C. Each call has a parser of its own and keeps nothing, so threads may
+/// share it.
+pub shareable extern service Grammars {
+    fn parse(which: u32, text: [u8], mut out: [RawNode]) -> u64 = "docket_tree_parse"
+    fn kind_count(which: u32) -> u32 = "docket_tree_kind_count"
+    fn field_count(which: u32) -> u32 = "docket_tree_field_count"
+    fn kind_name(which: u32, kind: u32, mut out: [u8]) -> u64 = "docket_tree_kind_name"
+    fn field_name(which: u32, field: u32, mut out: [u8]) -> u64 = "docket_tree_field_name"
+}
+
+/// One parsed file. Nodes are numbered in source order, the root being 0, so everything inside node
+/// `n` is in `n + 1..end_of(n)`.
+struct Tree {
+    text: Vec<u8>
+    nodes: Vec<RawNode>
+    kinds: Vec<str>
+    fields: Vec<str>
+}
+
+/// Parses `text`, or returns nothing if the parser can't take it at all.
+fn Tree.parse(text: [u8], language: Language) -> Option<Tree> needs { Grammars } {
+    let which = language.number()
+    let capacity = text.len() / 2 + 256
+    let nodes = Vec.filled<RawNode>(capacity, RawNode.default())
+    let count = Grammars.parse(which, text, mut nodes)
+    if count > capacity {
+        nodes = Vec.filled<RawNode>(count, RawNode.default())
+        let again = Grammars.parse(which, text, mut nodes)
+        if again != count { return .None }
+    }
+    if count == 0 { return .None }
+    nodes.truncate(count)
+    let buffer = Vec.filled<u8>(128, 0)
+    let kinds: Vec<str> = []
+    for kind in 0..Grammars.kind_count(which) {
+        let length = Grammars.kind_name(which, kind, mut buffer)
+        kinds.push(std.text.from_utf8_lossy(buffer[0..length]))
+    }
+    // Field 0 means "no field".
+    let fields: Vec<str> = [""]
+    for field in 0..Grammars.field_count(which) {
+        let length = Grammars.field_name(which, field + 1, mut buffer)
+        fields.push(std.text.from_utf8_lossy(buffer[0..length]))
+    }
+    .Some(Tree { text: text.to_vec(), nodes: move nodes, kinds: move kinds, fields: move fields })
+}
+
+/// Whether the parser had to skip something.
+fn Tree.has_errors(tree: Tree) -> bool { tree.nodes[0].flags & 2 != 0 }
+
+/// The index after the last node inside `node`.
+fn Tree.end_of(tree: Tree, node: u64) -> u64 { tree.nodes[node].subtree_end.to_u64() }
+
+fn Tree.is_leaf(tree: Tree, node: u64) -> bool { tree.end_of(node) == node + 1 }
+
+fn Tree.start(tree: Tree, node: u64) -> u64 { tree.nodes[node].start.to_u64() }
+
+fn Tree.end(tree: Tree, node: u64) -> u64 { tree.nodes[node].end.to_u64() }
+
+/// Whether `node` is of the grammar's kind `name`.
+fn Tree.is(tree: Tree, node: u64, name: str) -> bool {
+    let kind = tree.nodes[node].kind.to_u64()
+    kind < tree.kinds.len() && tree.kinds[kind] == name
+}
+
+fn Tree.kind(tree: Tree, node: u64) -> str {
+    let kind = tree.nodes[node].kind.to_u64()
+    // Text the parser skipped has a kind beyond the grammar's own.
+    if kind < tree.kinds.len() { tree.kinds[kind].clone() } else { "ERROR" }
+}
+
+/// The named nodes right inside `node`.
+fn Tree.children(tree: Tree, node: u64) -> Vec<u64> {
+    let children: Vec<u64> = []
+    let child = node + 1
+    while child < tree.end_of(node) {
+        if tree.nodes[child].flags & 1 != 0 { children.push(child) }
+        child = tree.end_of(child)
+    }
+    children
+}
+
+/// The first node right inside `node` that the grammar calls its `name`.
+fn Tree.field(tree: Tree, node: u64, name: str) -> Option<u64> {
+    let child = node + 1
+    while child < tree.end_of(node) {
+        if tree.fields[tree.nodes[child].field.to_u64()] == name { return .Some(child) }
+        child = tree.end_of(child)
+    }
+    .None
+}
+
+/// The text of `node`, or nothing if it is not UTF-8.
+fn Tree.text_of(tree: Tree, node: u64) -> str {
+    std.text.from_utf8_slice(tree.text.view_of()[tree.start(node)..tree.end(node)]) ?? ""
+}
+
+fn Tree.lines(tree: Tree, node: u64) -> Option<domain.LineRange> {
+    let raw = tree.nodes[node]
+    (try domain.LineRange.new(raw.start_row + 1, raw.end_row + 1)).ok()
+}
+
+fn Tree.is_comment(tree: Tree, node: u64) -> bool {
+    tree.is(node, "comment") || tree.is(node, "line_comment") || tree.is(node, "block_comment")
+}

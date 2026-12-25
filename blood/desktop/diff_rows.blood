@@ -1,0 +1,225 @@
+/// A change as rows: which lines are shown, in which order, and what stands between them.
+namespace desktop
+
+/// Unchanged lines shown around a change.
+const CONTEXT_LINES: u64 = 3
+
+/// A run of lines that stays the same or was replaced, counted from 0. Runs follow one another.
+@derive(Copy, Eq, Show)
+struct Run { changed: bool, old: u64, old_count: u64, new: u64, new_count: u64 }
+
+/// One changed file, ready to draw.
+pub struct FileDiff {
+    pub path: str
+    /// The path it had before, if that was another one.
+    pub previous_path: Option<str>
+    pub status: domain.FileStatus
+    pub additions: u32
+    pub deletions: u32
+    /// Why there are no lines to show, if there are none.
+    pub notice: Option<str>
+    pub old: CodeText
+    pub new: CodeText
+    runs: Vec<Run>
+    /// Unchanged lines the reviewer asked for, as ranges of the new side counted from 0.
+    revealed: Vec<(u64, u64)>
+}
+
+/// A row of the diff. Line numbers count from 1, and 0 says there is no such line.
+@derive(Copy, Eq, Show)
+pub enum DiffRow {
+    /// The name of the file at this position.
+    File(u64)
+    /// Why the file at this position shows no lines.
+    Notice(u64)
+    /// Unchanged lines that are left out, starting at `old` and `new`.
+    Skipped { file: u64, old: u64, new: u64, count: u64 }
+    /// An unchanged line has both numbers. So has a pair of changed lines side by side.
+    Line { file: u64, old: u64, new: u64, changed: bool }
+}
+
+pub fn DiffRow.file(row: DiffRow) -> u64 {
+    match row {
+        .File(file) => file
+        .Notice(file) => file
+        .Skipped { file, .. } => file
+        .Line { file, .. } => file
+    }
+}
+
+/// The line number a row shows on `side`.
+pub fn DiffRow.line_on(row: DiffRow, side: domain.Side) -> Option<u64> {
+    let number: u64 = match row {
+        .Line { old, new, .. } => if side == .Old { old } else { new }
+        _ => 0
+    }
+    if number == 0 { .None } else { .Some(number) }
+}
+
+/// Runs of changed and unchanged lines that together cover both sides.
+priv fn runs_between(old: CodeText, new: CodeText) -> Vec<Run> {
+    let runs: Vec<Run> = []
+    for edit in diff.diff_lines(old.bytes(), new.bytes()) {
+        let changed = edit.op != diff.EditOp.Equal
+        if changed && !runs.is_empty() && runs[runs.len() - 1].changed {
+            let last = runs.len() - 1
+            runs[last].old_count += edit.a_len
+            runs[last].new_count += edit.b_len
+            continue
+        }
+        let old_start = if runs.is_empty() { 0 } else { runs[runs.len() - 1].old + runs[runs.len() - 1].old_count }
+        let new_start = if runs.is_empty() { 0 } else { runs[runs.len() - 1].new + runs[runs.len() - 1].new_count }
+        runs.push(Run { changed: changed, old: old_start, old_count: edit.a_len, new: new_start, new_count: edit.b_len })
+    }
+    runs
+}
+
+priv fn shown_path(path: domain.RepoPath) -> str { domain.reveal_hidden_characters(path.as_str().to_owned()) }
+
+/// The text of one side, or `None` if there is one that wasn't read.
+priv fn code_of(change: repo.LoadedSnapshot, file: domain.ChangedFile, side: domain.Side) -> Option<CodeText> {
+    if file.blob(side) is .None { return .Some(CodeText.empty()) }
+    let language = if file.path(side) is .Some(path) { path.extension() ?? "" } else { "" }
+    if change.source(file, side) is .Some(source) { .Some(CodeText.new(source.to_text(), language)) } else { .None }
+}
+
+fn FileDiff.new(change: repo.LoadedSnapshot, file: domain.ChangedFile) -> FileDiff {
+    let old_code = code_of(change, file, .Old)
+    let new_code = code_of(change, file, .New)
+    let missing = old_code.is_none() || new_code.is_none()
+    let old = (move old_code) ?? CodeText.empty()
+    let new = (move new_code) ?? CodeText.empty()
+    let runs = runs_between(old, new)
+    let same = !runs.any(|run| run.changed)
+    let notice: Option<str> = if file.binary {
+        .Some("This is a binary file.")
+    } else if missing {
+        .Some("Docket couldn't read this file's text.")
+    } else if same {
+        .Some("The text is the same on both sides.")
+    } else {
+        .None
+    }
+    let previous_path: Option<str> = .None
+    if file.old_path is .Some(before) {
+        if file.new_path is .Some(after) {
+            if before != after { previous_path = .Some(shown_path(before)) }
+        }
+    }
+    FileDiff {
+        path: domain.reveal_hidden_characters(file.display_path())
+        previous_path: move previous_path
+        status: file.status
+        additions: file.additions
+        deletions: file.deletions
+        notice: move notice
+        old: move old
+        new: move new
+        runs: move runs
+        revealed: []
+    }
+}
+
+/// Every file of `change`, in its order.
+pub fn file_diffs(change: repo.LoadedSnapshot) -> Vec<FileDiff> {
+    let files: Vec<FileDiff> = []
+    for file in change.snapshot.files { files.push(FileDiff.new(change, file)) }
+    files
+}
+
+/// Shows the unchanged lines `from..to` of the new side.
+pub fn FileDiff.reveal(mut file: FileDiff, from: u64, to: u64) { file.revealed.push((from, to)) }
+
+/// Where line `line` of `side`, counted from 1, is on the new side. `None` if it was changed.
+fn FileDiff.unchanged_at(file: FileDiff, side: domain.Side, line: u64) -> Option<u64> {
+    if line == 0 { return .None }
+    for run in file.runs {
+        let start = if side == .Old { run.old } else { run.new }
+        let count = if side == .Old { run.old_count } else { run.new_count }
+        if line - 1 >= start && line - 1 < start + count {
+            return if run.changed { .None } else { .Some(run.new + (line - 1 - start)) }
+        }
+    }
+    .None
+}
+
+/// The parts of an unchanged run to show, as ranges of the new side in order and without overlaps.
+priv fn FileDiff.shown_parts(file: FileDiff, index: u64) -> Vec<(u64, u64)> {
+    let run = file.runs[index]
+    let end = run.new + run.new_count
+    let wanted: Vec<(u64, u64)> = []
+    if index > 0 { wanted.push((run.new, std.num.min(run.new + CONTEXT_LINES, end))) }
+    if index + 1 < file.runs.len() {
+        wanted.push((if run.new_count > CONTEXT_LINES { end - CONTEXT_LINES } else { run.new }, end))
+    }
+    for (from, to) in file.revealed {
+        let first = std.num.max(from, run.new)
+        let last = std.num.min(to, end)
+        if first < last { wanted.push((first, last)) }
+    }
+    wanted.sort()
+    let parts: Vec<(u64, u64)> = []
+    for (from, to) in wanted {
+        if !parts.is_empty() {
+            let last = parts.len() - 1
+            let (start, until) = parts[last]
+            // A gap of one line takes no less room than the line.
+            if from <= until + 1 {
+                parts[last] = (start, std.num.max(until, to))
+                continue
+            }
+        }
+        parts.push((from, to))
+    }
+    parts
+}
+
+priv fn push_skipped(mut rows: Vec<DiffRow>, run: Run, position: u64, from: u64, to: u64) {
+    if from >= to { return }
+    rows.push(.Skipped { file: position, old: run.old + (from - run.new) + 1, new: from + 1, count: to - from })
+}
+
+priv fn push_unchanged(mut rows: Vec<DiffRow>, file: FileDiff, position: u64, index: u64) {
+    let run = file.runs[index]
+    let at = run.new
+    for (from, to) in file.shown_parts(index) {
+        push_skipped(mut rows, run, position, at, from)
+        for line in from..to {
+            rows.push(.Line { file: position, old: run.old + (line - run.new) + 1, new: line + 1, changed: false })
+        }
+        at = to
+    }
+    push_skipped(mut rows, run, position, at, run.new + run.new_count)
+}
+
+/// The rows of all files: one line after another, or old and new side by side when `split`.
+pub fn rows_of(files: [FileDiff], split: bool) -> Vec<DiffRow> {
+    let rows: Vec<DiffRow> = []
+    for position in 0..files.len {
+        let file = files[position]
+        rows.push(.File(position))
+        if file.notice.is_some() {
+            rows.push(.Notice(position))
+            continue
+        }
+        for index in 0..file.runs.len() {
+            let run = file.runs[index]
+            if !run.changed {
+                push_unchanged(mut rows, file, position, index)
+            } else if split {
+                for i in 0..std.num.max(run.old_count, run.new_count) {
+                    rows.push(.Line {
+                        file: position
+                        old: if i < run.old_count { run.old + i + 1 } else { 0 }
+                        new: if i < run.new_count { run.new + i + 1 } else { 0 }
+                        changed: true
+                    })
+                }
+            } else {
+                for i in 0..run.old_count { rows.push(.Line { file: position, old: run.old + i + 1, new: 0, changed: true }) }
+                for i in 0..run.new_count { rows.push(.Line { file: position, old: 0, new: run.new + i + 1, changed: true }) }
+            }
+        }
+    }
+    rows
+}

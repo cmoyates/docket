@@ -1,0 +1,35 @@
+/// Which columns fit beside the middle of the window.
+namespace desktop
+
+/// The width of the decision queue.
+const QUEUE_WIDTH: f32 = 272.0
+/// The width of the list of changed files, beside the diff.
+const FILES_WIDTH: f32 = 280.0
+/// The width of the panel with the findings.
+const PANEL_WIDTH: f32 = 470.0
+/// The least that the inbox or the breakdown needs, and a diff that shares its side.
+const MIDDLE_WIDTH: f32 = 420.0
+/// The least that a diff needs before both lists are beside it.
+const ROOMY_DIFF_WIDTH: f32 = 520.0
+
+/// What the shortcuts and the columns depend on.
+@derive(Copy, Eq, Show)
+pub enum Place { Inbox, Breakdown, Diff }
+
+@derive(Copy, Eq, Show)
+pub struct Columns { pub queue: bool, pub files: bool }
+
+/// `wish` is what the reviewer asked for, if anything. A window that is too narrow shows the file
+/// list beside the diff and not the queue, unless the reviewer asked for the queue.
+pub fn Columns.fit(width: f32, place: Place, wish: Option<bool>) -> Columns {
+    let wanted = wish ?? true
+    match place {
+        .Inbox => Columns { queue: wanted && width >= QUEUE_WIDTH + MIDDLE_WIDTH, files: false }
+        .Breakdown => Columns { queue: wanted && width >= QUEUE_WIDTH + MIDDLE_WIDTH + PANEL_WIDTH, files: false }
+        .Diff => {
+            let both = width >= QUEUE_WIDTH + FILES_WIDTH + ROOMY_DIFF_WIDTH + PANEL_WIDTH
+            let instead = wish == Option<bool>.Some(true) && width >= QUEUE_WIDTH + MIDDLE_WIDTH + PANEL_WIDTH
+            Columns { queue: wanted && (both || instead), files: both || !instead }
+        }
+    }
+}

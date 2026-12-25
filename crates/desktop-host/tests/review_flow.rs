@@ -25,9 +25,13 @@ mod support {
 
     impl Window {
         pub(super) fn open(folder: &Path, mock: MockBehavior) -> Self {
+            Self::open_on(folder, mock, None)
+        }
+
+        fn open_on(folder: &Path, mock: MockBehavior, first: Option<First>) -> Self {
             let options = Options {
                 data_folder: folder.to_owned(),
-                first: None,
+                first,
                 dark: Some(false),
                 mock,
                 orchestrator: None,
@@ -50,6 +54,45 @@ mod support {
                 self.runtime.frame(frame);
                 passed += frame;
             }
+        }
+
+        pub(super) fn resize(&mut self, width: f32) {
+            self.runtime.set_viewport((width, 860.0), 1.0);
+            self.settle(0.2);
+        }
+
+        /// The elements of the decision queue that open a review, in order.
+        pub(super) fn queued(&self) -> Vec<String> {
+            let model = self.runtime.state.queue();
+            model
+                .rows()
+                .map(|review| format!("queue/{}", review.id))
+                .collect()
+        }
+
+        /// Reviews a small change in a repository of its own, then closes it.
+        pub(super) fn with_small_change(folder: &Path) -> Self {
+            let repository = folder.join("small.git");
+            let mut builder = RepositoryBuilder::create(&repository).expect("creates");
+            let mut commit = |content: &str, parent: Option<&str>| {
+                let file = TreeFile {
+                    path: "a.ts",
+                    content: content.as_bytes(),
+                };
+                builder.commit("change", parent, &[file]).expect("commits")
+            };
+            let target = commit("let a = 1;\n", None);
+            let head = commit("let a = 2;\n", Some(&target));
+            let change = NewReview {
+                title: Title::new("Small change").expect("valid"),
+                repository,
+                target,
+                head,
+            };
+            let mut window =
+                Self::open_on(folder, MockBehavior::Normal, Some(First::Change(change)));
+            window.press(Key::Escape);
+            window
         }
 
         pub(super) fn click(&mut self, key: &str) {
@@ -212,6 +255,66 @@ fn a_review_opens_on_what_changed_and_the_diff_is_one_step_behind() {
     window.type_text("b");
     window.press(Key::Escape);
     assert!(window.has("inbox/list"));
+}
+
+#[test]
+fn the_decision_queue_is_beside_every_screen_and_leads_from_review_to_review() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::with_small_change(folder.path());
+    assert!(window.has("queue/sidebar") && window.has("inbox/list"));
+    window.analyze_demo();
+    let [demo, small] = &window.queued()[..] else {
+        panic!("two reviews are listed");
+    };
+    let (demo, small) = (demo.clone(), small.clone());
+    assert!(window.outline().contains("4 to decide"));
+    window.type_text("a");
+    assert!(window.outline().contains("3 to decide"));
+    // What was begun in one review doesn't end up in another.
+    window.type_text("n");
+    window.type_text("unfinished");
+    window.click(&small);
+    assert_eq!(window.review().title, "Small change");
+    window.click(&demo);
+    window.type_text("n");
+    window.type_text("!");
+    window.press(Key::Enter);
+    let history = window.review().finding.expect("selected").history;
+    assert_eq!(history.last().map(String::as_str), Some("Note: !"));
+    window.press(Key::Escape);
+}
+
+#[test]
+fn the_keys_move_through_the_queue_and_hide_it() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::with_small_change(folder.path());
+    window.analyze_demo();
+    window.type_text("J");
+    assert_eq!(window.review().title, "Small change");
+    window.type_text("K");
+    assert_ne!(window.review().title, "Small change");
+    window.type_text("q");
+    assert!(!window.has("queue/sidebar"));
+    window.press(Key::Escape);
+    assert!(!window.has("queue/sidebar"), "it stays hidden");
+    window.type_text("q");
+    assert!(window.has("queue/sidebar"));
+}
+
+#[test]
+fn a_narrow_diff_keeps_its_files_until_the_queue_is_asked_for() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    window.analyze_demo();
+    window.press(Key::Enter);
+    assert!(window.has("files") && !window.has("queue/sidebar"));
+    window.type_text("q");
+    assert!(!window.has("files") && window.has("queue/sidebar"));
+    window.resize(1600.0);
+    assert!(window.has("files") && window.has("queue/sidebar"));
+    window.resize(960.0);
+    assert!(window.has("files") && !window.has("queue/sidebar"));
+    assert!(window.has("diff"));
 }
 
 /// The other tests wait for the breakdown. A window doesn't: it draws, and time passes.

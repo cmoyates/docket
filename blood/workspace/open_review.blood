@@ -1,0 +1,144 @@
+/// One review while it is open: its snapshot, its source text, and the run in progress.
+namespace workspace
+
+/// What to review.
+@derive(Eq, Show)
+pub struct NewReview {
+    pub title: domain.Title
+    pub repository: str
+    /// The branch the change is meant for.
+    pub target: str
+    /// The branch or commit that holds the change.
+    pub head: str
+}
+
+/// The breakdown of an open review. A large change is read elsewhere, on a thread that the user
+/// interface owns, so that the window doesn't wait for it.
+@derive(Eq)
+enum Reading {
+    /// Somebody has to call [[Workspace.finish_reading]] or [[Workspace.accept_breakdown]].
+    Underway
+    Done(Breakdown)
+    /// There is no source to read.
+    Impossible
+}
+
+/// The end of a run that could not be saved yet.
+@derive(Eq)
+struct Ending {
+    status: domain.RunStatus
+    /// When to try to save it again.
+    retry_at: i64
+}
+
+/// A run in progress. Its session is with the workspace.
+struct ActiveRun {
+    record: store.RunRecord
+    intake: analysis.RunIntake
+    progress: Option<domain.Progress>
+    /// When the provider last said something.
+    heard_at: i64
+    /// How the run ended, until the store has it.
+    ending: Option<Ending>
+}
+
+/// An open review.
+pub struct OpenReview {
+    pub review: store.ReviewRecord
+    /// The snapshot, with its source text if that can still be read.
+    pub change: repo.LoadedSnapshot
+    /// Whether the source can be shown. Without it, findings and decisions still stand.
+    pub has_sources: bool
+    /// What the snapshot changes, item by item.
+    reading: Reading
+    /// Which snapshot the reading is about: it grows with every new one.
+    reading_number: u64
+    /// Finished runs over this snapshot, oldest first.
+    runs: Vec<store.RunRecord>
+    /// None or one.
+    active: Vec<ActiveRun>
+    decisions: Vec<domain.ReviewDecision>
+    audit: Vec<store.AuditEntry>
+}
+
+/// Whether the breakdown is still being made.
+pub fn OpenReview.is_reading(open: OpenReview) -> bool { open.reading is .Underway }
+
+/// The run whose results are on screen: the last one that completed, so that starting, cancelling
+/// or failing another never takes results away. Without one, the latest there is.
+fn OpenReview.shown_run(open: OpenReview) -> Option<view store.RunRecord> from { open } {
+    let completed: Option<u64> = .None
+    for i in 0..open.runs.len() {
+        if open.runs[i].run.status is .Completed(_) { completed = .Some(i) }
+    }
+    if completed is .Some(i) { return open.runs.get_view(i) }
+    if !open.active.is_empty() { return .Some(open.active[0].record) }
+    if open.runs.is_empty() { return .None }
+    open.runs.get_view(open.runs.len() - 1)
+}
+
+/// The findings on screen.
+fn OpenReview.findings(open: OpenReview) -> Vec<domain.Finding> {
+    if open.shown_run() is .Some(record) { record.findings.clone() } else { [] }
+}
+
+fn OpenReview.finding(open: OpenReview, id: domain.FindingId) -> Option<domain.Finding> {
+    let .Some(record) = open.shown_run() else { return .None }
+    for finding in record.findings {
+        if finding.id == id { return .Some(finding.clone()) }
+    }
+    .None
+}
+
+fn OpenReview.evidence(open: OpenReview, id: domain.EvidenceId) -> Option<domain.Evidence> {
+    let .Some(record) = open.shown_run() else { return .None }
+    for evidence in record.evidence {
+        if evidence.id == id { return .Some(evidence.clone()) }
+    }
+    .None
+}
+
+/// What the inbox and the queue say about the review, as it is now.
+fn OpenReview.summary(open: OpenReview) -> store.ReviewSummary {
+    let summary = store.ReviewSummary.new(open.review, open.change.snapshot, open.runs, open.decisions)
+    // The store notes the time of each change. The record here is as it was opened.
+    if !open.audit.is_empty() {
+        let last = open.audit[open.audit.len() - 1].recorded_at
+        if last.value > summary.review.updated_at.value { summary.review.updated_at = last }
+    }
+    summary
+}
+
+/// The item of the breakdown that a finding is about: the first that its evidence touches.
+fn OpenReview.item_of(open: OpenReview, finding: domain.Finding) -> Option<u64> {
+    let .Done(breakdown) = open.reading else { return .None }
+    for id in finding.evidence_ids {
+        let .Some(evidence) = open.evidence(id) else { continue }
+        let position = breakdown.item_at(evidence.anchor.side, evidence.anchor.path, evidence.anchor.lines)
+        if position.is_some() { return position }
+    }
+    .None
+}
+
+/// The decisions on one finding, oldest first.
+fn OpenReview.decisions_on(open: OpenReview, id: domain.FindingId) -> Vec<domain.ReviewDecision> {
+    let found: Vec<domain.ReviewDecision> = []
+    for decision in open.decisions {
+        if decision.finding_id == id { found.push(decision.clone()) }
+    }
+    found
+}
+
+fn OpenReview.disposition(open: OpenReview, id: domain.FindingId) -> domain.Disposition {
+    let actions: Vec<domain.DecisionAction> = []
+    for decision in open.decisions {
+        if decision.finding_id == id { actions.push(decision.action) }
+    }
+    domain.current_disposition(actions)
+}
+
+/// The exact lines a piece of evidence was taken from.
+fn OpenReview.excerpt(open: OpenReview, cited: domain.Evidence) -> Option<str> {
+    if !open.has_sources { return .None }
+    evidence.excerpt(open.change.sources, cited)
+}

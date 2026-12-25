@@ -1,0 +1,74 @@
+/// A report for a bug: what is installed, what state the data is in, and the end of the log. It is
+/// printed for the reviewer to read, and Docket sends it nowhere.
+namespace desktop
+
+/// How many of the log's last lines are included.
+const LOG_LINES: u64 = 200
+
+/// The only fields of a log line that are included. The log should hold nothing private to begin
+/// with; this keeps out a field that a later change adds carelessly.
+const LOG_FIELDS: [str; 18] = [
+    "time", "level", "event", "review_id", "run_id", "subject", "reference", "error", "violation", "reason", "kind", "duration_ms",
+    "files", "redacted_lines", "evidence", "findings", "panels", "build",
+]
+
+/// Reads the data folder and describes it, as JSON.
+pub fn diagnostics(folder: str) -> str needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let system = match std.os.target() { .MacOs => "macos", .Linux => "linux", .Windows => "windows", .Wasm => "wasm" }
+    let processor = match std.os.host_arch() { .Some(.Aarch64) => "aarch64", .Some(.X86_64) => "x86_64", .None => "unknown" }
+    let log = kept_log(folder)
+    let lines = if log.is_empty() { "[]" } else { "[\n    ${std.text.join(log, ",\n    ")}\n  ]" }
+    let parts: Vec<str> = [
+        "\"build\": ${std.json.encode(BUILD)}", "\"os\": ${std.json.encode(system)}", "\"arch\": ${std.json.encode(processor)}",
+        "\"database\": ${database_state(folder)}", "\"log\": $lines",
+    ]
+    "{\n  ${std.text.join(parts, ",\n  ")}\n}\n"
+}
+
+priv fn database_state(folder: str) -> str needs { store.Sqlite, std.sys.Fs, std.sys.Process } {
+    // Opening would create a folder that isn't there.
+    if !(std.sys.Fs.exists("$folder/reviews.sqlite") ?? false) { return "{\"state\": \"none yet\"}" }
+    let provider = analysis.Provider { source: .Local(analysis.Mock { behavior: .Normal, pace: 0 }), sends_code_elsewhere: false }
+    match move (try workspace.Model.open(folder, provider, domain.UnixMillis { value: 0 })) {
+        .Err(error) => "{\"state\": ${std.json.encode(error.message())}}"
+        .Ok(model) => {
+            let screen = model.screen()
+            model.close()
+            let .Inbox(inbox) = screen else { return "{\"state\": \"readable\"}" }
+            let counts: Map<str, u64> = Map.new()
+            for review in inbox.reviews { counts.insert(review.status.clone(), (counts.get(review.status) ?? 0) + 1) }
+            let statuses = ["${std.json.encode(status)}: $count" for (status, count) in counts.entries()]
+            statuses.sort()
+            "{\"state\": \"readable\", \"reviews\": {${std.text.join(statuses, ", ")}}, \"damaged\": ${inbox.damaged}}"
+        }
+    }
+}
+
+priv fn kept_log(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read("$folder/docket.log") else { return [] }
+    let text = std.text.from_utf8_lossy(bytes)
+    let lines = [line.clone() for line in text.split("\n") if !line.is_empty()]
+    let start: u64 = if lines.len() > LOG_LINES { lines.len() - LOG_LINES } else { 0 }
+    let kept: Vec<str> = []
+    for i in start..lines.len() {
+        if (try kept_fields(lines[i])) is .Ok(line) { kept.push(line.clone()) }
+    }
+    kept
+}
+
+/// The line with only the fields that may leave the log.
+priv fn kept_fields(line: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(line)
+    let whole = std.json.Cursor.new(bytes)
+    let parts: Vec<str> = []
+    for name in LOG_FIELDS {
+        let .Some(value) = whole.get_field(name)? else { continue }
+        let text = match value.kind()? {
+            .Str => std.json.encode(value.as_str()?)
+            .Number => "${value.as_i64()?}"
+            _ => continue
+        }
+        parts.push("${std.json.encode(name)}: $text")
+    }
+    "{${std.text.join(parts, ", ")}}"
+}

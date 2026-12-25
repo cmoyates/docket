@@ -1,0 +1,144 @@
+/// Matches the symbols of a change's old and new files.
+namespace semantic
+
+/// What happened to a symbol. Changes to layout and comments alone are not listed at all.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ChangeKind {
+    Added
+    Removed
+    /// The same code in another file, or under another name.
+    Moved
+    SignatureChanged
+    BodyChanged
+    SignatureAndBodyChanged
+}
+
+pub fn ChangeKind.as_str(kind: ChangeKind) -> str {
+    match kind {
+        .Added => "added"
+        .Removed => "removed"
+        .Moved => "moved or renamed"
+        .SignatureChanged => "signature changed"
+        .BodyChanged => "body changed"
+        .SignatureAndBodyChanged => "signature and body changed"
+    }
+}
+
+/// One version of a symbol, and where it is.
+@derive(Eq)
+pub struct Located { pub path: domain.RepoPath, pub symbol: Symbol }
+
+/// One changed symbol, with both of its versions.
+@derive(Eq)
+pub struct SymbolChange { pub kind: ChangeKind, pub old: Option<Located>, pub new: Option<Located> }
+
+/// The version to name it by: the new one, or the old one if it was removed.
+pub fn SymbolChange.symbol(change: SymbolChange) -> Option<Symbol> {
+    if change.new is .Some(new) { return .Some(new.symbol.clone()) }
+    if change.old is .Some(old) { return .Some(old.symbol.clone()) }
+    .None
+}
+
+/// What one version of a file holds.
+pub struct FileVersion { pub path: domain.RepoPath, pub contents: FileSymbols }
+
+/// Both versions of one changed file, as far as they are in a language Docket knows.
+pub struct FileVersions { pub old: Option<FileVersion>, pub new: Option<FileVersion> }
+
+/// Reads one version of a file, if it is in a language Docket knows.
+pub fn FileVersion.read(path: domain.RepoPath, source: domain.SourceText) -> Option<FileVersion> needs { Grammars } {
+    let .Some(language) = Language.of(path) else { return .None }
+    let .Some(contents) = extract(source, language) else { return .None }
+    .Some(FileVersion { path: path.clone(), contents: move contents })
+}
+
+/// A symbol under its name and kind. Repeated names, such as overloads, are told apart by their
+/// order.
+priv struct Keyed { nth: u64, located: Located }
+
+priv fn Keyed.key(keyed: Keyed) -> str { "${keyed.located.symbol.name}\n${std.text.show(keyed.located.symbol.kind)}\n${keyed.nth}" }
+
+/// A file's symbols, sorted by name, kind and order.
+priv fn by_name(file: Option<FileVersion>) -> Vec<Keyed> {
+    let found: Vec<Keyed> = []
+    let .Some(version) = file else { return found }
+    let seen: Map<str, u64> = Map.new()
+    for symbol in version.contents.symbols {
+        let name = "${symbol.name}\n${std.text.show(symbol.kind)}"
+        let nth = seen.lookup(name) ?? 0
+        seen.insert(name, nth + 1)
+        found.push(Keyed { nth: nth, located: Located { path: version.path.clone(), symbol: symbol.clone() } })
+    }
+    found.sort_by(|left, right| {
+        let names = std.text.cmp(left.located.symbol.name, right.located.symbol.name)
+        if names != .Equal { return names }
+        let kinds = left.located.symbol.kind.cmp(right.located.symbol.kind)
+        if kinds != .Equal { return kinds }
+        left.nth.cmp(right.nth)
+    })
+    found
+}
+
+/// The changed symbols, in the order of the files and then of the names.
+pub fn compare(files: [FileVersions]) -> Vec<SymbolChange> {
+    let changes: Vec<SymbolChange> = []
+    for file in files {
+        let old = by_name(file.old)
+        let positions: Map<str, u64> = Map.new()
+        for i in 0..old.len() { positions.insert(old[i].key(), i) }
+        let matched = Vec.filled<bool>(old.len(), false)
+        for new in by_name(file.new) {
+            match positions.lookup(new.key()) {
+                .Some(i) => {
+                    matched[i] = true
+                    if kind_between(old[i].located.symbol, new.located.symbol) is .Some(kind) {
+                        changes.push(SymbolChange { kind: kind, old: .Some(old[i].located.clone()), new: .Some(new.located.clone()) })
+                    }
+                }
+                .None => changes.push(SymbolChange { kind: .Added, old: .None, new: .Some(new.located.clone()) })
+            }
+        }
+        for i in 0..old.len() {
+            if !matched[i] { changes.push(SymbolChange { kind: .Removed, old: .Some(old[i].located.clone()), new: .None }) }
+        }
+    }
+    join_moves(mut changes)
+    changes
+}
+
+priv fn kind_between(old: Symbol, new: Symbol) -> Option<ChangeKind> {
+    // Exporting something is a change to how it can be used.
+    let same_signature = old.signature == new.signature && old.exported == new.exported
+    let same_body = old.body == new.body
+    if same_signature && same_body { return .None }
+    if same_signature { return .Some(.BodyChanged) }
+    if same_body { return .Some(.SignatureChanged) }
+    .Some(.SignatureAndBodyChanged)
+}
+
+/// The addition with the same kind and body as the removal at `position`.
+priv fn matching_addition(changes: [SymbolChange], position: u64) -> Option<u64> {
+    if changes[position].kind != .Removed { return .None }
+    let .Some(removed) = changes[position].old else { return .None }
+    for i in 0..changes.len() {
+        if changes[i].kind == .Added && changes[i].new is .Some(added)
+            && added.symbol.kind == removed.symbol.kind && added.symbol.body == removed.symbol.body {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Joins a removal and an addition of the same kind with the same body into one move.
+priv fn join_moves(mut changes: Vec<SymbolChange>) {
+    let position: u64 = 0
+    while position < changes.len() {
+        let .Some(added) = matching_addition(changes, position) else {
+            position += 1
+            continue
+        }
+        changes[added].kind = .Moved
+        changes[added].old = changes[position].old.clone()
+        let _ = changes.try_remove(position)
+    }
+}

@@ -1,0 +1,35 @@
+namespace desktop
+
+/// What the reviewer did in the window, or what the window noticed.
+@derive(Eq)
+pub enum Msg {
+    Run(workspace.Command)
+    Diff(DiffEvent)
+    ToggleSplit
+    ToggleQueue
+    NextFile
+    PreviousFile
+    /// Move the diff by lines, up if negative.
+    ScrollLines(f32)
+    ScrollPages(f32)
+    /// The note field holds this now.
+    Note(str)
+    AddNote
+    WriteNote
+    LeaveNote
+    TogglePalette
+    /// The palette's search field holds this now.
+    Search(str)
+    /// Move the palette's selection down, or up.
+    MoveInPalette { down: bool }
+    RunSelected
+    RunItem(u64)
+    /// Copy the selected code.
+    CopyCode
+    /// Copy the selected finding as text.
+    CopyFinding
+    /// Take away the word that something was copied, unless a later one is shown.
+    ForgetStatus(u64)
+    Resized { width: f32, height: f32 }
+    Tick
+}

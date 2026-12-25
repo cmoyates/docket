@@ -1,0 +1,471 @@
+/// What the reviewer is looking at, and what each command does to it.
+namespace workspace
+
+/// Everything the reviewer can do.
+@derive(Eq, Show)
+pub enum Command {
+    /// Open the synthetic pull request.
+    OpenDemo
+    ReviewChange(NewReview)
+    OpenReview(domain.ReviewId)
+    /// Open the review that is selected in the inbox.
+    OpenSelected
+    /// Open the review after the open one in the decision queue, or the one before it.
+    OpenNextReview
+    OpenPreviousReview
+    CloseReview
+    /// Ask whether to delete the review that is selected in the inbox.
+    AskToDelete
+    /// Delete the review that was asked about, with its decisions and history.
+    ConfirmDelete
+    KeepReview
+    /// Move the selection: reviews in the inbox, findings in a review.
+    SelectNext
+    SelectPrevious
+    ShowTab(ReviewTab)
+    ShowBreakdown
+    /// Show the code of what is selected.
+    ShowDiff
+    /// Move the selection through the items of the breakdown.
+    SelectNextItem
+    SelectPreviousItem
+    /// Show the code of an item of the breakdown, by its position.
+    OpenItem(u64)
+    SelectFinding(domain.FindingId)
+    /// Show the first evidence of the selected finding in the diff.
+    GoToFirstEvidence
+    GoToEvidence(domain.EvidenceId)
+    /// Show a changed file, by its position in the list.
+    GoToFile(u64)
+    StartAnalysis
+    CancelAnalysis
+    /// Judge the selected finding.
+    Decide(domain.Disposition)
+    /// Attach a note to the selected finding.
+    AddNote(str)
+    PreviewComment
+    CloseComment
+    CheckForUpdates
+    LoadNewVersion
+    CompleteReview
+    ReopenReview
+    DismissNotice
+}
+
+/// What the middle of a review shows.
+@derive(Copy, Eq, Show)
+pub enum ReviewView {
+    /// What changed, item by item.
+    Breakdown
+    /// The lines behind it.
+    Diff
+}
+
+/// The panels beside the breakdown and the diff.
+@derive(Copy, Eq, Show)
+pub enum ReviewTab {
+    Summary
+    Findings
+    /// The generated view.
+    Panel
+    Activity
+}
+
+pub const REVIEW_TABS: [ReviewTab; 4] = [.Summary, .Findings, .Panel, .Activity]
+
+pub fn ReviewTab.label(tab: ReviewTab) -> str {
+    match tab {
+        .Summary => "Summary"
+        .Findings => "Findings"
+        .Panel => "Panel"
+        .Activity => "Activity"
+    }
+}
+
+/// The application's state, without a user interface.
+pub linear struct Model {
+    pub workspace: Workspace
+    reviews: Vec<store.ReviewSummary>
+    damaged_reviews: u64
+    inbox_selection: u64
+    pub view: ReviewView
+    /// The selected item of the breakdown.
+    pub selected_item: Option<u64>
+    tab: ReviewTab
+    selected_finding: Option<domain.FindingId>
+    /// The place in the diff to show.
+    pub target: Option<Target>
+    /// Grows with every jump, so that a second jump to the same place is noticed too.
+    pub target_revision: u64
+    comment_open: bool
+    notice: Option<Notice>
+    /// The review that the reviewer was asked about.
+    deleting: Option<domain.ReviewId>
+    priv problems: u64
+    now: domain.UnixMillis
+}
+
+pub fn Model.open(folder: str, provider: analysis.Provider, now: domain.UnixMillis) -> Model
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process }
+    fails { WorkspaceError } {
+    let model = Model {
+        workspace: Workspace.open(folder, provider)?
+        reviews: []
+        damaged_reviews: 0
+        inbox_selection: 0
+        view: .Breakdown
+        selected_item: .None
+        tab: .Findings
+        selected_finding: .None
+        target: .None
+        target_revision: 0
+        comment_open: false
+        notice: .None
+        deleting: .None
+        problems: 0
+        now: now
+    }
+    if (try model.reload_inbox()) is .Err(error) {
+        model.close()
+        fail error
+    }
+    model
+}
+
+/// Ends everything. A run in progress is recorded as interrupted when its review is opened again.
+pub fn Model.close(move model: Model) needs { store.Sqlite, std.sys.Process } {
+    let Model { workspace, .. } = move model
+    workspace.shut()
+}
+
+/// Carries out `command`. A problem becomes a notice, and changes nothing else.
+pub fn Model.dispatch(mut model: Model, command: Command)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    if (try model.carry_out(command)) is .Err(error) { model.report(error) }
+}
+
+/// Lets time pass: takes in what the provider sent. Returns whether the screen changed.
+pub fn Model.tick(mut model: Model, now: domain.UnixMillis) -> bool needs { store.Sqlite, std.sys.Process, semantic.Grammars } {
+    // The queue says how old each review is.
+    let aged = now.value / 60_000 != model.now.value / 60_000
+    model.now = now
+    match (try model.workspace.poll(now)) {
+        .Ok(changed) => {
+            if changed { model.keep_selection_valid() }
+            changed || aged
+        }
+        .Err(error) => {
+            model.report(error)
+            true
+        }
+    }
+}
+
+priv fn Model.report(mut model: Model, error: WorkspaceError) {
+    model.problems += 1
+    let reference = "P${model.now.value}-${model.problems}"
+    let message = error.message()
+    model.workspace.log.push(LogEntry.new(.Error, "problem").text("reference", reference).text("error", message))
+    model.notice = .Some(Notice { message: move message, reference: move reference })
+}
+
+priv fn Model.reload_inbox(mut model: Model) needs { store.Sqlite } fails { WorkspaceError } {
+    let list = model.workspace.reviews()?
+    model.damaged_reviews = list.damaged
+    model.reviews = list.readable.clone()
+    let last = if model.reviews.is_empty() { 0 } else { model.reviews.len() - 1 }
+    if model.inbox_selection > last { model.inbox_selection = last }
+}
+
+/// Takes the open review, as it is now, into the list that was read from the store.
+priv fn Model.remember_open(mut model: Model) {
+    let current: Option<store.ReviewSummary> = .None
+    if model.workspace.current() is .Some(open) { current = .Some(open.summary()) }
+    let .Some(summary) = current else { return }
+    if model.reviews.find_index(|known| known.review.id == summary.review.id) is .Some(position) {
+        model.reviews[position] = summary.clone()
+    } else {
+        let others = std.mem.replace(mut model.reviews, [summary.clone()])
+        model.reviews.append_move(move others)
+    }
+}
+
+priv fn Model.open_review(mut model: Model, id: domain.ReviewId)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let cancelled: Option<WorkspaceError> = .None
+    if model.workspace.is_open() {
+        if model.workspace.open[0].review.id == id { return }
+        if (try model.workspace.cancel_analysis(model.now)) is .Err(error) { cancelled = .Some(error) }
+        model.remember_open()
+    }
+    model.workspace.open_review(id, model.now)?
+    model.enter_review()
+    // As when a review is closed, this is no reason to keep the reviewer there.
+    if cancelled is .Some(error) { fail error }
+}
+
+/// Opens a neighbour of the open review in the decision queue.
+priv fn Model.open_neighbour(mut model: Model, forward: bool)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let rows = model.queue().rows()
+    let .Some(position) = rows.find_index(|row| row.current) else { return }
+    if forward && position + 1 < rows.len() { model.open_review(rows[position + 1].id)? }
+    if !forward && position > 0 { model.open_review(rows[position - 1].id)? }
+}
+
+priv fn Model.enter_review(mut model: Model) {
+    model.remember_open()
+    model.deleting = .None
+    model.view = .Breakdown
+    model.selected_item = .None
+    model.tab = .Findings
+    model.selected_finding = .None
+    model.target = .None
+    model.comment_open = false
+    model.notice = .None
+    model.keep_selection_valid()
+}
+
+priv fn Model.finding_ids(model: Model) -> Vec<domain.FindingId> {
+    let ids: Vec<domain.FindingId> = []
+    if model.workspace.current() is .Some(open) {
+        for finding in open.findings() { ids.push(finding.id.clone()) }
+    }
+    ids
+}
+
+/// The item of the breakdown that a finding is about.
+priv fn Model.item_of(model: Model, id: domain.FindingId) -> Option<u64> {
+    let .Some(open) = model.workspace.current() else { return .None }
+    let .Some(finding) = open.finding(id) else { return .None }
+    open.item_of(finding)
+}
+
+/// Selects the first finding when the selected one is gone or there was none.
+priv fn Model.keep_selection_valid(mut model: Model) {
+    let ids = model.finding_ids()
+    if model.selected_finding is .Some(selected) {
+        if ids.contains(selected) { return }
+    }
+    model.selected_finding = .None
+    model.comment_open = false
+    if ids.is_empty() { return }
+    model.selected_finding = .Some(ids[0].clone())
+    // The reviewer's own place in the breakdown stays.
+    if model.selected_item.is_none() { model.selected_item = model.item_of(ids[0]) }
+}
+
+/// The position after a step in a list of `count`, or the same one at its ends.
+priv fn neighbour(position: u64, count: u64, forward: bool) -> u64 {
+    if !forward { return if position == 0 { 0 } else { position - 1 } }
+    if position + 1 < count { position + 1 } else if count == 0 { 0 } else { count - 1 }
+}
+
+priv fn Model.move_selection(mut model: Model, forward: bool) {
+    if !model.workspace.is_open() {
+        // The question was about the review that was selected.
+        model.deleting = .None
+        model.inbox_selection = neighbour(model.inbox_selection, model.reviews.len(), forward)
+        return
+    }
+    let ids = model.finding_ids()
+    if ids.is_empty() { return }
+    let next: u64 = 0
+    if model.selected_finding is .Some(selected) && ids.find_index(|id| id == selected) is .Some(position) {
+        next = neighbour(position, ids.len(), forward)
+    }
+    model.select_finding(ids[next])
+}
+
+priv fn Model.select_finding(mut model: Model, id: domain.FindingId) {
+    model.tab = .Findings
+    model.comment_open = false
+    model.selected_item = model.item_of(id)
+    model.selected_finding = .Some(id.clone())
+    model.go_to_first_evidence()
+}
+
+priv fn Model.select_item(mut model: Model, position: u64) {
+    let target: Option<Target> = .None
+    let found: Option<domain.FindingId> = .None
+    if model.workspace.current() is .Some(open) {
+        let .Done(breakdown) = open.reading else { return }
+        if position >= breakdown.items.len() { return }
+        target = breakdown.items[position].target()
+        // The panel beside it shows what was found there.
+        for finding in open.findings() {
+            if open.item_of(finding) == .Some(position) {
+                found = .Some(finding.id.clone())
+                break
+            }
+        }
+    } else {
+        return
+    }
+    if found.is_some() && found != model.selected_finding {
+        model.selected_finding = move found
+        model.comment_open = false
+    }
+    model.selected_item = .Some(position)
+    model.show(target)
+}
+
+priv fn Model.move_item(mut model: Model, forward: bool) {
+    let count: u64 = 0
+    if model.workspace.current() is .Some(open) && open.reading is .Done(breakdown) { count = breakdown.items.len() }
+    model.select_item(if model.selected_item is .Some(position) { neighbour(position, count, forward) } else { 0 })
+}
+
+priv fn Model.show_diff(mut model: Model) {
+    if model.view == .Diff || model.target.is_none() {
+        model.go_to_first_evidence()
+    } else {
+        // The same place again, because the diff wasn't on screen.
+        model.target_revision += 1
+    }
+    model.view = .Diff
+}
+
+priv fn Model.go_to_first_evidence(mut model: Model) {
+    let first: Option<domain.EvidenceId> = .None
+    if model.workspace.current() is .Some(open) && model.selected_finding is .Some(id) && open.finding(id) is .Some(finding) {
+        if !finding.evidence_ids.is_empty() { first = .Some(finding.evidence_ids[0].clone()) }
+    }
+    if first is .Some(id) { model.go_to_evidence(id) }
+}
+
+priv fn Model.go_to_evidence(mut model: Model, id: domain.EvidenceId) {
+    let target: Option<Target> = .None
+    if model.workspace.current() is .Some(open) && open.evidence(id) is .Some(evidence) {
+        let anchor = evidence.anchor
+        target = .Some(Target { path: anchor.path.clone(), side: anchor.side, lines: .Some(anchor.lines) })
+    }
+    model.show(target)
+}
+
+priv fn Model.go_to_file(mut model: Model, position: u64) {
+    let target: Option<Target> = .None
+    if model.workspace.current() is .Some(open) && position < open.change.snapshot.files.len() {
+        let file = open.change.snapshot.files[position]
+        let side: domain.Side = if file.new_path.is_some() { .New } else { .Old }
+        if file.path(side) is .Some(path) { target = .Some(Target { path: path.clone(), side: side, lines: .None }) }
+    }
+    model.show(target)
+    model.view = .Diff
+}
+
+priv fn Model.show(mut model: Model, target: Option<Target>) {
+    if target.is_none() { return }
+    model.target = target.clone()
+    model.target_revision += 1
+}
+
+priv fn Model.selected(model: Model) -> domain.FindingId fails { WorkspaceError } {
+    let .Some(id) = model.selected_finding else { fail .UnknownFinding }
+    id.clone()
+}
+
+priv fn Model.close_review(mut model: Model) needs { store.Sqlite, std.sys.Process } fails { WorkspaceError } {
+    if !model.workspace.is_open() { fail .NothingOpen }
+    // A run whose end can't be saved is recorded as interrupted when the review is opened again, so
+    // that is no reason to keep the reviewer here.
+    let cancelled = try model.workspace.cancel_analysis(model.now)
+    model.workspace.close_review(model.now)
+    model.notice = .None
+    model.reload_inbox()?
+    if cancelled is .Err(error) { fail error }
+}
+
+priv fn Model.carry_out(mut model: Model, command: Command)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let now = model.now
+    match command {
+        .OpenDemo => {
+            model.workspace.open_demo(now)?
+            model.enter_review()
+        }
+        .ReviewChange(change) => {
+            model.workspace.review_change(change, now)?
+            model.enter_review()
+        }
+        .OpenReview(id) => model.open_review(id)?
+        .OpenNextReview => model.open_neighbour(true)?
+        .OpenPreviousReview => model.open_neighbour(false)?
+        .OpenSelected => {
+            if model.inbox_selection < model.reviews.len() {
+                let id = model.reviews[model.inbox_selection].review.id.clone()
+                model.open_review(id)?
+            }
+        }
+        .CloseReview => model.close_review()?
+        .AskToDelete => {
+            model.deleting = .None
+            if model.inbox_selection < model.reviews.len() {
+                model.deleting = .Some(model.reviews[model.inbox_selection].review.id.clone())
+            }
+        }
+        .ConfirmDelete => {
+            let asked: Option<domain.ReviewId> = std.mem.replace(mut model.deleting, .None)
+            if asked is .Some(id) {
+                model.workspace.delete_review(id, now)?
+                model.reload_inbox()?
+            }
+        }
+        .KeepReview => model.deleting = .None
+        .SelectNext => model.move_selection(true)
+        .SelectPrevious => model.move_selection(false)
+        .ShowTab(tab) => model.tab = tab
+        .SelectFinding(id) => model.select_finding(id)
+        .ShowBreakdown => model.view = .Breakdown
+        .ShowDiff => model.show_diff()
+        .SelectNextItem => model.move_item(true)
+        .SelectPreviousItem => model.move_item(false)
+        .OpenItem(position) => {
+            model.select_item(position)
+            model.view = .Diff
+        }
+        .GoToFirstEvidence => {
+            model.go_to_first_evidence()
+            model.view = .Diff
+        }
+        .GoToEvidence(id) => {
+            model.go_to_evidence(id)
+            model.view = .Diff
+        }
+        .GoToFile(position) => model.go_to_file(position)
+        .StartAnalysis => model.workspace.start_analysis(now)?
+        .CancelAnalysis => {
+            model.workspace.cancel_analysis(now)?
+            model.keep_selection_valid()
+        }
+        .Decide(disposition) => {
+            let id = model.selected()?
+            model.workspace.decide(id, .SetDisposition { disposition: disposition }, .None, now)?
+        }
+        .AddNote(text) => {
+            let id = model.selected()?
+            // An empty note is not a mistake worth a message.
+            if !text.trim().is_empty() {
+                let .Ok(note) = try domain.Prose.new(text) else { fail .InvalidNote }
+                model.workspace.decide(id, .AddNote, .Some(note.clone()), now)?
+            }
+        }
+        .PreviewComment => {
+            let id = model.selected()?
+            model.workspace.record_comment_preview(id, now)?
+            model.comment_open = true
+        }
+        .CloseComment => model.comment_open = false
+        .CheckForUpdates => model.workspace.check_for_updates(now)?
+        .LoadNewVersion => {
+            model.workspace.load_new_version(now)?
+            model.enter_review()
+        }
+        .CompleteReview => model.workspace.complete(now)?
+        .ReopenReview => model.workspace.reopen(now)?
+        .DismissNotice => model.notice = .None
+    }
+}

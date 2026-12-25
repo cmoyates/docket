@@ -1,0 +1,69 @@
+/// What the change does, item by item. The diff is one step behind it.
+namespace desktop
+
+/// Wider lines are hard to read.
+const BREAKDOWN_WIDTH: f32 = 860.0
+
+/// An item, with what was found there below it.
+priv fn item_card(ink: Ink, mut v: ui.View<Msg>, item: workspace.BreakdownRow) {
+    let look = ink.look
+    let shape = v.style(ui.Style {
+        bg: .Some(look.card), radius: 10.0, border_w: 1.0, border: .Some(if item.selected { look.accent } else { look.line })
+    })
+    let press = v.style(ui.Style { hover_bg: .Some(look.hover), radius: 9.0, pad: ui.Insets.xy(18.0, 16.0) })
+    let found = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 12.0 } })
+    v.col("card-${item.position}", ui.Box { style: shape }) { mut v =>
+        v.col("item", ui.Box { gap: 8.0, style: press }) { mut v =>
+            presses(mut v, .Run(.OpenItem(item.position)))
+            selectable(mut v, item.selected)
+            v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.text("name", item.name, ink.code)
+                line(mut v, "what", item.what, ink.detail)
+            }
+            for i in 0..item.effects.len() { paragraph(mut v, "effect-$i", item.effects[i], ink.body) }
+            // A file is its own place. Saying it twice helps nobody.
+            if item.location != item.name { line(mut v, "location", item.location, ink.detail) }
+        }
+        if !item.findings.is_empty() {
+            v.col("findings", ui.Box { gap: 8.0, style: found }) { mut v =>
+                for finding in item.findings { finding_row(ink, mut v, "finding-${finding.id.as_str()}", finding) }
+            }
+        }
+    }
+}
+
+fn draw_breakdown(ink: Ink, mut v: ui.View<Msg>, key: str, review: workspace.ReviewScreen) {
+    match review.breakdown {
+        .Reading => centered(ink, mut v, key, "Reading the change", "This takes a moment.")
+        .Impossible => {
+            centered(ink, mut v, key, "This change can't be broken down", "Its source can't be read. Findings and decisions are still here.")
+        }
+        .Ready { sections, hidden } => draw_sections(ink, mut v, key, review.summary, sections, hidden)
+    }
+}
+
+priv fn draw_sections(
+    ink: Ink, mut v: ui.View<Msg>, key: str, summary: Vec<str>, sections: Vec<workspace.BreakdownSection>, hidden: u64,
+) {
+    let outside = v.style(ui.Style { pad: ui.Insets.xy(40.0, 36.0) })
+    v.scroll(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("content", ui.Box { align: .Center, style: outside }) { mut v =>
+            v.col("column", ui.Box { gap: 12.0, max_w: BREAKDOWN_WIDTH }) { mut v =>
+                v.text("title", "What changed", ink.title)
+                v.describe_heading()
+                if !summary.is_empty() { paragraph(mut v, "facts", summary[0], ink.detail) }
+                paragraph(mut v, "method", "From comparing syntax trees. Docket reads names and not meanings, and ran nothing.", ink.detail)
+                for i in 0..sections.len() {
+                    let group = sections[i]
+                    v.spacer("gap-$i", .Fill, .Fixed(20.0))
+                    v.col("section-$i", ui.Box { gap: 4.0 }) { mut v =>
+                        heading(ink, mut v, "title", "${group.section.title()} (${group.rows.len()})")
+                        paragraph(mut v, "explanation", group.section.explanation(), ink.detail)
+                    }
+                    for item in group.rows { item_card(ink, mut v, item) }
+                }
+                if hidden > 0 { v.text("hidden", "$hidden more changes are not listed. The diff has all of them.", ink.detail) }
+            }
+        }
+    }
+}

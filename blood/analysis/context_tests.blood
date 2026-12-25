@@ -1,0 +1,125 @@
+/// What a provider gets to see.
+namespace analysis
+
+/// The change from one set of files to another.
+fn change_between(before: [fixtures.TreeFile], after: [fixtures.TreeFile]) -> repo.LoadedSnapshot
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError } {
+    let directory = std.test.TempDir.with_prefix("docket")?
+    defer std.test.TempDir.close_quiet(move directory)
+    let repository = fixtures.Builder.create(directory.path())?
+    let base = repository.commit("before", .None, before)?
+    let head = repository.commit("after", .Some(base.clone()), after)?
+    repo.Repository.open(directory.path())?.snapshot(base, head, domain.UnixMillis { value: 0 })?
+}
+
+/// What is shared of a change to one file.
+priv fn context_for(path: str, before: str, after: str) -> ProviderContext
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError } {
+    select(change_between([fixtures.TreeFile.text(path, before)], [fixtures.TreeFile.text(path, after)])?)
+}
+
+test "only changed regions are shared" {
+    provide { std.sys.Host } {
+        let context = select(demo_change(fixtures.auth_regression.HEAD_BRANCH)?)
+        assert context.files.len() == 7
+        for i in 0..context.files.len() {
+            assert context.files[i].withheld == (if i == 0 { .Some(domain.Withheld.Binary) } else { .None })
+        }
+        let text = std.json.encode(context.files)
+        assert text.contains("requireSession(context.session, context.now);")
+        // Unchanged lines outside the hunks stay here.
+        assert !text.contains("import type { Project, ProjectStore }")
+        assert context.redacted_lines == 0
+    }
+}
+
+test "secrets never reach a provider" {
+    provide { std.sys.Host } {
+        let token = "ghp_${std.text.repeat("x9Y8", 9)}"
+        // Assembled here so that this file doesn't hold what secret scanners look for.
+        let (begin, end) = ("BEGIN", "END")
+        let context = select(change_between([], [
+            fixtures.TreeFile.text(".env", "DATABASE_URL=postgres://user:pw@host/db\n"),
+            fixtures.TreeFile.text("config.ts", "const region = \"eu\";\nconst token = \"$token\";\n"),
+            fixtures.TreeFile.text("notes.md", "-----$begin PRIVATE KEY-----\nMIIabc\nabcdef\n-----$end PRIVATE KEY-----\n"),
+        ])?)
+        let text = std.json.encode(context.files)
+        for secret in ["postgres://", token.clone(), "MIIabc"] { assert !text.contains(secret) }
+        assert text.contains("const region") && text.contains(REDACTED)
+        assert context.redacted_lines == 5
+        assert context.files[0].withheld == .Some(.Credentials)
+    }
+}
+
+test "a change inside a private key shares none of it" {
+    provide { std.sys.Host } {
+        let texts: Vec<str> = []
+        for changed in ["MIIkeybody10", "MIIkeybodyXX"] {
+            let (begin, end) = ("BEGIN", "END")
+            let text = "-----$begin PRIVATE KEY-----\n"
+            for line in 0..20 { text.push(if line == 10 { "$changed\n" } else { "MIIkeybody${line + 30}\n" }) }
+            text.push("-----$end PRIVATE KEY-----\nafter\n")
+            texts.push(move text)
+        }
+        let context = context_for("notes.md", texts[0], texts[1])?
+        assert context.files[0].hunks.len() == 1
+        assert !std.json.encode(context.files).contains("MIIkeybody")
+        // Seven lines on each side: the changed one and its context.
+        assert context.redacted_lines == 14
+    }
+}
+
+test "a key that never ends does not hide the rest of the file" {
+    provide { std.sys.Host } {
+        let begin = "BEGIN"
+        let start = "-----$begin PRIVATE KEY-----\n${std.text.repeat("ordinary\n", 1_000)}"
+        assert context_for("notes.md", "${start}one\n", "${start}two\n")?.redacted_lines == 0
+    }
+}
+
+test "whitespace changes are shared because they can mean something" {
+    provide { std.sys.Host } {
+        for (path, before, after) in [
+            ("pay.py", "if a:\n    b()\n    c()\n", "if a:\n    b()\nc()\n"),
+            // Joining a comment with the line below it disables the line.
+            ("pay.ts", "// note\nguard();\n", "// note guard();\n"),
+        ] {
+            let context = context_for(path, before, after)?
+            assert context.files[0].withheld == .None && context.files[0].hunks.len() == 1
+        }
+    }
+}
+
+test "whitespace changes come last when space is short" {
+    provide { std.sys.Host } {
+        let context = select(change_between([
+            fixtures.TreeFile.text("a.ts", std.text.repeat("call();\n", 30_000)),
+            fixtures.TreeFile.text("b.ts", "one();\n"),
+        ], [
+            fixtures.TreeFile.text("a.ts", std.text.repeat("  call();\n", 30_000)),
+            fixtures.TreeFile.text("b.ts", "two();\n"),
+        ])?)
+        assert context.files.len() == 2
+        assert context.files[0].withheld == .Some(.OverLimit)
+        // The order stays.
+        assert context.files[1].new_path == .Some(domain.RepoPath.new("b.ts")?)
+        assert context.files[1].withheld == .None
+    }
+}
+
+test "a key that begins where a certificate ends is hidden, and so is a long one" {
+    provide { std.sys.Host } {
+        let (begin, end) = ("-----BEGIN", "-----END")
+        let certificate = "$begin CERTIFICATE-----\nabc\n$end CERTIFICATE-----$begin PRIVATE KEY-----\n${std.text.repeat("MIIkeybody\n", 5)}"
+        let rest = "\n${std.text.repeat("MIIkeybody\n", 5)}$end PRIVATE KEY-----\n"
+        let joined = context_for("notes.md", "${certificate}MIIold$rest", "${certificate}MIInew$rest")?
+        assert !std.json.encode(joined.files).contains("MII")
+
+        let long = "$begin PGP PRIVATE KEY BLOCK-----\n${std.text.repeat("MIIkeybody\n", 600)}"
+        let last = "\n$end PGP PRIVATE KEY BLOCK-----\n"
+        let context = context_for("notes.md", "${long}MIIold$last", "${long}MIInew$last")?
+        assert !std.json.encode(context.files).contains("MII")
+    }
+}

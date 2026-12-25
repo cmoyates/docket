@@ -1,0 +1,296 @@
+/// The window's own state, and what each message does. Everything a review is made of stays in
+/// [[workspace.Model]]; this only remembers what was last drawn, and how.
+namespace desktop
+
+const START_WIDTH: f32 = 1440.0
+const START_HEIGHT: f32 = 860.0
+/// The buttons that close, hide and enlarge the window lie on top of its first points.
+const WINDOW_BUTTONS_HEIGHT: f32 = 20.0
+const HEADER_HEIGHT: f32 = 88.0
+const HINTS_HEIGHT: f32 = 36.0
+/// Room kept around something that is scrolled into view.
+const REVEAL_MARGIN: f32 = 24.0
+const STATUS_SECONDS: i64 = 3
+
+/// The open command palette.
+pub struct Palette {
+    pub search: str
+    /// What is selected, or `None` for the first result. It is not a position, because the results
+    /// can change below it while an analysis runs.
+    selected: Option<workspace.PaletteAction>
+    pub results: workspace.PaletteResults
+}
+
+pub fn Palette.position(palette: Palette) -> u64 {
+    let .Some(selected) = palette.selected else { return 0 }
+    palette.results.items.find_index(|item| item.action == selected) ?? 0
+}
+
+/// Something to scroll into view once it has been drawn.
+@derive(Copy, Eq)
+struct Reveal { container: ui.Id, child: ui.Id }
+
+pub struct App {
+    pub look: Look
+    pub screen: workspace.Screen
+    pub queue: workspace.Queue
+    pub diff: Diff
+    /// Which snapshot the diff shows.
+    priv shows: str
+    pub width: f32
+    pub height: f32
+    pub note: str
+    pub palette: Option<Palette>
+    /// Whether the reviewer asked to see the decision queue, or to hide it.
+    queue_wish: Option<bool>
+    /// The review that was open last.
+    pub review: Option<domain.ReviewId>
+    /// The last jump the diff has made.
+    priv followed_target: u64
+    priv followed_item: Option<u64>
+    priv reveals: Vec<Reveal>
+    /// Text for the clipboard, which only the window can reach.
+    pub clipboard: Option<str>
+    /// A short confirmation, in place of the key hints.
+    pub status: Option<str>
+    priv statuses: u64
+    /// Whether to look again soon, because something happens without the reviewer.
+    pub busy: bool
+}
+
+pub fn App.new(mut model: workspace.Model, look: Look) -> App {
+    let app = App {
+        look: look.clone(), screen: model.screen(), queue: model.queue(), diff: Diff.new([], false, 0.0), shows: ""
+        width: START_WIDTH, height: START_HEIGHT, note: "", palette: .None, queue_wish: .None, review: .None
+        followed_target: 0, followed_item: .None, reveals: [], clipboard: .None, status: .None, statuses: 0, busy: false
+    }
+    app.follow(mut model)
+    app
+}
+
+pub fn App.place(app: App) -> Place {
+    match app.screen {
+        .Inbox(_) => .Inbox
+        .Review(review) => if review.view == .Breakdown { .Breakdown } else { .Diff }
+    }
+}
+
+pub fn App.columns(app: App) -> Columns { Columns.fit(app.width, app.place(), app.queue_wish) }
+
+pub fn App.comment_open(app: App) -> bool {
+    match app.screen {
+        .Inbox(_) => false
+        .Review(review) => review.comment.is_some()
+    }
+}
+
+/// Catches up with the model after it may have changed.
+pub fn App.follow(mut app: App, mut model: workspace.Model) {
+    app.screen = model.screen()
+    app.queue = model.queue()
+    app.busy = model.workspace.is_busy()
+    if app.palette.is_some() { app.search_again() }
+    let review: Option<domain.ReviewId> = .None
+    let shows = ""
+    if model.workspace.current() is .Some(open) {
+        review = .Some(open.review.id.clone())
+        let snapshot = open.change.snapshot
+        shows = "${snapshot.repository.identity.as_str()} ${snapshot.base.as_str()} ${snapshot.head.as_str()} ${open.has_sources}"
+        if open.is_reading() { app.busy = true }
+        if shows != app.shows { app.diff = Diff.new(file_diffs(open.change), app.diff.split, app.diff_height()) }
+    }
+    if review.is_some() && review != app.review {
+        // The note was about a finding of the other review.
+        app.note = ""
+        app.followed_item = .None
+        if review is .Some(id) { app.reveals.push(Reveal { container: queue_list_id(), child: queue_row_id(id) }) }
+    }
+    if review.is_some() {
+        app.shows = shows
+        app.review = move review
+    }
+    let item: Option<u64> = if app.place() == .Breakdown { model.selected_item } else { .None }
+    if item != app.followed_item {
+        app.followed_item = item
+        if item is .Some(position) {
+            app.reveals.push(Reveal { container: app.breakdown_id(), child: app.breakdown_id().child("content").child("column").child("card-$position") })
+        }
+    }
+    // Only a diff that is on screen can scroll.
+    if app.place() == .Diff && model.target_revision != app.followed_target {
+        app.followed_target = model.target_revision
+        if model.target is .Some(target) { app.diff.go_to(target) }
+    }
+}
+
+/// Until the diff has been drawn, how tall it is going to be.
+priv fn App.diff_height(app: App) -> f32 { app.height - HEADER_HEIGHT - HINTS_HEIGHT }
+
+priv fn App.search_again(mut app: App) {
+    let .Some(palette) = app.palette else { return }
+    let results = workspace.PaletteResults.search(app.screen, app.queue, palette.search)
+    app.palette = .Some(Palette { search: palette.search.clone(), selected: palette.selected.clone(), results: move results })
+}
+
+priv fn App.toggle_palette(mut app: App, mut cmds: ui.Cmds<Msg>) {
+    if app.palette.is_some() {
+        app.palette = .None
+        return
+    }
+    app.palette = .Some(Palette { search: "", selected: .None, results: workspace.PaletteResults { items: [], hidden: 0 } })
+    app.search_again()
+    cmds.focus(palette_field_id())
+}
+
+priv fn App.move_in_palette(mut app: App, down: bool) {
+    let .Some(palette) = app.palette else { return }
+    let count = palette.results.items.len()
+    if count == 0 { return }
+    let position = palette.position()
+    let next = if down { std.num.min(position + 1, count - 1) } else if position > 0 { position - 1 } else { 0 }
+    let selected = palette.results.items[next].action.clone()
+    app.palette = .Some(Palette { search: palette.search.clone(), selected: .Some(move selected), results: palette.results.clone() })
+    app.reveals.push(Reveal { container: palette_list_id(), child: palette_list_id().child("content").child("item-$next") })
+}
+
+/// Says `words` for a moment.
+priv fn App.confirm(mut app: App, words: str, mut cmds: ui.Cmds<Msg>) {
+    app.statuses += 1
+    app.status = .Some(words.clone())
+    cmds.after(std.time.seconds(STATUS_SECONDS), .ForgetStatus(app.statuses))
+}
+
+/// A finding as plain text, to paste where a comment is written.
+fn finding_text(card: workspace.FindingCard) -> str {
+    let parts: Vec<str> = [card.row.title.clone(), card.claim.clone()]
+    if card.hypothesis is .Some(hypothesis) { parts.push("If that is right: $hypothesis") }
+    if card.suggested_verification is .Some(verification) { parts.push("How to check: $verification") }
+    let places = [evidence.location.clone() for evidence in card.evidence]
+    if !places.is_empty() { parts.push(std.text.join(places, "\n")) }
+    std.text.join(parts, "\n\n")
+}
+
+/// What a message asks of the model.
+enum Request { Do(workspace.Command), LetTimePass }
+
+/// Does what `msg` says to the window itself, and returns what is left for the model.
+fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Request> {
+    match move msg {
+        .Diff(event) => { app.diff.handle(event); return .None }
+        .ScrollLines(lines) => { app.diff.scroll_lines(lines); return .None }
+        .ScrollPages(pages) => { app.diff.scroll_pages(pages); return .None }
+        .NextFile => { app.diff.next_file(); return .None }
+        .PreviousFile => { app.diff.previous_file(); return .None }
+        .ToggleSplit => {
+            app.palette = .None
+            app.diff.toggle_split()
+            return .None
+        }
+        .Note(text) => { app.note = text; return .None }
+        .LeaveNote => { cmds.focus(ui.NO_KEY); return .None }
+        .ForgetStatus(number) => {
+            if number == app.statuses { app.status = .None }
+            return .None
+        }
+        .CopyCode => {
+            if app.diff.selected_text() is .Some(text) {
+                app.clipboard = .Some(text)
+                app.confirm("Copied the selected code", mut cmds)
+            }
+            return .None
+        }
+        .CopyFinding => {
+            app.palette = .None
+            if app.screen is .Review(review) {
+                if review.finding is .Some(card) {
+                    app.clipboard = .Some(finding_text(card))
+                    app.confirm("Copied the finding", mut cmds)
+                }
+            }
+            return .None
+        }
+        .TogglePalette => { app.toggle_palette(mut cmds); return .None }
+        .MoveInPalette { down } => { app.move_in_palette(down); return .None }
+        .Search(text) => {
+            app.palette = .Some(Palette { search: text, selected: .None, results: workspace.PaletteResults { items: [], hidden: 0 } })
+            app.search_again()
+            app.reveals.push(Reveal { container: palette_list_id(), child: palette_list_id().child("content").child("item-0") })
+            return .None
+        }
+        .RunSelected => {
+            if app.palette is .Some(palette) { cmds.send(.RunItem(palette.position())) }
+            return .None
+        }
+        .RunItem(position) => {
+            if app.palette is .Some(palette) {
+                if position < palette.results.items.len() { cmds.send(message_for(palette.results.items[position].action)) }
+            }
+            return .None
+        }
+        .Resized { width, height } => {
+            app.width = width
+            app.height = height
+            return .None
+        }
+        .ToggleQueue => {
+            app.palette = .None
+            app.queue_wish = .Some(!app.columns().queue)
+            return .None
+        }
+        .Run(command) => {
+            app.palette = .None
+            .Some(.Do(command))
+        }
+        .AddNote => {
+            let note = std.mem.replace(mut app.note, "")
+            .Some(.Do(.AddNote(note)))
+        }
+        .WriteNote => {
+            app.palette = .None
+            cmds.focus(app.note_id())
+            .Some(.Do(.ShowTab(.Findings)))
+        }
+        .Tick => .Some(.LetTimePass)
+    }
+}
+
+/// Does what `msg` says.
+pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    match move app.react(move msg, mut cmds) {
+        .None => return
+        .Some(.Do(command)) => {
+            // An idle window looks at the clock once a minute, and a command is recorded with its time.
+            let _ = model.tick(now())
+            model.dispatch(command)
+        }
+        .Some(.LetTimePass) => if !model.tick(now()) && !app.busy { return }
+    }
+    app.follow(mut model)
+}
+
+/// The time of day, as reviews record it.
+pub fn now() -> domain.UnixMillis needs { std.sys.Clock } { domain.UnixMillis { value: std.sys.Clock.wall().ns / 1_000_000 } }
+
+/// Looks at what was drawn, and puts right what only the finished layout could tell: how tall the
+/// diff is, and what is out of view. Returns whether to draw again.
+pub fn App.after_drawing(mut app: App, mut scene: ui.Scene<Msg>) -> bool {
+    let again = false
+    if scene.rect_of(diff_id()) is .Some(area) && area.h != app.diff.height {
+        app.diff.resize(area.h)
+        again = true
+    }
+    for reveal in std.mem.replace(mut app.reveals, []) {
+        let .Some(view) = scene.rect_of(reveal.container) else { continue }
+        let .Some(child) = scene.rect_of(reveal.child) else { continue }
+        let above = child.y - REVEAL_MARGIN - view.y
+        let below = child.y + child.h + REVEAL_MARGIN - view.y - view.h
+        let distance = if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { 0.0 }
+        if distance == 0.0 { continue }
+        // The toolkit has no call for this. Turning the wheel over the middle does the same.
+        let turn = ui.Input.Wheel { x: view.x + view.w / 2.0, y: view.y + view.h / 2.0, dy: distance, precise: true }
+        scene.input_with(mut app, turn, |app, mut v| draw(app, mut v), |mut _, move _, move cmds| cmds)
+        again = true
+    }
+    again
+}

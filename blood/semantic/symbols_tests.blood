@@ -1,0 +1,153 @@
+/// What is and isn't a change, in small files, with the expectations of the Rust version.
+namespace semantic
+
+@derive(Copy, Eq, Show)
+priv struct NotRead {}
+
+priv fn read(text: str, language: Language) -> FileSymbols needs { Grammars } fails { NotRead } {
+    let .Some(found) = extract(domain.SourceText.new(std.bytes.of_str(text)), language) else { fail NotRead {} }
+    found
+}
+
+/// The changes from `old` to `new` in one file, as `name: kind`.
+priv fn changes(name: str, old: str, new: str) -> Vec<str> needs { Grammars } fails { domain.InvalidRepoPath } {
+    let path = domain.RepoPath.new(name)?
+    let versions = FileVersions {
+        old: FileVersion.read(path, domain.SourceText.new(std.bytes.of_str(old)))
+        new: FileVersion.read(path, domain.SourceText.new(std.bytes.of_str(new)))
+    }
+    let lines: Vec<str> = []
+    for change in compare([versions]) {
+        if change.symbol() is .Some(symbol) { lines.push("${symbol.name}: ${change.kind.as_str()}") }
+    }
+    lines
+}
+
+test "layout and comments are not changes" {
+    provide { Grammars } {
+        let old = "export function add(a: number, b: number) { return a + b; }"
+        let new = "// Adds.\nexport function add(\n  a: number,\n  b: number,\n) {\n  /* sum */\n  return a + b\n}\n"
+        assert changes("a.ts", old, new)?.is_empty()
+    }
+}
+
+test "signature and body are told apart" {
+    provide { Grammars } {
+        let old = "export const f = (a: number) => { return a; };\nclass Store { save(x: string) { return x; } }"
+        let new = "export const f = (a: string) => { return a; };\nclass Store { save(x: string) { return x + 1; } }"
+        // A class changes with its methods.
+        assert changes("a.ts", old, new)? == ["Store: body changed", "Store.save: body changed", "f: signature changed"]
+    }
+}
+
+test "a rename is not a removal" {
+    provide { Grammars } {
+        assert changes("a.rs", "fn first(x: u32) -> u32 { x + 1 }", "fn second(x: u32) -> u32 { x + 1 }")? == ["second: moved or renamed"]
+    }
+}
+
+test "tests are symbols too" {
+    provide { Grammars } {
+        let script = "test(\"works\", () => { check(1); });\nit.effect(\"runs\", () => run());"
+        assert changes("a.test.ts", script, "it.effect(\"runs\", () => run());")? == ["works: removed"]
+        let old = "#[test]\nfn works() { check(1); }\n#[tokio::test]\nasync fn runs() { run(); }"
+        assert changes("a.rs", old, "#[tokio::test]\nasync fn runs() { run(); }")? == ["works: removed"]
+    }
+}
+
+test "Rust methods belong to their type" {
+    provide { Grammars } {
+        let old = "impl Store { pub fn save(&self) -> Result<(), E> { self.write()?; Ok(()) } }"
+        let new = "impl Store { pub fn save(&self) -> Result<(), E> { self.write().unwrap(); Ok(()) } }"
+        assert changes("a.rs", old, new)? == ["Store.save: body changed"]
+    }
+}
+
+test "calls are found by their last name" {
+    provide { Grammars } {
+        let found = read("function f() {\n  guard(x);\n  this.store.save(x);\n  new Error();\n}", .TypeScript)?
+        assert found.symbols[0].calls == [
+            Call { name: "guard", line: 2 },
+            Call { name: "save", line: 3 },
+            Call { name: "Error", line: 4 },
+        ]
+    }
+}
+
+test "broken code is read as far as possible" {
+    provide { Grammars } {
+        let found = read("function ok() {}\nfunction broken( {{{\n", .TypeScript)?
+        assert found.has_errors
+        assert found.symbols.find_index(|symbol| symbol.name == "ok") != .None
+    }
+}
+
+test "deep nesting does not exhaust the stack" {
+    provide { Grammars } {
+        assert read(std.text.repeat("(", 100_000), .Rust)?.has_errors
+    }
+}
+
+/// The longest name a symbol gets, whatever the file holds.
+const LONGEST_NAME: u64 = 1_024
+
+test "a long name is not repeated for every member" {
+    provide { Grammars } {
+        let found = read("class ${std.text.repeat("é", 20_000)} {\n${std.text.repeat("m() {}\n", 500)}}", .TypeScript)?
+        assert found.symbols.len() == 501
+        for symbol in found.symbols { assert symbol.name.len() <= LONGEST_NAME }
+    }
+}
+
+test "deeply nested modules keep names short" {
+    provide { Grammars } {
+        let found = read("${std.text.repeat("mod a {", 2_000)}fn inner() {}${std.text.repeat("}", 2_000)}", .Rust)?
+        assert found.symbols[0].name.len() <= LONGEST_NAME && found.symbols[0].name.ends_with(".inner")
+    }
+}
+
+/// Reading a type reads everything in it, so types within types could take quadratic time.
+test "types nested beyond reason are not listed" {
+    provide { Grammars } {
+        let found = read("${std.text.repeat("struct A { x: [u8; { ", 200)}0${std.text.repeat(" }] }", 200)}", .Rust)?
+        assert found.symbols.len() == 16
+    }
+}
+
+/// Looking at all of the line for each symbol would take minutes.
+test "a minified file is read quickly" {
+    provide { Grammars } {
+        let found = read(std.text.repeat("function a(){return 1}", 40_000), .TypeScript)?
+        assert found.symbols.len() == 40_000
+        let alone: u64 = 0
+        for symbol in found.symbols {
+            if symbol.starts_line && symbol.ends_line { alone += 1 }
+        }
+        assert alone == 0
+    }
+}
+
+/// A test that calls C can't use Blood's random tests, so it makes its own numbers.
+priv fn next_random(mut state: u64, limit: u64) -> u64 {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+    state / 65_536 % limit
+}
+
+test "any text can be read" {
+    provide { Grammars } {
+        let pieces = ["fn ", "class ", "test(", "a", "z", "(", ")", "{", "}", "[", "]", "=>", ";", "\"", "'", "`", "/*", " ", "\n"]
+        let languages: [Language; 3] = [.TypeScript, .Tsx, .Rust]
+        let state: u64 = 1
+        for _ in 0..256 {
+            let text = ""
+            for _ in 0..next_random(mut state, 80) { text.push(pieces[next_random(mut state, pieces.len())]) }
+            let source = domain.SourceText.new(std.bytes.of_str(text))
+            for language in languages {
+                for symbol in read(text, language)?.symbols {
+                    // The lines are in the file.
+                    assert source.line_bytes(symbol.lines) != .None
+                }
+            }
+        }
+    }
+}

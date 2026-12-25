@@ -1,6 +1,6 @@
 # 4. Rust and Rune are the native frontend
 
-Status: accepted (2026-12-24). Supersedes [ADR 0003](0003-effect-ui-rune-bridge-architecture.md).
+Status: accepted (2026-12-24), for the Rust version only. [ADR 0013](0013-blood-ui-replaces-rune.md) replaces it for the Blood version. Supersedes [ADR 0003](0003-effect-ui-rune-bridge-architecture.md).
 
 ## Context
 

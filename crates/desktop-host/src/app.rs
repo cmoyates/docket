@@ -1,15 +1,18 @@
 //! The host's state, its clock and its keys.
 
+use std::cell::Cell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use docket_analysis::{
     AnalysisProvider, LocalProvider, MockProvider, SidecarLimits, SidecarProvider,
 };
 use docket_domain::decision::Disposition;
+use docket_domain::id::ReviewId;
 use docket_domain::time::UnixMillis;
-use docket_workspace::{Command, Model, PaletteAction, ReviewTab, ReviewView, Screen};
+use docket_workspace::{Command, Model, PaletteAction, Queue, ReviewTab, ReviewView, Screen};
 use rune::{App, AppSpec, Key, KeyEvent, TextEdit, Tx};
 
+use crate::columns::Columns;
 use crate::diff::ReviewDiff;
 use crate::options::{First, Options, orchestrator_command};
 use crate::palette::Palette;
@@ -20,10 +23,23 @@ const MOCK_PACE: i64 = 120;
 /// How often a run in progress is polled.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
+/// How often the ages in the decision queue are brought up to date.
+const AGING_INTERVAL: Duration = Duration::from_secs(60);
+/// The window at first.
+const SIZE: (f32, f32) = (1440.0, 860.0);
+
 /// The element that holds the note field.
 pub(crate) const NOTE_FIELD: &str = "note-field";
 /// The element that scrolls the breakdown.
 pub(crate) const BREAKDOWN: &str = "breakdown";
+
+/// The element that scrolls the decision queue.
+pub(crate) const QUEUE: &str = "queue";
+
+/// The element that shows a review in the decision queue.
+pub(crate) fn review_key(id: &ReviewId) -> String {
+    format!("queue/{id}")
+}
 
 /// The element that shows an item of the breakdown.
 pub(crate) fn item_key(position: usize) -> String {
@@ -37,7 +53,7 @@ pub(crate) fn card_key(position: usize) -> String {
 
 /// What the shortcuts apply to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
+pub(crate) enum Place {
     Inbox,
     Breakdown,
     Diff,
@@ -51,12 +67,18 @@ pub struct HostState {
     pub(crate) note: TextEdit,
     /// The command palette, while it is open.
     pub(crate) palette: Option<Palette>,
+    /// Whether the reviewer asked to see the decision queue, or to hide it.
+    queue_wish: Option<bool>,
+    /// How wide the window was when it was last drawn. Only the view is told.
+    pub(crate) width: Cell<f32>,
     /// `None` follows the system.
     pub(crate) dark: Option<bool>,
     /// Whether to wait for other threads, because the clock doesn't.
     headless: bool,
     /// The wall clock when the window's own clock read zero.
     started_at: UnixMillis,
+    /// The review that was open last.
+    followed_review: Option<ReviewId>,
     /// The last jump the diff has made.
     followed: u64,
     /// The item that the breakdown has scrolled to, while it is on screen.
@@ -109,9 +131,12 @@ impl HostState {
             diff: ReviewDiff::default(),
             note: TextEdit::default(),
             palette: None,
+            queue_wish: None,
+            width: Cell::new(SIZE.0),
             dark: options.dark,
             headless: options.headless,
             started_at,
+            followed_review: None,
             followed: 0,
             followed_item: None,
         };
@@ -140,6 +165,12 @@ impl HostState {
             .as_ref()
             .map(Model::screen)
             .map_err(String::as_str)
+    }
+
+    /// The decision queue. It is empty when there is nothing to show.
+    #[must_use]
+    pub fn queue(&self) -> Queue {
+        self.docket.as_ref().map_or_default(Model::queue)
     }
 
     /// The file and lines the diff has marked.
@@ -172,6 +203,43 @@ impl HostState {
         }
     }
 
+    /// The columns beside the middle of the window.
+    pub(crate) fn columns(&self) -> Columns {
+        Columns::fit(self.width.get(), self.place(), self.queue_wish)
+    }
+
+    pub(crate) fn toggle_queue(&mut self) {
+        self.queue_wish = Some(!self.columns().queue);
+    }
+
+    /// When another review is open than before, nothing of the last one stays.
+    fn follow_review(&mut self, tx: &mut Tx) -> bool {
+        let current = self
+            .docket
+            .as_ref()
+            .ok()
+            .and_then(|model| model.workspace().current())
+            .map(|open| open.review().id.clone());
+        let Some(id) = current else {
+            return false;
+        };
+        if self.followed_review.as_ref() == Some(&id) {
+            return false;
+        }
+        if self.followed_review.is_some() {
+            // It was about a finding of the other review.
+            self.note.text.clear();
+            self.note.clear();
+            self.followed_item = None;
+            tx.scroll_to_y(BREAKDOWN, 0.0);
+        }
+        if self.columns().queue {
+            tx.scroll_into_view_in(QUEUE, review_key(&id));
+        }
+        self.followed_review = Some(id);
+        true
+    }
+
     fn follow_model(&mut self) -> bool {
         self.docket
             .as_ref()
@@ -183,14 +251,18 @@ impl HostState {
         if self.headless {
             self.finish_reading();
         }
+        let moved = self.follow_review(tx);
         let Ok(model) = &mut self.docket else {
             return false;
         };
         let elapsed = Duration::try_from_secs_f64(clock).unwrap_or_default();
         let elapsed = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
         let mut changed = model.tick(UnixMillis(self.started_at.0.saturating_add(elapsed)));
+        changed |= moved;
         if model.workspace().is_analyzing() || model.workspace().is_reading() {
             tx.wake_after(POLL_INTERVAL);
+        } else {
+            tx.wake_after(AGING_INTERVAL);
         }
         let item = model
             .selected_item()
@@ -250,6 +322,10 @@ impl HostState {
                     self.diff.toggle_split();
                     true
                 }
+                Key::Text(text) if text == "q" => {
+                    self.toggle_queue();
+                    true
+                }
                 _ => place == Place::Diff && self.diff.key(event, tx),
             };
         };
@@ -265,6 +341,8 @@ fn command_for(key: &Key, place: Place, comment_open: bool) -> Option<Command> {
         Key::Text(text) => match (text.as_str(), in_review) {
             ("j", _) => Command::SelectNext,
             ("k", _) => Command::SelectPrevious,
+            ("J", true) => Command::OpenNextReview,
+            ("K", true) => Command::OpenPreviousReview,
             ("d", false) => Command::OpenDemo,
             ("x", false) => Command::AskToDelete,
             ("a", true) => Command::Decide(Disposition::Accepted),
@@ -302,6 +380,7 @@ pub(crate) const fn shortcut_for(action: &PaletteAction) -> Option<&'static str>
         PaletteAction::Run(command) => command,
         PaletteAction::WriteNote => return Some("n"),
         PaletteAction::ToggleSplit => return Some("v"),
+        PaletteAction::ToggleQueue => return Some("q"),
     };
     Some(match command {
         Command::OpenDemo => "d",
@@ -365,7 +444,7 @@ pub fn spec(options: Options) -> App<HostState> {
         ],
         poll: Some(HostState::poll),
         on_key: Some(HostState::key),
-        ..AppSpec::without_init("Docket", (1360.0, 860.0), view::view)
+        ..AppSpec::without_init("Docket", SIZE, view::view)
     }
     .with_init(move || HostState::new(options))
     .on_key_capture(HostState::palette_shortcut)
@@ -398,7 +477,7 @@ mod tests {
                 Place::Inbox => state.dispatch(Command::CloseReview),
             }
             let screen = state.screen().expect("opens");
-            for item in PaletteResults::search(&screen, "").items {
+            for item in PaletteResults::search(&screen, &Queue::default(), "").items {
                 let (PaletteAction::Run(command), Some(shortcut)) =
                     (&item.action, shortcut_for(&item.action))
                 else {

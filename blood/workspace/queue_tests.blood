@@ -1,0 +1,199 @@
+/// The decision queue beside every screen: what waits for the reviewer, over all reviews.
+namespace workspace
+
+/// Opens the review of a small change in a repository of its own.
+priv fn open_small_change(mut model: Model, folder: str)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { fixtures.FixtureError, domain.InvalidText } {
+    let repository = "$folder/small.git"
+    let builder = fixtures.Builder.create(repository)?
+    let target = builder.commit("change", .None, [fixtures.TreeFile.text("a.ts", "let a = 1;\n")])?
+    let head = builder.commit("change", .Some(target.clone()), [fixtures.TreeFile.text("a.ts", "let a = 2;\n")])?
+    model.dispatch(.ReviewChange(NewReview {
+        title: domain.Title.new("Small change")?
+        repository: move repository
+        target: move target
+        head: move head
+    }))
+}
+
+/// Every review as `section: title`; the open one is marked.
+priv fn outline(model: Model) -> Vec<str> {
+    let lines: Vec<str> = []
+    for group in model.queue().sections {
+        for row in group.rows {
+            let mark = if row.current { "> " } else { "" }
+            lines.push("${group.section.label()}: $mark${row.title}")
+        }
+    }
+    lines
+}
+
+@derive(Copy)
+struct NotListed {}
+
+priv fn row(model: Model, title: str) -> QueueRow fails { NotListed } {
+    for listed in model.queue().rows() {
+        if listed.title == title { return listed.clone() }
+    }
+    fail NotListed {}
+}
+
+test "ages are short and never negative" {
+    let ages: Vec<(i64, str)> = [
+        (-5, "now"), (0, "now"), (1, "1m"), (59, "59m"), (60, "1h"), (1_439, "23h"), (1_440, "1d"), (600_000, "416d"),
+    ]
+    for (minutes, words) in ages { assert age(at(0), at(minutes * 60_000)) == words }
+}
+
+test "the queue follows the open review from new to completed" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path(), .Normal, 0)?
+        defer model.close()
+        assert model.queue().sections.is_empty()
+        model.dispatch(.OpenDemo)
+        assert outline(model) == ["In progress: > $DEMO"]
+        assert row(model, DEMO)?.note == .Some("New")
+        model.dispatch(.StartAnalysis)
+        assert row(model, DEMO)?.note == .Some("Analyzing")
+        let _ = model.tick(at(60_000))
+        assert outline(model) == ["To decide: > $DEMO"]
+        let before = model.queue().undecided
+        let severities = row(model, DEMO)?.undecided
+        assert severities[0].severity == .High
+        let total: u64 = 0
+        for i in 0..severities.len() {
+            total += severities[i].count
+            if i > 0 { assert severities[i - 1].severity > severities[i].severity }
+        }
+        assert total == before
+        // Every decision counts at once, without leaving the review.
+        model.dispatch(.Decide(.Rejected))
+        assert model.queue().undecided == before - 1
+        for _ in 1..before {
+            model.dispatch(.SelectNext)
+            model.dispatch(.Decide(.Accepted))
+        }
+        assert model.queue().undecided == 0
+        assert outline(model) == ["In progress: > $DEMO"]
+        assert row(model, DEMO)?.note == .Some("Nothing left to decide")
+        model.dispatch(.CompleteReview)
+        assert outline(model) == ["Completed: > $DEMO"]
+    }
+}
+
+test "a restart and the inbox show the same queue" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let first = analyzed(folder.path(), .Normal)?
+        first.dispatch(.Decide(.Accepted))
+        let while_open = first.queue().rows()
+        first.dispatch(.CloseReview)
+        let closed = first.queue().rows()
+        first.close()
+        assert while_open.len() == 1
+        assert while_open[0].current
+        assert !closed[0].current
+        while_open[0].current = false
+        assert while_open == closed
+        let second = opened(folder.path(), .Normal, 60_000)?
+        defer second.close()
+        assert second.queue().rows() == closed
+    }
+}
+
+test "another review opens from the queue and the first keeps its place" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        model.dispatch(.CloseReview)
+        open_small_change(mut model, folder.path())?
+        let demo = row(model, DEMO)?.id
+        assert outline(model) == ["To decide: $DEMO", "In progress: > Small change"]
+        model.dispatch(.OpenReview(demo.clone()))
+        assert row(model, DEMO)?.current
+        let undecided = model.queue().undecided
+        model.dispatch(.Decide(.Accepted))
+        // Moving goes in the order of the queue, and stops at its ends.
+        model.dispatch(.OpenNextReview)
+        assert row(model, "Small change")?.current
+        model.dispatch(.OpenNextReview)
+        assert row(model, "Small change")?.current
+        assert model.queue().undecided == undecided - 1
+        model.dispatch(.OpenPreviousReview)
+        assert row(model, DEMO)?.current
+    }
+}
+
+test "choosing the open review again disturbs nothing" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path(), .Normal, 0)?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        model.dispatch(.StartAnalysis)
+        model.dispatch(.ShowDiff)
+        let before = model.screen()
+        let id = row(model, DEMO)?.id
+        model.dispatch(.OpenReview(id.clone()))
+        assert model.screen() == before
+        assert model.workspace.is_analyzing()
+    }
+}
+
+test "switching during an analysis cancels it and says so" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path(), .Normal, 0)?
+        defer model.close()
+        open_small_change(mut model, folder.path())?
+        let small = row(model, "Small change")?.id
+        model.dispatch(.CloseReview)
+        model.dispatch(.OpenDemo)
+        model.dispatch(.StartAnalysis)
+        model.dispatch(.OpenReview(small.clone()))
+        assert row(model, "Small change")?.current
+        assert row(model, DEMO)?.note == .Some("Analysis cancelled")
+    }
+}
+
+test "an outdated review says so where its age would be" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        assert row(model, DEMO)?.aside == "now"
+        // Time alone changes the screen.
+        assert model.tick(at(60_000 + 3 * 60 * 60_000))
+        assert row(model, DEMO)?.aside == "3h"
+        push(folder.path(), "main")?
+        model.dispatch(.CheckForUpdates)
+        let aside = row(model, DEMO)?.aside
+        assert aside == "Outdated" || aside == "Needs rebase"
+    }
+}
+
+test "the palette goes to the other reviews" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path(), .Normal, 0)?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        open_small_change(mut model, folder.path())?
+        let found: Vec<PaletteAction> = []
+        for item in PaletteResults.search(model.screen(), model.queue(), "").items {
+            if item.group == "Reviews" { found.push(item.action.clone()) }
+        }
+        // The open one is not a place to go.
+        assert found == [.Run(.OpenReview(row(model, DEMO)?.id))]
+    }
+}

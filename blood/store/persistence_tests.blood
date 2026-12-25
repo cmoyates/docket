@@ -1,0 +1,211 @@
+/// What survives closing the database, and what the database refuses.
+namespace store
+
+priv fn review_id() -> domain.ReviewId fails { domain.InvalidIdentifier } { domain.ReviewId.new("review_1")? }
+
+priv fn entry(kind: AuditKind) -> AuditEntry {
+    AuditEntry { kind: kind, subject: .None, recorded_at: domain.UnixMillis { value: 5 } }
+}
+
+priv fn snapshot(head: str) -> domain.ReviewSnapshot fails { domain.InvalidObjectId, domain.InvalidText } {
+    domain.ReviewSnapshot {
+        repository: domain.RepositoryRef {
+            identity: domain.ContentDigest.of_bytes(std.bytes.of_str("repository"))
+            display_name: domain.Name.new("atlas")?
+        }
+        base: domain.ObjectId.new(std.text.repeat("a", 40))?
+        head: domain.ObjectId.new(std.text.repeat(head, 40))?
+        files: []
+        created_at: domain.UnixMillis { value: 1 }
+    }
+}
+
+priv fn add_review(store: Store) needs { Sqlite } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
+    let review = ReviewRecord {
+        id: review_id()?
+        title: domain.Title.new("Change")?
+        repository_path: "/tmp/atlas"
+        target_ref: "main"
+        head_ref: "topic"
+        status: .InputsLocked
+        created_at: domain.UnixMillis { value: 1 }
+        updated_at: domain.UnixMillis { value: 1 }
+    }
+    store.create_review(review, snapshot("b")?, entry(.ReviewOpened))?
+}
+
+priv fn start(store: Store) needs { Sqlite } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
+    let run = domain.AnalysisRun {
+        id: domain.RunId.new("run_1")?
+        review_id: review_id()?
+        base: snapshot("b")?.base.clone()
+        head: snapshot("b")?.head.clone()
+        provider: .None
+        status: .Running
+        started_at: domain.UnixMillis { value: 2 }
+        finished_at: .None
+    }
+    store.start_run(run, .Analyzing, entry(.AnalysisStarted))?
+}
+
+test "the embedded migration is the released one" {
+    provide { std.sys.Host } {
+        assert MIGRATION_0001 == std.sys.Fs.read_text("../crates/store/migrations/0001_reviews.sql")?
+    }
+}
+
+priv fn write_and_close(folder: str) -> StoredReview needs { Sqlite, std.sys.Fs } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
+    let store = Store.open(folder)?
+    defer store.close()
+    add_review(store)?
+    start(store)?
+    store.load_review(review_id()?)?
+}
+
+test "a review reads back the same after reopening" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let before = write_and_close(folder.path())?
+        let store = Store.open(folder.path())?
+        defer store.close()
+        let after = store.load_review(review_id()?)?
+        assert before == after
+        assert after.review.status == .Analyzing && after.runs.len() == 1 && after.audit.len() == 2
+    }
+}
+
+test "a second writer is refused while the first is open" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let first = Store.open(folder.path())?
+        let second = try Store.open(folder.path())
+        let refused = match move second {
+            .Ok(open) => { open.close(); false }
+            .Err(error) => error == .InUse
+        }
+        first.close()
+        assert refused
+        let third = Store.open(folder.path())?
+        third.close()
+    }
+}
+
+test "a failed change leaves no audit event behind" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let store = Store.open(folder.path())?
+        defer store.close()
+        add_review(store)?
+        start(store)?
+        // The run exists already.
+        let again: Option<()> = try start(store)
+        assert again == .None
+        let stored = store.load_review(review_id()?)?
+        assert stored.runs.len() == 1 && stored.audit.len() == 2
+    }
+}
+
+test "history cannot be rewritten but a review can be deleted" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let store = Store.open(folder.path())?
+        defer store.close()
+        add_review(store)?
+        for change in [
+            "UPDATE audit_events SET kind = 'x'",
+            "DELETE FROM audit_events",
+            "UPDATE snapshots SET document = '{}'",
+            "DELETE FROM snapshots",
+        ] {
+            assert (try store.database.execute(change, [])).is_err()
+        }
+        store.delete_review(review_id()?)?
+        assert store.list_reviews()?.is_empty()
+        assert (try store.load_review(review_id()?)) == .Err(.UnknownReview)
+        assert (try store.delete_review(review_id()?)) == .Err(.UnknownReview)
+    }
+}
+
+test "a newer snapshot hides older runs but keeps them" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let store = Store.open(folder.path())?
+        defer store.close()
+        add_review(store)?
+        start(store)?
+        store.replace_snapshot(review_id()?, snapshot("c")?, .InputsLocked, entry(.InputsLocked))?
+        let stored = store.load_review(review_id()?)?
+        assert stored.snapshot == snapshot("c")? && stored.runs.is_empty()
+        assert store.database.query("SELECT COUNT(*) FROM runs", [])? == [[Value.Integer(1)]]
+    }
+}
+
+priv fn list_with_damage(folder: str) -> Vec<Result<ReviewSummary, StoreError>> needs { Sqlite, std.sys.Fs } fails { StoreError, domain.InvalidIdentifier, domain.InvalidObjectId, domain.InvalidText } {
+    let store = Store.open(folder)?
+    defer store.close()
+    add_review(store)?
+    let _ = store.database.execute("UPDATE reviews SET status = 'nonsense'", [])?
+    store.list_reviews()?
+}
+
+test "damage is reported and confined to its review" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let listed = list_with_damage(folder.path())?
+        assert listed.len() == 1 && listed[0] == .Err(.Damaged("review"))
+
+        std.sys.Fs.write("${folder.path()}/reviews.sqlite", std.bytes.of_str("not a database, at all"))?
+        let refused = match move (try Store.open(folder.path())) {
+            .Ok(open) => { open.close(); false }
+            .Err(error) => error == .NotADatabase
+        }
+        assert refused
+    }
+}
+
+test "the data folder is private" {
+    provide { std.sys.Host, Sqlite } {
+        let parent = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move parent)
+        let folder = "${parent.path()}/new/docket"
+        let store = Store.open(folder)?
+        store.close()
+        assert std.sys.Fs.stat(folder)?.mode & 0o777 == 0o700
+    }
+}
+
+test "a failed migration changes nothing and leaves a backup" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/reviews.sqlite"
+        let first = "CREATE TABLE a (x); INSERT INTO a VALUES (7);"
+        let database = Database.open(path)?
+        defer database.close()
+        migrate(database, path, [first.clone()])?
+        assert (try migrate(database, path, [first.clone(), "DROP TABLE a; this is not SQL;"])).is_err()
+        assert database.query("SELECT x FROM a", [])? == [[Value.Integer(7)]]
+        let backup = Database.open("${path}.v1.backup")?
+        defer backup.close()
+        assert backup.query("SELECT x FROM a", [])? == [[Value.Integer(7)]]
+        migrate(database, path, [first.clone(), "ALTER TABLE a ADD y;"])?
+    }
+}
+
+test "a database from a newer Docket is left alone" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/reviews.sqlite"
+        let database = Database.open(path)?
+        defer database.close()
+        database.run_script("PRAGMA user_version = 9")?
+        assert (try migrate(database, path, ["CREATE TABLE a (x);"])) == .Err(.NewerDatabase)
+    }
+}

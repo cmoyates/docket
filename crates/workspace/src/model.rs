@@ -13,7 +13,7 @@ use docket_domain::time::UnixMillis;
 use docket_store::ReviewSummary;
 
 use crate::kernel::{Workspace, WorkspaceError};
-use crate::open_review::NewReview;
+use crate::open_review::{NewReview, OpenReview};
 use crate::screen::Notice;
 
 /// Everything the reviewer can do.
@@ -25,6 +25,9 @@ pub enum Command {
     OpenReview(ReviewId),
     /// Open the review that is selected in the inbox.
     OpenSelected,
+    /// Open the review after the open one in the decision queue, or the one before it.
+    OpenNextReview,
+    OpenPreviousReview,
     CloseReview,
     /// Ask whether to delete the review that is selected in the inbox.
     AskToDelete,
@@ -161,6 +164,10 @@ impl Model {
         &self.workspace
     }
 
+    pub(crate) const fn now(&self) -> UnixMillis {
+        self.now
+    }
+
     pub const fn view(&self) -> ReviewView {
         self.view
     }
@@ -191,13 +198,16 @@ impl Model {
 
     /// Lets time pass: takes in what the provider sent. Returns whether the screen changed.
     pub fn tick(&mut self, now: UnixMillis) -> bool {
+        let minute = |time: UnixMillis| time.0.div_euclid(60_000);
+        // The queue says how old each review is.
+        let aged = minute(now) != minute(self.now);
         self.now = now;
         match self.workspace.poll(now) {
             Ok(changed) => {
                 if changed {
                     self.keep_selection_valid();
                 }
-                changed
+                changed || aged
             }
             Err(error) => {
                 self.report(&error);
@@ -224,7 +234,62 @@ impl Model {
         Ok(())
     }
 
+    /// Takes the open review, as it is now, into the list that was read from the store.
+    fn remember_open(&mut self) {
+        let Some(open) = self.workspace.current().map(OpenReview::summary) else {
+            return;
+        };
+        let known = self
+            .reviews
+            .iter_mut()
+            .find(|summary| summary.review.id == open.review.id);
+        match known {
+            Some(summary) => *summary = open,
+            None => self.reviews.insert(0, open),
+        }
+    }
+
+    fn open_review(&mut self, id: &ReviewId) -> Result<(), WorkspaceError> {
+        let mut cancelled = Ok(());
+        if let Some(open) = self.workspace.current() {
+            if open.review.id == *id {
+                return Ok(());
+            }
+            cancelled = self.workspace.cancel_analysis(self.now);
+            self.remember_open();
+        }
+        self.workspace.open_review(id, self.now)?;
+        self.enter_review();
+        // As when a review is closed, this is no reason to keep the reviewer there.
+        cancelled
+    }
+
+    /// Opens a neighbour of the open review in the decision queue.
+    fn open_neighbour(&mut self, forward: bool) -> Result<(), WorkspaceError> {
+        let ids: Vec<(ReviewId, bool)> = self
+            .queue()
+            .rows()
+            .map(|row| (row.id.clone(), row.current))
+            .collect();
+        let neighbour = ids
+            .iter()
+            .position(|(_, current)| *current)
+            .and_then(|position| {
+                if forward {
+                    position.checked_add(1)
+                } else {
+                    position.checked_sub(1)
+                }
+            })
+            .and_then(|position| ids.get(position));
+        match neighbour {
+            Some((id, _)) => self.open_review(id),
+            None => Ok(()),
+        }
+    }
+
     fn enter_review(&mut self) {
+        self.remember_open();
         self.deleting = None;
         self.view = ReviewView::default();
         self.selected_item = None;
@@ -428,15 +493,13 @@ impl Model {
                 self.workspace.review_change(&change, now)?;
                 self.enter_review();
             }
-            Command::OpenReview(id) => {
-                self.workspace.open_review(&id, now)?;
-                self.enter_review();
-            }
+            Command::OpenReview(id) => self.open_review(&id)?,
+            Command::OpenNextReview => self.open_neighbour(true)?,
+            Command::OpenPreviousReview => self.open_neighbour(false)?,
             Command::OpenSelected => {
                 if let Some(summary) = self.reviews.get(self.inbox_selection) {
                     let id = summary.review.id.clone();
-                    self.workspace.open_review(&id, now)?;
-                    self.enter_review();
+                    self.open_review(&id)?;
                 }
             }
             Command::CloseReview => self.close_review()?,

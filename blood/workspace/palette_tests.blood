@@ -1,0 +1,115 @@
+/// What the palette offers, and in which order.
+namespace workspace
+
+priv fn inbox_with(titles: [str]) -> Screen fails { domain.InvalidIdentifier } {
+    let rows: Vec<InboxRow> = []
+    for i in 0..titles.len() {
+        rows.push(InboxRow {
+            id: domain.ReviewId.new("review-$i")?
+            title: titles[i].clone()
+            repository: "atlas"
+            status: "Reviewing"
+            detail: ""
+            selected: i == 0
+        })
+    }
+    .Inbox(InboxScreen { reviews: move rows, damaged: 0, deleting: .None, notice: .None })
+}
+
+priv fn no_queue() -> Queue { Queue { sections: [], undecided: 0 } }
+
+priv fn titles(screen: Screen, queue: Queue, query: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for item in PaletteResults.search(screen, queue, query).items { found.push(item.title.clone()) }
+    found
+}
+
+test "without a search everything is listed in order" {
+    assert titles(inbox_with(["Beta", "Alpha"])?, no_queue(), "  ") == [
+        "Beta", "Alpha", "Open the demo review", "Delete the selected review…", "Show or hide the decision queue",
+    ]
+    assert titles(inbox_with([])?, no_queue(), "") == ["Open the demo review", "Show or hide the decision queue"]
+}
+
+test "better matches come first" {
+    let screen = inbox_with(["Analyze again", "Bandage", "Big agenda", "Agent"])?
+    // Only the detail of the last one matches: the title of the selected review.
+    assert titles(screen, no_queue(), "AG") == ["Agent", "Analyze again", "Big agenda", "Bandage", "Delete the selected review…"]
+}
+
+test "beginnings of words match but scattered letters do not" {
+    let screen = inbox_with(["Analyze again", "src/api/updateProject.ts"])?
+    assert titles(screen, no_queue(), "anag") == ["Analyze again"]
+    assert titles(screen, no_queue(), "aprts") == ["src/api/updateProject.ts"]
+    assert titles(screen, no_queue(), "nlz").is_empty()
+    assert titles(screen, no_queue(), "agan").is_empty()
+}
+
+test "every word has to match somewhere" {
+    let screen = inbox_with(["Fix login", "Fix logout"])?
+    assert titles(screen, no_queue(), "login atlas") == ["Fix login"]
+    assert titles(screen, no_queue(), "login elsewhere").is_empty()
+}
+
+test "the group of the best match comes first and stays together" {
+    let found: Vec<str> = []
+    let results = PaletteResults.search(inbox_with(["Undo delete", "Redo"])?, no_queue(), "de")
+    for item in results.items { found.push("${item.group}: ${item.title}") }
+    assert found == [
+        "Actions: Delete the selected review…",
+        "Actions: Open the demo review",
+        "Reviews: Undo delete",
+        "View: Show or hide the decision queue",
+    ]
+}
+
+test "a long list is cut but searched whole" {
+    let names: Vec<str> = []
+    for i in 0..150 { names.push("Change $i") }
+    let screen = inbox_with(names)?
+    let all = PaletteResults.search(screen, no_queue(), "")
+    assert all.items.len() == 100
+    assert all.hidden == 53
+    assert titles(screen, no_queue(), "149") == ["Change 149"]
+}
+
+test "deleting goes through the question" {
+    let results = PaletteResults.search(inbox_with(["Beta"])?, no_queue(), "delete")
+    assert results.items[0].action == .Run(.AskToDelete)
+}
+
+test "the palette offers what the review allows now" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path(), .Normal, 0)?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        assert titles(model.screen(), model.queue(), "analy") == ["Analyze"]
+        assert titles(model.screen(), model.queue(), "accept").is_empty()
+        model.dispatch(.StartAnalysis)
+        assert titles(model.screen(), model.queue(), "analy") == ["Cancel analysis"]
+        let _ = model.tick(at(60_000))
+        assert titles(model.screen(), model.queue(), "accept") == ["Accept"]
+        model.dispatch(.Decide(.Accepted))
+        // The judgement is made; now the finding says so.
+        let accepted = review(model)?.findings[0].title.clone()
+        assert titles(model.screen(), model.queue(), "accept") == [accepted]
+    }
+}
+
+test "choosing a file in the palette shows it" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        let results = PaletteResults.search(model.screen(), model.queue(), "projects.test.ts")
+        if results.items[0].action is .Run(command) { model.dispatch(command) }
+        let chosen: Vec<str> = []
+        for file in review(model)?.files {
+            if file.selected { chosen.push(file.path.clone()) }
+        }
+        assert chosen == ["test/projects.test.ts"]
+    }
+}

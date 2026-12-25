@@ -1,0 +1,375 @@
+/// The diff on screen: where it is scrolled, which lines are marked, and what is selected.
+namespace desktop
+
+const LINE_HEIGHT: f32 = 20.0
+const FILE_HEIGHT: f32 = 44.0
+const NOTICE_HEIGHT: f32 = 40.0
+const SKIPPED_HEIGHT: f32 = 30.0
+/// Where the code starts in a line of the unified diff, after two line numbers and a sign.
+const UNIFIED_GUTTER: f32 = 116.0
+/// Where the code starts in each half of the split diff, after one line number and a sign.
+const SPLIT_GUTTER: f32 = 68.0
+/// Rows kept ready above and below the visible ones, in points.
+const OVERSCAN: f32 = 120.0
+
+/// A place between two characters. It outlives the row that drew it.
+@derive(Copy, Eq, Show)
+pub struct Caret { pub row: u64, pub column: u64 }
+
+/// Selected code. `side` is the half it was started in; the unified diff has no halves.
+@derive(Copy, Eq, Show)
+pub struct Selection { pub from: Caret, pub to: Caret, pub side: Option<domain.Side> }
+
+/// The selection from its earlier to its later end.
+fn Selection.in_order(selection: Selection) -> (Caret, Caret) {
+    let from = selection.from
+    let to = selection.to
+    if to.row < from.row || (to.row == from.row && to.column < from.column) { (to, from) } else { (from, to) }
+}
+
+/// Where the pointer is in the diff, with the measures the diff was drawn with.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub x: f32, pub y: f32, pub width: f32, pub advance: f32 }
+
+/// What the pointer did.
+@derive(Copy, Eq, Show)
+pub enum DiffEvent {
+    /// `extend` moves the end of the selection there instead of starting another.
+    Press { at: Spot, clicks: u32, extend: bool }
+    Drag(Spot)
+    Release
+    Wheel { at: Spot, dx: f32, dy: f32 }
+    /// Show the lines that this row leaves out.
+    Reveal(u64)
+}
+
+/// Lines that a finding cites.
+@derive(Copy, Eq, Show)
+struct Mark { file: u64, side: domain.Side, first: u64, last: u64 }
+
+pub struct Diff {
+    pub files: Vec<FileDiff>
+    pub rows: Vec<DiffRow>
+    /// Where each row starts, in list units; one more entry than there are rows.
+    priv tops: Vec<i64>
+    list: ui.VList
+    pub split: bool
+    /// How far long lines are moved to the left, in points.
+    priv shift: f32
+    /// The columns of the longest line.
+    priv widest: u64
+    priv height: f32
+    mark: Option<Mark>
+    pub selection: Option<Selection>
+    pub dragging: bool
+}
+
+priv fn empty_list() -> ui.VList { ui.VList.from(0, 0, [], [], 0.0, 0.0) }
+
+pub fn Diff.new(move files: Vec<FileDiff>, split: bool, height: f32) -> Diff {
+    let shown = Diff {
+        files: move files, rows: [], tops: [0], list: empty_list(), split: split, shift: 0.0, widest: 0
+        height: height, mark: .None, selection: .None, dragging: false
+    }
+    shown.lay_out()
+    shown
+}
+
+priv fn row_height(row: DiffRow) -> f32 {
+    match row {
+        .File(_) => FILE_HEIGHT
+        .Notice(_) => NOTICE_HEIGHT
+        .Skipped { .. } => SKIPPED_HEIGHT
+        .Line { .. } => LINE_HEIGHT
+    }
+}
+
+/// Gives the list the rows' heights and scrolls it to `offset`, in list units.
+priv fn Diff.fill_list(mut d: Diff, offset: i64) {
+    let heights: Vec<i64> = []
+    let heads: Vec<bool> = []
+    let tops: Vec<i64> = [0]
+    let top: i64 = 0
+    for row in d.rows {
+        let height = ui.engine.units(row_height(row))
+        heights.push(height)
+        heads.push(row is .File(_))
+        top += height
+        tops.push(top)
+    }
+    d.list = ui.VList.from(heights.len(), 0, heights, heads, d.height, OVERSCAN)
+    d.tops = move tops
+    let _ = d.list.scroll_to(offset)
+}
+
+/// Lists the rows again, keeping the line at the top where it is.
+priv fn Diff.lay_out(mut d: Diff) {
+    let offset = d.list.offset()
+    let top: Option<DiffRow> = if d.rows.is_empty() { .None } else { .Some(d.rows[d.row_at(offset)]) }
+    let within: i64 = if d.rows.is_empty() { 0 } else { offset - d.tops[d.row_at(offset)] }
+    d.rows = rows_of(d.files, d.split)
+    d.selection = .None
+    d.dragging = false
+    d.widest = 0
+    for i in 0..d.rows.len() {
+        for side in [domain.Side.Old, domain.Side.New] {
+            let row = d.rows[i]
+            if row.line_on(side) is .Some(line) { d.widest = std.num.max(d.widest, width_of(d.code(row.file(), side, line))) }
+        }
+    }
+    d.fill_list(0)
+    if top is .Some(row) {
+        if d.find_like(row) is .Some(index) { let _ = d.list.scroll_to(d.tops[index] + within) }
+    }
+}
+
+priv fn Diff.code(d: Diff, file: u64, side: domain.Side, line: u64) -> str {
+    if side == .Old { d.files[file].old.line(line - 1) } else { d.files[file].new.line(line - 1) }
+}
+
+/// The row that shows what `row` showed before the rows were listed again.
+priv fn Diff.find_like(d: Diff, row: DiffRow) -> Option<u64> {
+    match row {
+        .File(file) => d.rows.find_index(|other| other == DiffRow.File(file))
+        .Notice(file) => d.rows.find_index(|other| other == DiffRow.Notice(file))
+        .Skipped { file, new, .. } => d.find_line(file, .New, new)
+        .Line { file, old, new, .. } => if new > 0 { d.find_line(file, .New, new) } else { d.find_line(file, .Old, old) }
+    }
+}
+
+/// The row that shows line `line` of `side`, or that leaves it out.
+priv fn Diff.find_line(d: Diff, file: u64, side: domain.Side, line: u64) -> Option<u64> {
+    for i in 0..d.rows.len() {
+        let row = d.rows[i]
+        if row.file() != file { continue }
+        if row.line_on(side) == Option<u64>.Some(line) { return .Some(i) }
+        if row is .Skipped { old, new, count, .. } {
+            let start = if side == .Old { old } else { new }
+            if line >= start && line < start + count { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The row at `offset` list units from the top of the diff. There has to be one.
+priv fn Diff.row_at(d: Diff, offset: i64) -> u64 {
+    let low: u64 = 0
+    let high = d.rows.len()
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if d.tops[middle] <= offset { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// The diff has `height` points on screen now.
+pub fn Diff.resize(mut d: Diff, height: f32) {
+    if height == d.height { return }
+    d.height = height
+    d.fill_list(d.list.offset())
+}
+
+pub fn Diff.toggle_split(mut d: Diff) {
+    d.split = !d.split
+    d.shift = 0.0
+    d.lay_out()
+}
+
+priv fn Diff.scroll_to_row(mut d: Diff, index: u64, above: f32) {
+    let _ = d.list.scroll_to(d.tops[index] - ui.engine.units(above))
+}
+
+/// Scrolls to `target` and marks its lines, showing them first if they were left out.
+pub fn Diff.go_to(mut d: Diff, target: workspace.Target) {
+    let shown_path = domain.reveal_hidden_characters(target.path.as_str().to_owned())
+    let found = d.files.find_index(|file| match file.previous_path {
+        .Some(previous) => if target.side == .Old { previous == shown_path } else { file.path == shown_path }
+        .None => file.path == shown_path
+    })
+    let .Some(file) = found else { return }
+    d.mark = .None
+    d.shift = 0.0
+    let .Some(lines) = target.lines else {
+        if d.find_like(.File(file)) is .Some(index) { d.scroll_to_row(index, 0.0) }
+        return
+    }
+    let first = lines.start().to_u64()
+    let last = lines.end().to_u64()
+    let hidden = false
+    for line in first..last + 1 {
+        if d.files[file].unchanged_at(target.side, line) is .Some(at) {
+            if d.find_line(file, .New, at + 1) is .Some(index) {
+                if d.rows[index] is .Skipped { .. } {
+                    d.files[file].reveal(if at > CONTEXT_LINES { at - CONTEXT_LINES } else { 0 }, at + CONTEXT_LINES + 1)
+                    hidden = true
+                }
+            }
+        }
+    }
+    if hidden { d.lay_out() }
+    d.mark = .Some(Mark { file: file, side: target.side, first: first, last: last })
+    if d.find_line(file, target.side, first) is .Some(index) { d.scroll_to_row(index, d.height / 4.0) }
+}
+
+/// Whether line `line` of `side` is one that the reviewer was sent to.
+pub fn Diff.marks(d: Diff, file: u64, side: domain.Side, line: u64) -> bool {
+    let .Some(mark) = d.mark else { return false }
+    mark.file == file && mark.side == side && mark.first <= line && line <= mark.last
+}
+
+/// The file at the top of the screen.
+pub fn Diff.current_file(d: Diff) -> Option<u64> {
+    if d.rows.is_empty() { .None } else { .Some(d.rows[d.row_at(d.list.offset())].file()) }
+}
+
+pub fn Diff.next_file(mut d: Diff) {
+    let .Some(file) = d.current_file() else { return }
+    if d.find_like(.File(file + 1)) is .Some(index) { d.scroll_to_row(index, 0.0) }
+}
+
+/// Goes to the start of this file, and from there to the file before it.
+pub fn Diff.previous_file(mut d: Diff) {
+    let .Some(file) = d.current_file() else { return }
+    let .Some(start) = d.find_like(.File(file)) else { return }
+    if d.list.offset() > d.tops[start] || file == 0 {
+        d.scroll_to_row(start, 0.0)
+    } else if d.find_like(.File(file - 1)) is .Some(index) {
+        d.scroll_to_row(index, 0.0)
+    }
+}
+
+/// Moves by `lines` lines, up if negative.
+pub fn Diff.scroll_lines(mut d: Diff, lines: f32) { let _ = d.list.scroll_by(lines * LINE_HEIGHT) }
+
+/// Moves by `pages` screens, keeping two lines of the last one.
+pub fn Diff.scroll_pages(mut d: Diff, pages: f32) {
+    let _ = d.list.scroll_by(pages * std.num.max(d.height - FILE_HEIGHT - 2.0 * LINE_HEIGHT, LINE_HEIGHT))
+}
+
+/// The columns that long lines are moved to the left.
+fn Diff.first_column(d: Diff, advance: f32) -> u64 {
+    if advance <= 0.0 { 0 } else { (d.shift / advance).to_u64() }
+}
+
+/// The text a row shows in `side`'s half, or in the only column of the unified diff.
+fn Diff.text_in(d: Diff, row: DiffRow, side: Option<domain.Side>) -> Option<str> {
+    let shown = side ?? (if row.line_on(.New).is_some() { domain.Side.New } else { domain.Side.Old })
+    let .Some(line) = row.line_on(shown) else { return .None }
+    .Some(d.code(row.file(), shown, line))
+}
+
+/// The column at `spot` in the half of `side`, below zero left of the code.
+priv fn Diff.grid_column(d: Diff, spot: Spot, side: Option<domain.Side>) -> f32 {
+    let start = match side {
+        .None => UNIFIED_GUTTER
+        .Some(half) => if half == .Old { SPLIT_GUTTER } else { spot.width / 2.0 + SPLIT_GUTTER }
+    }
+    (spot.x - start) / spot.advance + d.first_column(spot.advance).to_f32()
+}
+
+/// The place nearest to `spot`, in the half of `side`.
+priv fn Diff.place(d: Diff, spot: Spot, side: Option<domain.Side>) -> Caret {
+    let row = d.row_at(d.list.offset() + ui.engine.units(spot.y))
+    let text = d.text_in(d.rows[row], side) ?? ""
+    Caret { row: row, column: nearest_boundary(text, d.grid_column(spot, side)) }
+}
+
+/// The columns selected in row `index`, or `None`. `side` is the half that asks.
+pub fn Diff.selected_in(d: Diff, index: u64, side: Option<domain.Side>) -> Option<(u64, u64)> {
+    let .Some(selection) = d.selection else { return .None }
+    let (from, to) = selection.in_order()
+    if selection.side != side || index < from.row || index > to.row { return .None }
+    let .Some(text) = d.text_in(d.rows[index], side) else { return .None }
+    let start = if index == from.row { from.column } else { 0 }
+    let end = if index == to.row { to.column } else { width_of(text) }
+    .Some((start, end))
+}
+
+/// The selected code as text, without line numbers and signs.
+pub fn Diff.selected_text(d: Diff) -> Option<str> {
+    let .Some(selection) = d.selection else { return .None }
+    let (from, to) = selection.in_order()
+    if from == to { return .None }
+    let lines: Vec<str> = []
+    for i in from.row..to.row + 1 {
+        if d.selected_in(i, selection.side) is .Some((start, end)) {
+            lines.push(text_between(d.text_in(d.rows[i], selection.side) ?? "", start, end))
+        }
+    }
+    .Some(std.text.join(lines, "\n"))
+}
+
+priv fn Diff.press(mut d: Diff, at: Spot, clicks: u32, extend: bool) {
+    let side: Option<domain.Side> = if !d.split { .None } else if at.x < at.width / 2.0 { .Some(.Old) } else { .Some(.New) }
+    // The file name that stays at the top covers the lines beneath it.
+    if at.y < FILE_HEIGHT { return }
+    let place = d.place(at, side)
+    if extend {
+        if d.selection is .Some(selection) {
+            d.selection = .Some(Selection { from: selection.from, to: d.place(at, selection.side), side: selection.side })
+            d.dragging = true
+            return
+        }
+    }
+    if d.text_in(d.rows[place.row], side) is .Some(text) {
+        let (from, to) = if clicks == 2 {
+            let column = d.grid_column(at, side)
+            word_at(text, if column > 0.0 { column.to_u64() } else { 0 })
+        } else if clicks >= 3 {
+            let line_start: u64 = 0
+            (line_start, width_of(text))
+        } else {
+            (place.column, place.column)
+        }
+        d.selection = .Some(Selection {
+            from: Caret { row: place.row, column: from }, to: Caret { row: place.row, column: to }, side: side
+        })
+        d.dragging = clicks == 1
+    } else {
+        d.selection = .None
+    }
+}
+
+priv fn Diff.drag(mut d: Diff, at: Spot) {
+    if !d.dragging { return }
+    let .Some(selection) = d.selection else { return }
+    // Past an edge, the diff follows the pointer.
+    if at.y < FILE_HEIGHT {
+        let _ = d.list.scroll_by(at.y - FILE_HEIGHT)
+    } else if at.y > d.height {
+        let _ = d.list.scroll_by(at.y - d.height)
+    }
+    let y = std.num.max(FILE_HEIGHT, std.num.min(at.y, d.height - 1.0))
+    let to = d.place(Spot { x: at.x, y: y, width: at.width, advance: at.advance }, selection.side)
+    d.selection = .Some(Selection { from: selection.from, to: to, side: selection.side })
+}
+
+pub fn Diff.handle(mut d: Diff, event: DiffEvent) {
+    if d.rows.is_empty() { return }
+    match event {
+        .Press { at, clicks, extend } => d.press(at, clicks, extend)
+        .Drag(at) => d.drag(at)
+        .Release => {
+            d.dragging = false
+            if d.selection is .Some(selection) {
+                if selection.from == selection.to { d.selection = .None }
+            }
+        }
+        .Wheel { at, dx, dy } => {
+            if std.f32.abs(dx) > std.f32.abs(dy) {
+                let room = if d.split { at.width / 2.0 - SPLIT_GUTTER } else { at.width - UNIFIED_GUTTER }
+                let most = std.num.max((d.widest + 2).to_f32() * at.advance - room, 0.0)
+                d.shift = std.num.max(0.0, std.num.min(d.shift + dx, most))
+            } else {
+                let _ = d.list.scroll_by(dy)
+            }
+        }
+        .Reveal(index) => {
+            if index >= d.rows.len() { return }
+            if d.rows[index] is .Skipped { file, new, count, .. } {
+                d.files[file].reveal(new - 1, new - 1 + count)
+                d.lay_out()
+            }
+        }
+    }
+}

@@ -1,0 +1,29 @@
+/// The local log: one JSON object a line, in the data folder. It never leaves the machine, and by
+/// rule holds no source text, path, title or repository name (`docs/docket/observability.md`).
+namespace desktop
+
+/// A log larger than this is set aside at the next start, replacing the one set aside before.
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024
+const BUILD: str = "docket 0.1.0"
+
+pub struct Journal { path: str }
+
+/// Starts the log of `folder`, which only its owner can look inside.
+pub fn Journal.open(folder: str) -> Journal needs { std.sys.Fs } fails { std.sys.IoError } {
+    store.create_private_folder(folder)?
+    let path = "$folder/docket.log"
+    if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.len > MAX_LOG_BYTES {
+        std.sys.Fs.rename(path, "$folder/docket.previous.log")?
+    }
+    Journal { path: path }
+}
+
+/// Adds `entries` to the log.
+pub fn Journal.write(journal: Journal, entries: [workspace.LogEntry], now: domain.UnixMillis) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if entries.is_empty() { return }
+    let text = ""
+    for entry in entries { text.push("${entry.to_line(now)}\n") }
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(journal.path), .Append, 0o600)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
+}

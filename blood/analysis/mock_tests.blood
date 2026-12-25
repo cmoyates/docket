@@ -1,0 +1,189 @@
+/// The mock provider's review of the fixture, through the same intake a real provider gets.
+namespace analysis
+
+test "the embedded script is the fixture" {
+    provide { std.sys.Host } {
+        assert DEMO_SCRIPT == std.sys.Fs.read_text("../fixtures/analysis/auth-regression.json")?
+    }
+}
+
+fn demo_change(head: str) -> repo.LoadedSnapshot
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError } {
+    let directory = std.test.TempDir.with_prefix("docket")?
+    defer std.test.TempDir.close_quiet(move directory)
+    fixtures.auth_regression.build(directory.path())?
+    repo.Repository.open(directory.path())?.snapshot(fixtures.auth_regression.BASE_BRANCH, head, domain.UnixMillis { value: 0 })?
+}
+
+/// What the intake made of one run, up to the first violation or the session's end.
+struct Outcome {
+    evidence: Vec<domain.Evidence>
+    refused_evidence: u64
+    findings: Vec<domain.Finding>
+    /// The panel as JSON, or why it was refused.
+    panel: Option<Result<str, str>>
+    repetitions: u64
+    ending: Option<domain.RunStatus>
+    violation: Option<ProtocolViolation>
+    closed: Option<domain.FailureCategory>
+}
+
+/// Runs `provider` until it ends. Gives up after 20 seconds.
+fn run_to_the_end(provider: Provider, change: repo.LoadedSnapshot, run: str) -> Outcome
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { domain.InvalidIdentifier } {
+    let review_id = domain.ReviewId.new("review_1")?
+    let run_id = domain.RunId.new(run)?
+    let outcome = Outcome {
+        evidence: [], refused_evidence: 0, findings: [], panel: .None
+        repetitions: 0, ending: .None, violation: .None, closed: .None
+    }
+    let start = std.sys.Clock.now()
+    let intake = RunIntake.new(review_id, run_id, change.snapshot)
+    let session = provider.start(change, review_id, run_id, domain.UnixMillis { value: 0 })
+    defer session.close()
+    while outcome.violation.is_none() && outcome.closed.is_none() {
+        let now = domain.UnixMillis { value: ((std.sys.Clock.now() - start) / 1_000_000).to_i64() }
+        let events = session.poll(change, now)
+        if events.is_empty() {
+            if outcome.ending.is_some() || now.value > 20_000 { break }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        for event in events {
+            match event {
+                .Closed(category) => outcome.closed = .Some(category)
+                .Message(message) => {
+                    match (try intake.accept(message, change, domain.UnixMillis { value: 0 })) {
+                        .Ok(step) => outcome.note(step)
+                        .Err(violation) => outcome.violation = .Some(violation.clone())
+                    }
+                }
+            }
+            if outcome.violation.is_some() { break }
+        }
+    }
+    outcome
+}
+
+priv fn Outcome.note(mut outcome: Outcome, step: IntakeStep) {
+    match step {
+        .Nothing => outcome.repetitions += 1
+        .Started(_) | .Progress(_) => {}
+        .Evidence(evidence) => outcome.evidence.push(evidence.clone())
+        .EvidenceRejected(_) => outcome.refused_evidence += 1
+        .Finding(finding) => outcome.findings.push(finding.clone())
+        .Surface(surface) => outcome.panel = .Some(match surface.document {
+            .Ok(document) => .Ok(std.json.encode(document))
+            .Err(error) => .Err(error.message())
+        })
+        .Finished(status) => outcome.ending = .Some(status.clone())
+    }
+}
+
+priv fn demo(behavior: MockBehavior) -> Provider {
+    Provider { source: .Demo(Mock { behavior: behavior, pace: 0 }), sends_code_elsewhere: false }
+}
+
+test "every citation in the script is exact in both heads" {
+    provide { std.sys.Host, semantic.Grammars } {
+        for head in [fixtures.auth_regression.HEAD_BRANCH, fixtures.auth_regression.REWRITTEN_BRANCH] {
+            let outcome = run_to_the_end(demo(.Normal), demo_change(head)?, "run_1")?
+            assert outcome.violation == .None && outcome.refused_evidence == 0
+            assert outcome.evidence.len() == 7
+            for evidence in outcome.evidence { assert evidence.anchor.precision == .Exact }
+            assert outcome.ending is .Some(.Completed(_))
+            assert outcome.panel is .Some(.Ok(_))
+        }
+    }
+}
+
+test "a finding without evidence is marked unsupported" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let outcome = run_to_the_end(demo(.Normal), demo_change(fixtures.auth_regression.HEAD_BRANCH)?, "run_1")?
+        let support: Vec<domain.Support> = []
+        for finding in outcome.findings { support.push(finding.support) }
+        assert support == [.Linked, .Linked, .Linked, .Unsupported]
+    }
+}
+
+test "findings keep their identity across runs and a force-push" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let known: Vec<Vec<str>> = []
+        for (head, run) in [
+            (fixtures.auth_regression.HEAD_BRANCH, "run_1"),
+            (fixtures.auth_regression.HEAD_BRANCH, "run_2"),
+            (fixtures.auth_regression.REWRITTEN_BRANCH, "run_3"),
+        ] {
+            let ids: Vec<str> = []
+            for finding in run_to_the_end(demo(.Normal), demo_change(head)?, run)?.findings { ids.push(finding.id.as_str().to_owned()) }
+            known.push(move ids)
+        }
+        assert known[0].len() == 4 && known[0] == known[1] && known[0] == known[2]
+    }
+}
+
+test "repeated deliveries change nothing" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let change = demo_change(fixtures.auth_regression.HEAD_BRANCH)?
+        let once = run_to_the_end(demo(.Normal), change, "run_1")?
+        let twice = run_to_the_end(demo(.RepeatsItself), change, "run_1")?
+        assert once.repetitions == 0 && twice.repetitions > 0
+        assert once.evidence == twice.evidence && once.findings == twice.findings
+        assert once.ending == twice.ending && once.panel == twice.panel
+        assert twice.violation == .None
+    }
+}
+
+test "a panel outside the catalog is refused without ending the run" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let outcome = run_to_the_end(demo(.BreaksItsPanel), demo_change(fixtures.auth_regression.HEAD_BRANCH)?, "run_1")?
+        assert outcome.violation == .None
+        assert outcome.panel is .Some(.Err(_))
+        assert outcome.ending is .Some(.Completed(_))
+    }
+}
+
+test "garbage, floods and crashes end the run" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let change = demo_change(fixtures.auth_regression.HEAD_BRANCH)?
+        let nonsense = run_to_the_end(demo(.TalksNonsenseAt(3)), change, "run_1")?
+        assert nonsense.violation is .Some(.Decode(.MalformedEnvelope { .. }))
+        let flood = run_to_the_end(demo(.FloodsAt(3)), change, "run_1")?
+        assert flood.violation is .Some(.Decode(.TooLarge(_)))
+        assert run_to_the_end(demo(.CrashesAt(3)), change, "run_1")?.closed == .Some(.Unavailable)
+        let failure = run_to_the_end(demo(.FailsAt(3)), change, "run_1")?
+        assert failure.ending is .Some(.Failed { retryable: true, .. })
+    }
+}
+
+/// What the intake says to a first message with these fields.
+priv fn answer(change: repo.LoadedSnapshot, run: str, sequence: u32, head: str) -> Option<ProtocolViolation> fails { domain.InvalidIdentifier } {
+    let message = "{\"protocolVersion\":\"1.0\",\"eventId\":\"e\",\"reviewId\":\"review_1\",\"runId\":\"$run\",\"sequence\":$sequence,\"kind\":\"run.progress\",\"snapshot\":{\"baseSha\":\"${change.snapshot.base.as_str()}\",\"headSha\":\"$head\"},\"payload\":{\"stage\":\"reviewing\",\"completed\":0,\"total\":1}}"
+    let intake = RunIntake.new(domain.ReviewId.new("review_1")?, domain.RunId.new("run_1")?, change.snapshot)
+    match (try intake.accept(std.bytes.of_str(message), change, domain.UnixMillis { value: 0 })) {
+        .Ok(_) => .None
+        .Err(violation) => .Some(violation.clone())
+    }
+}
+
+test "messages out of order or from elsewhere are violations" {
+    provide { std.sys.Host } {
+        let change = demo_change(fixtures.auth_regression.HEAD_BRANCH)?
+        let head = fixtures.auth_regression.HEAD_SHA
+        assert answer(change, "run_1", 0, head)? == .Some(.NotStarted)
+        assert answer(change, "run_1", 4, head)? == .Some(.SequenceGap { expected: 0, actual: 4 })
+        assert answer(change, "run_9", 0, head)? == .Some(.WrongRun)
+        assert answer(change, "run_1", 0, std.text.repeat("0", 40))? == .Some(.WrongSnapshot)
+    }
+}
+
+test "an unknown change is declined instead of invented" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let change = demo_change(fixtures.auth_regression.HEAD_BRANCH)?
+        change.snapshot.head = change.snapshot.base.clone()
+        let outcome = run_to_the_end(demo(.Normal), change, "run_1")?
+        assert outcome.ending is .Some(.Failed { category: .Rejected, retryable: false, .. })
+        assert outcome.findings.is_empty()
+    }
+}

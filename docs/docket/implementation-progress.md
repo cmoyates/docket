@@ -1,5 +1,19 @@
 # Implementation progress
 
+## The rewrite in Blood (2026-12-25)
+
+Branch `feat/blood-rewrite`. Decisions: ADRs 0012 and 0013. Checked on one Mac (Apple silicon); CI also runs every package but `desktop` on Linux.
+
+- **Ported:** every Rust crate, with the same digests, identifiers, JSON and database schema, and the whole interface: inbox, breakdown, diff, findings, panel, activity, comment preview, command palette. New is the decision queue on the left of every screen.
+- **Used by hand in a real window,** on the demo only: an analysis, decisions, a note, the diff with a selection dragged over code, and a restart that kept the review.
+- **Not done:** right-click, selecting text outside the diff, following a change of the system's appearance, `bench-review`, packaging and signing.
+- **Not verified:** a database written by the Rust version, a real repository, a very large change in the window, the orchestrator from the window, VoiceOver, trackpad scrolling, resizing the window, and what lands on the clipboard.
+- **Before the switch:** the points above, then the Rust version can go.
+
+Everything below is about the Rust version.
+
+## The Rust version (2026-12-24)
+
 Where the master plan stands, from one unattended cloud session on 2026-12-24. **Every result here is from Linux** (x86-64, 4 cores, no GPU, no display). Nothing was run on a Mac.
 
 Branch `claude/docket-master-plan`, draft PR #3 into `main`.

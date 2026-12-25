@@ -1,0 +1,146 @@
+/// Docket's command line.
+namespace desktop
+
+/// What to open first, instead of the inbox.
+pub enum First { Demo, Change(workspace.NewReview) }
+
+/// How to start.
+pub struct Options {
+    /// Where reviews and logs are kept.
+    pub data_folder: str
+    pub first: Option<First>
+    /// `None` starts in the system's.
+    pub dark: Option<bool>
+    /// How the built-in mock provider behaves.
+    pub mock: analysis.MockBehavior
+    /// The orchestrator to use instead of the built-in mock provider.
+    pub orchestrator: Option<str>
+    /// Print a report about this installation instead of opening a window.
+    pub diagnostics: bool
+    /// Start with this on screen, for a screenshot.
+    pub scene: Option<Scene>
+}
+
+/// The command line can't be used.
+@derive(Eq, Show)
+pub enum InvalidOptions {
+    Unknown(str)
+    MissingValue(str)
+    InvalidValue { option: str, value: str }
+    IncompleteChange
+    NoHome
+}
+
+const USAGE: str = """
+    Usage: docket [options]
+
+      --demo                 open the synthetic pull request
+      --repository FOLDER    review a change in a local repository:
+        --head REF             the branch or commit with the change
+        --target REF           the branch it is meant for (default: main)
+      --data-folder FOLDER   where Docket keeps reviews and logs (default: ~/.docket)
+      --diagnostics          print a report without private data, to read and then share
+      --theme light|dark     instead of the system's
+      --mock BEHAVIOR        how the demo's analysis goes: normal, fail, stall,
+                             crash, nonsense, flood, repeat or bad-panel
+      --orchestrator FILE    run analyses in this program instead: packages/orchestrator/src/main.ts
+                             (needs bun), or the output of `just build-orchestrator`
+    """
+
+pub fn InvalidOptions.message(problem: InvalidOptions) -> str {
+    match problem {
+        .Unknown(option) => "unknown option $option\n\n$USAGE"
+        .MissingValue(option) => "$option needs a value\n\n$USAGE"
+        .InvalidValue { option, value } => "$value is not a value for $option\n\n$USAGE"
+        .IncompleteChange => "--repository and --head go together\n\n$USAGE"
+        .NoHome => "there is no home folder; pass --data-folder"
+    }
+}
+
+/// The value after the option at `at`.
+priv fn value_after(arguments: [str], at: u64) -> str fails { InvalidOptions } {
+    if at + 1 >= arguments.len() { fail .MissingValue(arguments[at].clone()) }
+    arguments[at + 1].clone()
+}
+
+priv fn parse_theme(value: str) -> bool fails { InvalidOptions } {
+    match value {
+        "dark" => true
+        "light" => false
+        _ => fail .InvalidValue { option: "--theme", value: value.clone() }
+    }
+}
+
+/// Faults strike at the eighth event: evidence is in, findings are not.
+priv fn parse_mock(value: str) -> analysis.MockBehavior fails { InvalidOptions } {
+    match value {
+        "normal" => .Normal
+        "fail" => .FailsAt { index: 8 }
+        "stall" => .StallsAt { index: 8 }
+        "crash" => .CrashesAt { index: 8 }
+        "nonsense" => .TalksNonsenseAt { index: 8 }
+        "flood" => .FloodsAt { index: 8 }
+        "repeat" => .RepeatsItself
+        "bad-panel" => .BreaksItsPanel
+        _ => fail .InvalidValue { option: "--mock", value: value.clone() }
+    }
+}
+
+/// `home` is the reviewer's home folder, if there is one.
+pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { InvalidOptions } {
+    let options = Options {
+        data_folder: "", first: .None, dark: .None, mock: .Normal, orchestrator: .None, diagnostics: false, scene: .None
+    }
+    let demo = false
+    let repository: Option<str> = .None
+    let head: Option<str> = .None
+    let target = "main"
+    let at: u64 = 0
+    while at < arguments.len() {
+        let taken: u64 = 2
+        match arguments[at] {
+            "--demo" => { demo = true; taken = 1 }
+            "--diagnostics" => { options.diagnostics = true; taken = 1 }
+            "--repository" => repository = .Some(value_after(arguments, at)?)
+            "--head" => head = .Some(value_after(arguments, at)?)
+            "--target" => target = value_after(arguments, at)?
+            "--data-folder" => options.data_folder = value_after(arguments, at)?
+            "--theme" => options.dark = .Some(parse_theme(value_after(arguments, at)?)?)
+            "--mock" => options.mock = parse_mock(value_after(arguments, at)?)?
+            "--orchestrator" => options.orchestrator = .Some(value_after(arguments, at)?)
+            "--scene" => options.scene = .Some(parse_scene(value_after(arguments, at)?)?)
+            // Blood UI's own: they draw into a file, without a window.
+            "--headless-render" | "--frames" => { let _ = value_after(arguments, at)? }
+            _ => fail .Unknown(arguments[at].clone())
+        }
+        at += taken
+    }
+    if repository.is_some() != head.is_some() { fail .IncompleteChange }
+    if repository is .Some(folder) && head is .Some(reference) {
+        let .Ok(title) = try domain.Title.new("Changes in $reference") else {
+            fail .InvalidValue { option: "--head", value: reference.clone() }
+        }
+        options.first = .Some(.Change(workspace.NewReview {
+            title: move title, repository: folder.clone(), target: target, head: reference.clone()
+        }))
+    } else if demo {
+        options.first = .Some(.Demo)
+    }
+    if options.data_folder.is_empty() {
+        let .Some(folder) = home else { fail .NoHome }
+        options.data_folder = "$folder/.docket"
+    }
+    options
+}
+
+/// How to start the orchestrator in `file`: a TypeScript file needs Bun, anything else is a
+/// program.
+fn orchestrator_command(file: str) -> analysis.SidecarCommand {
+    let script = file.ends_with(".ts")
+    analysis.SidecarCommand {
+        program: if script { "bun" } else { file.clone() }
+        arguments: if script { [file.clone()] } else { [] }
+        greeting_limit: 10_000
+        exit_limit: 2_000
+    }
+}

@@ -11,7 +11,7 @@ pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
     let header = row()
         .key("inbox/header")
         .w_full()
-        .h(72.0)
+        .h(76.0)
         .px(28.0)
         .items_center()
         .fill(kit.c.layer_01)
@@ -64,7 +64,7 @@ pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
             .scroll(ScrollSpec::default())
     };
     screen.child(content).child(key_hints(
-        "j/k select · Return open · d demo · x delete · ⌘/Ctrl+K commands",
+        "j/k select · Return open · d demo · x delete · q queue · ⌘/Ctrl+K commands",
         kit,
     ))
 }

@@ -1,0 +1,25 @@
+/// Reviews on disk. The only code that opens the database.
+///
+/// It links the C SQLite that Docket has always used, not Blood's own engine: the backup before a
+/// migration needs `VACUUM INTO`, and existing databases have to stay readable. Run
+/// `scripts/vendor-sources.sh` once to fetch the C sources in `vendor`.
+Package {
+    name: "store"
+    caps: [.Fs]
+    deps: [Dep { name: "domain" }, Dep { name: "surfaces" }]
+    test_caps: [.Env]
+    ffi: Ffi {
+        symbols: ["docket_sql_*"]
+        common: Link {
+            c_sources: ["sqlite.c", "vendor/libsqlite3-sys/sqlite3/sqlite3.c"]
+            include_dirs: ["vendor/libsqlite3-sys/sqlite3"]
+            c_flags: [
+                "-DSQLITE_DEFAULT_FOREIGN_KEYS=1",
+                "-DSQLITE_ENABLE_API_ARMOR",
+                "-DSQLITE_OMIT_LOAD_EXTENSION",
+                "-DSQLITE_THREADSAFE=1",
+                "-DHAVE_USLEEP=1",
+            ]
+        }
+    }
+}

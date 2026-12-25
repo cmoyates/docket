@@ -1,0 +1,129 @@
+/// Draws a generated panel. This is the trusted side of the surface catalog: it draws resolved
+/// data in Docket's own style, and the only actions are Docket's own commands.
+namespace desktop
+
+fn draw_panel(ink: Ink, mut v: ui.View<Msg>, panel: workspace.PanelView) {
+    match panel {
+        .Missing => paragraph(mut v, "none", "The analysis proposed no panel for this change.", ink.body)
+        .Rejected { reason } => {
+            let ground = v.style(ui.Style { bg: .Some(ink.look.tint(ink.look.warning, 0.13)), radius: 8.0, pad: ui.Insets.all(18.0) })
+            v.col("refused", ui.Box { gap: 10.0, style: ground }) { mut v =>
+                heading(ink, mut v, "title", "The generated panel was refused")
+                paragraph(mut v, "reason", "Docket checks panels before drawing them: $reason.", ink.body)
+                paragraph(mut v, "rest", "The findings and the diff are not affected.", ink.body)
+            }
+        }
+        .Accepted { title, source, content } => {
+            v.row("source", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                badge(ink.look, mut v, "generated", "Agent-generated view", ink.look.accent)
+                line(mut v, "by", source, ink.detail)
+            }
+            heading(ink, mut v, "title", title)
+            draw_surface(ink, mut v, "surface", content)
+        }
+    }
+}
+
+priv fn draw_children(ink: Ink, mut v: ui.View<Msg>, children: Vec<workspace.SurfaceView>) {
+    for i in 0..children.len() { draw_surface(ink, mut v, "$i", children[i]) }
+}
+
+priv fn draw_surface(ink: Ink, mut v: ui.View<Msg>, key: str, view: workspace.SurfaceView) {
+    match view {
+        .Heading(words) => heading(ink, mut v, key, words)
+        .Paragraph(words) => paragraph(mut v, key, words, ink.body)
+        .Reference(link) => draw_link(ink, mut v, key, link)
+        .Badge { text, exact } => badge(ink.look, mut v, key, text, if exact { ink.look.accent } else { ink.look.warning })
+        .Metric { label, value } => v.col(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            v.text("label", label, ink.detail)
+            v.text("value", value, ink.title)
+        }
+        .Stack(children) => v.col(key, ui.Box { gap: 14.0 }) { mut v => draw_children(ink, mut v, children) }
+        .Row(children) => v.row(key, ui.Box { gap: 14.0 }) { mut v => draw_children(ink, mut v, children) }
+        .Section { title, children } => v.col(key, ui.Box { gap: 12.0 }) { mut v =>
+            heading(ink, mut v, "title", title)
+            draw_children(ink, mut v, children)
+        }
+        .Tabs(tabs) => v.col(key, ui.Box { gap: 14.0 }) { mut v =>
+            for i in 0..tabs.len() {
+                let (label, child) = tabs[i]
+                heading(ink, mut v, "label-$i", label)
+                draw_surface(ink, mut v, "tab-$i", child)
+            }
+        }
+        .Findings(findings) => v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+            for finding in findings { finding_row(ink, mut v, "finding-${finding.id.as_str()}", finding) }
+        }
+        .Excerpt { location, text } => v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+            line(mut v, "location", location, ink.detail)
+            excerpt(ink, mut v, "lines", text)
+        }
+        .StatusList(items) => v.col(key, ui.Box { gap: 10.0 }) { mut v =>
+            for i in 0..items.len() { draw_status(ink, mut v, i, items[i]) }
+        }
+        .TestMatrix { columns, rows } => draw_matrix(ink, mut v, key, columns, rows)
+        .Action(action) => button(ink, mut v, key, action.label, .Plain, .Run(action.command.clone()))
+    }
+}
+
+priv fn draw_status(ink: Ink, mut v: ui.View<Msg>, position: u64, item: workspace.StatusView) {
+    let (word, color) = match item.status {
+        .LooksFine => ("looks fine", ink.look.good)
+        .Attention => ("attention", ink.look.warning)
+        .Unknown => ("unknown", ink.look.muted)
+    }
+    v.row_ix(position, ui.Box { gap: 12.0, align: .Start }) { mut v =>
+        badge(ink.look, mut v, "status", word, color)
+        v.col("words", ui.Box {}) { mut v =>
+            paragraph(mut v, "label", item.label, ink.body)
+            if item.link is .Some(link) { draw_link(ink, mut v, "link", link) }
+        }
+    }
+}
+
+/// A link to evidence: the file's name and lines.
+priv fn draw_link(ink: Ink, mut v: ui.View<Msg>, key: str, link: workspace.Link) {
+    let start: u64 = 0
+    for i in 0..link.text.len() {
+        if link.text.byte(i) == '/' { start = i + 1 }
+    }
+    evidence_link(ink, mut v, key, link.text[start..link.text.len()], link.evidence)
+}
+
+priv fn draw_matrix(ink: Ink, mut v: ui.View<Msg>, key: str, columns: Vec<str>, rows: Vec<workspace.MatrixRowView>) {
+    let look = ink.look
+    let table = v.style(ui.Style { bg: .Some(look.base), radius: 8.0, border_w: 1.0, border: .Some(look.line), clip_children: true })
+    let header = v.style(ui.Style { bg: .Some(look.selected) })
+    let cell = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.col("table", ui.Box { style: table }) { mut v =>
+            v.row("columns", ui.Box { style: header }) { mut v =>
+                v.col("behavior", ui.Box { style: cell }) { mut v => paragraph(mut v, "name", "Behavior", ink.detail) }
+                for i in 0..columns.len() {
+                    v.col("column-$i", ui.Box { style: cell }) { mut v => paragraph(mut v, "name", columns[i], ink.detail) }
+                }
+            }
+            for i in 0..rows.len() {
+                v.row_ix(i, ui.Box { align: .Start }) { mut v =>
+                    v.col("behavior", ui.Box { style: cell }) { mut v => paragraph(mut v, "name", rows[i].label, ink.name) }
+                    for j in 0..rows[i].cells.len() { draw_cell(ink, mut v, j, rows[i].cells[j], cell) }
+                }
+            }
+        }
+        v.text("method", "Read from the test code. No test was run.", ink.detail)
+    }
+}
+
+priv fn draw_cell(ink: Ink, mut v: ui.View<Msg>, position: u64, entry: workspace.MatrixCellView, cell: ui.StyleId) {
+    let (word, color) = match entry.status {
+        .TestPresent => ("Test present", ink.look.good)
+        .TestRemoved => ("Test removed", ink.look.danger)
+        .NoTestFound => ("No test found", ink.look.warning)
+        .NotApplicable => ("Not applicable", ink.look.muted)
+    }
+    let words = v.style(ui.Style { font: medium(12.0), color: .Some(color) })
+    v.col("cell-$position", ui.Box { gap: 6.0, style: cell }) { mut v =>
+        paragraph(mut v, "status", word, words)
+        if entry.link is .Some(link) { draw_link(ink, mut v, "link", link) }
+    }
+}

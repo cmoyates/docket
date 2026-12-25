@@ -1,6 +1,6 @@
 # 8. Rust owns one SQLite writer
 
-Status: accepted (2026-12-24)
+Status: accepted (2026-12-24). The Blood version ([ADR 0012](0012-rewrite-in-blood.md)) keeps every rule here, in `blood/store`, with the same SQLite and the same schema.
 
 ## Decision
 

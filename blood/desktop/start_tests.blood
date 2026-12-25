@@ -1,0 +1,112 @@
+/// The command line, the log, and what fits beside the middle of the window.
+namespace desktop
+
+priv fn fit(width: f32, place: Place, wish: Option<bool>) -> (bool, bool) {
+    let columns = Columns.fit(width, place, wish)
+    (columns.queue, columns.files)
+}
+
+test "the queue is beside every screen with room for it" {
+    for place in [Place.Inbox, Place.Breakdown] {
+        assert fit(1440.0, place, .None) == (true, false)
+        assert fit(1440.0, place, .Some(false)) == (false, false)
+    }
+    assert fit(1600.0, .Diff, .None) == (true, true)
+    assert fit(1600.0, .Diff, .Some(false)) == (false, true)
+}
+
+test "a narrower diff has one list, and the reviewer can choose which" {
+    assert fit(1360.0, .Diff, .None) == (false, true)
+    assert fit(1360.0, .Diff, .Some(true)) == (true, false)
+    assert fit(1360.0, .Diff, .Some(false)) == (false, true)
+}
+
+test "the smallest window keeps the review" {
+    assert fit(960.0, .Inbox, .None) == (true, false)
+    let wishes: Vec<Option<bool>> = [.None, .Some(true), .Some(false)]
+    for wish in wishes {
+        assert fit(960.0, .Breakdown, wish) == (false, false)
+        assert fit(960.0, .Diff, wish) == (false, true)
+    }
+}
+
+test "no key means two things in one place" {
+    for place in [Place.Inbox, Place.Breakdown, Place.Diff] {
+        let keys = shortcuts(place, false)
+        for i in 0..keys.len() {
+            for j in i + 1..keys.len() { assert keys[i].key != keys[j].key || keys[i].mods != keys[j].mods }
+        }
+    }
+}
+
+priv fn parse(arguments: [str]) -> Options fails { InvalidOptions } { Options.parse(arguments, .Some("/home/reviewer"))? }
+
+priv fn problem_with(arguments: [str]) -> Option<InvalidOptions> {
+    match move (try parse(arguments)) {
+        .Ok(_) => .None
+        .Err(problem) => .Some(problem)
+    }
+}
+
+test "a change needs a repository and a head" {
+    assert problem_with(["--repository", "."]) == Option<InvalidOptions>.Some(.IncompleteChange)
+    let options = parse(["--repository", ".", "--head", "topic"])?
+    assert options.data_folder == "/home/reviewer/.docket"
+    assert options.first is .Some(.Change(change)) && change.target == "main" && change.head == "topic"
+    assert parse(["--demo"])?.first is .Some(.Demo)
+}
+
+test "mistakes in the command line are named" {
+    assert problem_with(["--demmo"]) == Option<InvalidOptions>.Some(.Unknown("--demmo"))
+    assert problem_with(["--theme"]) == Option<InvalidOptions>.Some(.MissingValue("--theme"))
+    assert problem_with(["--theme", "pink"]) == Option<InvalidOptions>.Some(.InvalidValue { option: "--theme", value: "pink" })
+    assert InvalidOptions.IncompleteChange.message().contains("Usage: docket [options]\n\n  --demo ")
+}
+
+test "an orchestrator in TypeScript runs in Bun, any other by itself" {
+    let script = orchestrator_command("packages/orchestrator/src/main.ts")
+    assert script.program == "bun" && script.arguments == ["packages/orchestrator/src/main.ts"]
+    let program = orchestrator_command("dist/orchestrator")
+    assert program.program == "dist/orchestrator" && program.arguments.is_empty()
+}
+
+test "the log is private, and a full one is set aside" {
+    provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let data = "${folder.path()}/data"
+        let journal = Journal.open(data)?
+        journal.write([workspace.LogEntry.new(.Info, "app.start")], domain.UnixMillis { value: 7 })?
+        journal.write([workspace.LogEntry.new(.Info, "app.stop")], domain.UnixMillis { value: 8 })?
+        let path = "$data/docket.log"
+        assert std.sys.Fs.read_text(path)?.split("\n").len() == 3
+        assert std.sys.Fs.stat(path)?.mode.to_u32() & 0o777 == 0o600
+        assert std.sys.Fs.stat(data)?.mode.to_u32() & 0o777 == 0o700
+        std.sys.Fs.write(path, Vec.filled<u8>(MAX_LOG_BYTES + 1, ' '))?
+        let _ = Journal.open(data)?
+        assert !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.exists("$data/docket.previous.log")?
+    }
+}
+
+test "a report leaves out what it doesn't know, and creates nothing" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let data = "${folder.path()}/data"
+        assert diagnostics(data).contains("none yet")
+        assert !std.sys.Fs.exists(data)?
+        let journal = Journal.open(data)?
+        let entry = workspace.LogEntry.new(.Info, "run.end").number("findings", 3).text("path", "src/secret.ts")
+        journal.write([move entry], domain.UnixMillis { value: 7 })?
+        let provider = analysis.Provider { source: .Demo(analysis.Mock { behavior: .Normal, pace: 0 }), sends_code_elsewhere: false }
+        let model = workspace.Model.open(data, provider, domain.UnixMillis { value: 0 })?
+        model.dispatch(.OpenDemo)
+        model.close()
+        let report = diagnostics(data)
+        assert report.contains("\"event\": \"run.end\", \"findings\": 3")
+        assert !report.contains("secret")
+        assert report.contains("\"state\": \"readable\"") && report.contains("\"damaged\": 0")
+        let _ = std.json.Cursor.new(std.bytes.of_str(report)).field("log")?
+    }
+}

@@ -1,0 +1,100 @@
+/// Synthetic repositories with fixed commit IDs, for tests and for the offline demo review.
+///
+/// Commits are assembled from Git objects with fixed names and dates, and without reading any Git
+/// configuration, so every machine produces the same SHAs.
+namespace fixtures
+
+/// A fixture repository could not be built.
+@derive(Eq, Show)
+pub enum FixtureError {
+    /// Git could not be run, or a fixture file could not be read.
+    Io { path: str }
+    Command { command: str, stderr: str }
+}
+
+/// One file of a commit's tree.
+@derive(Eq)
+pub struct TreeFile { pub path: str, pub content: Vec<u8> }
+
+pub fn TreeFile.text(path: str, content: str) -> TreeFile {
+    TreeFile { path: path.clone(), content: std.bytes.of_str(content) }
+}
+
+/// A bare repository under construction.
+pub struct Builder { priv git_dir: str, priv commits: u64 }
+
+/// Writes all of `stdin`, then reads the answer. Every command here reads all its input before it
+/// writes much, so this can't deadlock.
+priv fn exchange(mut child: std.sys.IoChild, stdin: [u8]) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    // A command that needs no input may be gone already.
+    if !stdin.is_empty() { child.write_all(stdin)? }
+    child.close_stdin()
+    let output = std.bytes.Bytes.new()
+    loop {
+        if child.read_stdout_some(mut output)? == 0 { break }
+    }
+    std.text.from_utf8_lossy(output.view_of())
+}
+
+priv fn Builder.git(builder: Builder, command: str, arguments: [str], stdin: [u8]) -> str
+    needs { std.sys.Process, std.sys.Env }
+    fails { FixtureError } {
+    // One minute between commits, from 2026-01-01T00:00:00Z.
+    let date = "${1_767_225_600 + builder.commits * 60} +0000"
+    let git = std.sys.command("git")
+    git.args = ["--git-dir", builder.git_dir.clone(), command.clone()]
+    for argument in arguments { git.args.push(argument.clone()) }
+    let path = std.sys.Env.var("PATH") ?? ""
+    git.env = .Some([
+        "PATH=$path",
+        "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_AUTHOR_NAME=Docket Fixture",
+        "GIT_AUTHOR_EMAIL=fixture@docket.invalid",
+        "GIT_AUTHOR_DATE=$date",
+        "GIT_COMMITTER_NAME=Docket Fixture",
+        "GIT_COMMITTER_EMAIL=fixture@docket.invalid",
+        "GIT_COMMITTER_DATE=$date",
+    ])
+    let child = try { std.sys.spawn_io(git, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { path, .. } => fail .Io(path) }
+    let answer = try exchange(mut child, stdin)
+    let ended = try child.close()
+    let .Ok(output) = ended else { fail .Io("git") }
+    let .Ok(text) = answer else { fail .Command { command: command.clone(), stderr: output.stderr.clone() } }
+    if output.status != .Code(0) { fail .Command { command: command.clone(), stderr: output.stderr.clone() } }
+    text.trim_end()
+}
+
+/// Creates an empty bare repository at `git_dir`, or opens it again if it is already there.
+pub fn Builder.create(git_dir: str) -> Builder needs { std.sys.Process, std.sys.Env } fails { FixtureError } {
+    let builder = Builder { git_dir: git_dir.clone(), commits: 0 }
+    let _ = builder.git("init", ["--quiet", "--bare", "--object-format=sha1", "--initial-branch=main"], [])?
+    builder
+}
+
+/// Commits a tree that holds exactly `files`, and returns the commit's SHA.
+pub fn Builder.commit(mut builder: Builder, message: str, parent: Option<str>, files: [TreeFile]) -> str
+    needs { std.sys.Process, std.sys.Env }
+    fails { FixtureError } {
+    let _ = builder.git("read-tree", ["--empty"], [])?
+    let index: Vec<u8> = []
+    for file in files {
+        let blob = builder.git("hash-object", ["-w", "--stdin"], file.content)?
+        index.append_move(std.bytes.of_str("100644 $blob\t${file.path}"))
+        index.push(0)
+    }
+    let _ = builder.git("update-index", ["-z", "--index-info"], index)?
+    let arguments: Vec<str> = [builder.git("write-tree", [], [])?]
+    if parent is .Some(commit) {
+        arguments.push("-p")
+        arguments.push(commit.clone())
+    }
+    let commit = builder.git("commit-tree", arguments, std.bytes.of_str(message))?
+    builder.commits += 1
+    commit
+}
+
+/// Points `branch` at `commit`.
+pub fn Builder.set_branch(builder: Builder, branch: str, commit: str) needs { std.sys.Process, std.sys.Env } fails { FixtureError } {
+    let _ = builder.git("update-ref", ["refs/heads/$branch", commit.clone()], [])?
+}

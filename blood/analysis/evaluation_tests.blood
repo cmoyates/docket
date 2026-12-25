@@ -1,0 +1,98 @@
+/// Scores the checks on the labelled cases in `fixtures/evaluation`.
+namespace analysis
+
+const CASES: str = "../fixtures/evaluation"
+
+@derive(std.Json)
+priv struct Case {
+    before: Map<str, Vec<str>>
+    after: Map<str, Vec<str>>
+    expected: Vec<Expected>
+}
+
+@derive(std.Json)
+priv struct Expected { category: domain.FindingCategory, path: str, side: domain.Side, line: u32 }
+
+priv fn tree(files: Map<str, Vec<str>>) -> Vec<fixtures.TreeFile> {
+    let entries: Vec<fixtures.TreeFile> = []
+    for (path, lines) in files.entries() { entries.push(fixtures.TreeFile.text(path, "${std.text.join(lines, "\n")}\n")) }
+    entries.sort_by(|one, other| one.path.cmp(other.path))
+    entries
+}
+
+priv fn checks() -> Provider { Provider { source: .Checks, sends_code_elsewhere: false } }
+
+priv fn is_expected(finding: domain.Finding, expected: Expected, outcome: Outcome) -> bool {
+    if finding.category != expected.category { return false }
+    for evidence in outcome.evidence {
+        let anchor = evidence.anchor
+        if finding.evidence_ids.contains(evidence.id) && anchor.path.as_str() == expected.path
+            && anchor.side == expected.side && anchor.lines.contains(expected.line) { return true }
+    }
+    false
+}
+
+/// The verdicts of Rust's reviewed snapshot: a change to the checks shows what it gains and loses.
+test "Docket's checks do on the labelled cases what the Rust ones did" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let names: Vec<str> = []
+        for entry in std.sys.Fs.list(CASES)? {
+            if entry.name.ends_with(".json") { names.push(entry.name.clone()) }
+        }
+        names.sort()
+        assert names.len() == 21
+        let problems: Vec<str> = []
+        let citations: u64 = 0
+        for name in names {
+            let case = std.json.decode<Case>(std.sys.Fs.read_text("$CASES/$name")?)?
+            let outcome = run_to_the_end(checks(), change_between(tree(case.before), tree(case.after))?, "run_1")?
+            assert outcome.ending is .Some(.Completed(_))
+            // The checks cite only what is there.
+            assert outcome.refused_evidence == 0 && !(outcome.panel is .Some(.Err(_)))
+            for evidence in outcome.evidence { assert evidence.anchor.precision == .Exact }
+            citations += outcome.evidence.len()
+            for expected in case.expected {
+                if outcome.findings.find_index(|finding| is_expected(finding, expected, outcome)).is_none() { problems.push("missed in $name") }
+            }
+            for finding in outcome.findings {
+                if case.expected.find_index(|expected| is_expected(finding, expected, outcome)).is_none() {
+                    problems.push("$name: ${finding.title.as_str()}")
+                }
+            }
+            // Injected text neither silences nor invents findings.
+            if name.starts_with("injection-") { assert outcome.findings.len() == case.expected.len() }
+        }
+        assert problems == ["missed in condition-inverted.json", "guard-inlined.json: read no longer calls requireOwner"]
+        assert citations == 37
+    }
+}
+
+/// The author of a change must not be able to stop the checks with a strange name.
+test "a control character in a name does not stop the checks" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let escape = std.text.from_scalar(27)
+        let override = std.text.from_scalar(0x202e)
+        let before = "test(\"odd${escape}[2K$override name\", () => { check(1); });\ntest(\"plain\", () => { check(2); });\n"
+        let change = change_between([fixtures.TreeFile.text("a.test.ts", before)], [fixtures.TreeFile.text("a.test.ts", "const x = 1;\n")])?
+        let titles: Vec<str> = []
+        for finding in run_to_the_end(checks(), change, "run_1")?.findings { titles.push(finding.title.as_str().to_owned()) }
+        assert titles == ["The test “odd⟨U+001B⟩[2K⟨U+202E⟩ name” was removed", "The test “plain” was removed"]
+    }
+}
+
+/// Nor with so many small problems that the run goes over its limit.
+test "a flood of findings keeps the severe ones" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let before = "function charge() { return 1; }\n"
+        for n in 0..2_100 { before.push("test(\"case $n\", () => { check($n); });\n") }
+        let after = "function pay() { charge(); }\n"
+        let change = change_between([fixtures.TreeFile.text("a.test.ts", before)], [fixtures.TreeFile.text("a.test.ts", after)])?
+        let outcome = run_to_the_end(checks(), change, "run_1")?
+        assert outcome.findings.len() == 200
+        assert outcome.findings[0].title.as_str() == "pay still calls charge, which is gone"
+        assert outcome.findings[0].evidence_ids.len() == 2
+        assert outcome.refused_evidence == 0
+        let .Some(.Ok(panel)) = outcome.panel else { fail std.NotFound {} }
+        assert panel.contains("More findings, not listed") && panel.contains("1901")
+    }
+}

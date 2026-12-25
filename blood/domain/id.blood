@@ -1,0 +1,133 @@
+/// Typed identifiers. Each is a distinct type, so a run can't be passed where a finding belongs.
+namespace domain
+
+/// The longest identifier Docket accepts, in bytes.
+pub const MAX_IDENTIFIER_LENGTH: u64 = 128
+
+/// Why text is not an identifier.
+@derive(Copy, Eq, Show)
+pub enum InvalidIdentifier {
+    Empty
+    TooLong
+    /// An identifier holds only ASCII letters, digits, '_', '-', '.' and ':'.
+    ForbiddenCharacter
+}
+
+priv fn is_identifier_byte(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.' || byte == ':'
+}
+
+priv fn identifier_problem(text: str) -> Option<InvalidIdentifier> {
+    if text.is_empty() { return .Some(.Empty) }
+    if text.len() > MAX_IDENTIFIER_LENGTH { return .Some(.TooLong) }
+    for i in 0..text.len() {
+        if !is_identifier_byte(text.byte(i)) { return .Some(.ForbiddenCharacter) }
+    }
+    .None
+}
+
+priv fn is_identifier(text: str) -> bool { match identifier_problem(text) { .None => true, .Some(_) => false } }
+
+/// Text that decoding, too, accepts only when it is an identifier.
+type IdentifierText = str where is_identifier(self)
+
+priv fn checked_identifier(text: str) -> IdentifierText fails { InvalidIdentifier } {
+    if identifier_problem(text) is .Some(problem) { fail problem }
+    IdentifierText(text.clone())
+}
+
+/// One review of one change in one repository, across every push to it.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct ReviewId { priv text: IdentifierText }
+pub fn ReviewId.new(text: str) -> ReviewId fails { InvalidIdentifier } { ReviewId { text: checked_identifier(text)? } }
+pub fn ReviewId.as_str(id: ReviewId) -> view str from { id } { lend(id.text) }
+/// `prefix_` and the start of a digest: the same content gets the same identifier. `prefix` is a
+/// short constant that is itself a valid identifier.
+pub fn ReviewId.from_digest(prefix: str, digest: ContentDigest) -> ReviewId {
+    ReviewId { text: IdentifierText("${prefix}_${digest.prefix(24)}") }
+}
+
+/// One analysis of one snapshot.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct RunId { priv text: IdentifierText }
+pub fn RunId.new(text: str) -> RunId fails { InvalidIdentifier } { RunId { text: checked_identifier(text)? } }
+pub fn RunId.as_str(id: RunId) -> view str from { id } { lend(id.text) }
+/// `prefix_` and the start of a digest: the same content gets the same identifier. `prefix` is a
+/// short constant that is itself a valid identifier.
+pub fn RunId.from_digest(prefix: str, digest: ContentDigest) -> RunId {
+    RunId { text: IdentifierText("${prefix}_${digest.prefix(24)}") }
+}
+
+/// Evidence that Docket has resolved against a snapshot.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct EvidenceId { priv text: IdentifierText }
+pub fn EvidenceId.new(text: str) -> EvidenceId fails { InvalidIdentifier } { EvidenceId { text: checked_identifier(text)? } }
+pub fn EvidenceId.as_str(id: EvidenceId) -> view str from { id } { lend(id.text) }
+/// `prefix_` and the start of a digest: the same content gets the same identifier. `prefix` is a
+/// short constant that is itself a valid identifier.
+pub fn EvidenceId.from_digest(prefix: str, digest: ContentDigest) -> EvidenceId {
+    EvidenceId { text: IdentifierText("${prefix}_${digest.prefix(24)}") }
+}
+
+/// A finding, stable across analysis runs (see [[FindingFingerprint]]).
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct FindingId { priv text: IdentifierText }
+pub fn FindingId.new(text: str) -> FindingId fails { InvalidIdentifier } { FindingId { text: checked_identifier(text)? } }
+pub fn FindingId.as_str(id: FindingId) -> view str from { id } { lend(id.text) }
+/// `prefix_` and the start of a digest: the same content gets the same identifier. `prefix` is a
+/// short constant that is itself a valid identifier.
+pub fn FindingId.from_digest(prefix: str, digest: ContentDigest) -> FindingId {
+    FindingId { text: IdentifierText("${prefix}_${digest.prefix(24)}") }
+}
+
+/// A generated review surface.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct SurfaceId { priv text: IdentifierText }
+pub fn SurfaceId.new(text: str) -> SurfaceId fails { InvalidIdentifier } { SurfaceId { text: checked_identifier(text)? } }
+pub fn SurfaceId.as_str(id: SurfaceId) -> view str from { id } { lend(id.text) }
+/// `prefix_` and the start of a digest: the same content gets the same identifier. `prefix` is a
+/// short constant that is itself a valid identifier.
+pub fn SurfaceId.from_digest(prefix: str, digest: ContentDigest) -> SurfaceId {
+    SurfaceId { text: IdentifierText("${prefix}_${digest.prefix(24)}") }
+}
+
+/// One entry of the append-only decision log.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct DecisionId { priv text: IdentifierText }
+pub fn DecisionId.new(text: str) -> DecisionId fails { InvalidIdentifier } { DecisionId { text: checked_identifier(text)? } }
+pub fn DecisionId.as_str(id: DecisionId) -> view str from { id } { lend(id.text) }
+/// `prefix_` and the start of a digest: the same content gets the same identifier. `prefix` is a
+/// short constant that is itself a valid identifier.
+pub fn DecisionId.from_digest(prefix: str, digest: ContentDigest) -> DecisionId {
+    DecisionId { text: IdentifierText("${prefix}_${digest.prefix(24)}") }
+}
+
+/// One protocol event. A repeated identifier is a duplicate delivery.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct EventId { priv text: IdentifierText }
+pub fn EventId.new(text: str) -> EventId fails { InvalidIdentifier } { EventId { text: checked_identifier(text)? } }
+pub fn EventId.as_str(id: EventId) -> view str from { id } { lend(id.text) }
+/// `prefix_` and the start of a digest: the same content gets the same identifier. `prefix` is a
+/// short constant that is itself a valid identifier.
+pub fn EventId.from_digest(prefix: str, digest: ContentDigest) -> EventId {
+    EventId { text: IdentifierText("${prefix}_${digest.prefix(24)}") }
+}
+
+/// A name a provider gives something within one run. Never trusted as a stable identity.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct ProviderRef { priv text: IdentifierText }
+pub fn ProviderRef.new(text: str) -> ProviderRef fails { InvalidIdentifier } { ProviderRef { text: checked_identifier(text)? } }
+pub fn ProviderRef.as_str(id: ProviderRef) -> view str from { id } { lend(id.text) }
+/// `prefix_` and the start of a digest: the same content gets the same identifier. `prefix` is a
+/// short constant that is itself a valid identifier.
+pub fn ProviderRef.from_digest(prefix: str, digest: ContentDigest) -> ProviderRef {
+    ProviderRef { text: IdentifierText("${prefix}_${digest.prefix(24)}") }
+}

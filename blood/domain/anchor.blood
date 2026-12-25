@@ -1,0 +1,99 @@
+/// Where in a snapshot something is: an exact blob, side and line range, never a path alone.
+namespace domain
+
+/// Milliseconds since the Unix epoch. The caller supplies them, so domain rules stay deterministic.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct UnixMillis { pub value: i64 }
+
+/// Which version of a changed file: before the change, or after it.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Side { Old, New }
+
+pub fn Side.as_str(side: Side) -> str {
+    match side {
+        .Old => "old"
+        .New => "new"
+    }
+}
+
+/// The numbers are not a line range: lines count from 1, and a range can't end before it starts.
+@derive(Copy, Eq, Show)
+pub struct InvalidLineRange {}
+
+/// An inclusive, 1-based range of lines.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct LineRange { priv first: u32, priv last: u32 }
+
+pub fn LineRange.new(first: u32, last: u32) -> LineRange fails { InvalidLineRange } {
+    if first == 0 || last < first { fail InvalidLineRange {} }
+    LineRange { first, last }
+}
+
+pub fn LineRange.start(range: LineRange) -> u32 { range.first }
+pub fn LineRange.end(range: LineRange) -> u32 { range.last }
+
+/// How many lines the range covers, at least one.
+pub fn LineRange.line_count(range: LineRange) -> u64 { range.last.to_u64() - range.first.to_u64() + 1 }
+
+pub fn LineRange.contains(range: LineRange, line: u32) -> bool { range.first <= line && line <= range.last }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+struct RawLineRange { start_line: u32, end_line: u32 }
+
+/// Decoding applies the same rules as [[LineRange.new]].
+impl std.Json for LineRange {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(RawLineRange { start_line: x.first, end_line: x.last }, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let raw: RawLineRange = std.Json.from_json_at(bytes, mut at, depth)?
+        let range = try LineRange.new(raw.start_line, raw.end_line)
+        if range is .Ok(valid) { return valid }
+        fail std.json.Bad { at: start, expected: "LineRange", found: .Open }
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "LineRange", found: .Missing }
+    }
+}
+
+/// How well an anchor matches the source it points at.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum AnchorPrecision {
+    /// The lines exist, and match the quote when one was given.
+    Exact
+    /// The lines exist, but their text differs from what was quoted.
+    Approximate
+}
+
+/// A place in one snapshot, pinned to a blob. The blob's bytes can't change, so neither can what
+/// the anchor points at.
+@derive(Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct CodeAnchor {
+    pub path: RepoPath
+    pub side: Side
+    /// The base commit for [[Side.Old]], the head commit for [[Side.New]].
+    pub commit: ObjectId
+    pub blob: ObjectId
+    pub lines: LineRange
+    pub precision: AnchorPrecision
+}
+
+/// What became of an anchor in a later snapshot of the same review.
+@derive(Copy, Eq, Show)
+pub enum AnchorState {
+    /// The later snapshot has the same blob on the same side, so the anchor still holds.
+    Current
+    /// The file changed. The anchor still describes the older snapshot, and nothing newer.
+    Stale
+    /// The later snapshot has no such file on that side.
+    Unmapped
+}

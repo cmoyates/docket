@@ -1,0 +1,542 @@
+/// What a change does, item by item: the first thing a reviewer sees. It comes from comparing
+/// syntax trees, so it needs no provider.
+///
+/// It stands in front of the diff, so it must not hide anything: every changed line belongs to an
+/// item, and what can't be tied to a function, type or test is an item of its own.
+namespace workspace
+
+/// The most items that are kept. The diff has the rest.
+const MAX_ITEMS: u64 = 300
+/// The most calls that are named for one item.
+const MAX_CALLS: u64 = 6
+const SIDES: [domain.Side; 2] = [.Old, .New]
+
+/// What kind of change an item is, in the order in which they matter to a reviewer.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Section {
+    /// Exported code that has to be used differently.
+    Interface
+    Implementation
+    Removed
+    Added
+    Moved
+    Tests
+    /// What no other section accounts for.
+    Other
+}
+
+pub fn Section.title(section: Section) -> str {
+    match section {
+        .Interface => "Interface changed"
+        .Implementation => "Implementation changed"
+        .Removed => "Removed"
+        .Added => "Added"
+        .Moved => "Moved or renamed"
+        .Tests => "Tests"
+        .Other => "Everything else"
+    }
+}
+
+pub fn Section.explanation(section: Section) -> str {
+    match section {
+        .Interface => "Exported code whose declaration is different. Check who uses it."
+        .Implementation => "Still there, with different code."
+        .Removed => "Gone from the changed files."
+        .Added => "New in the changed files."
+        .Moved => "The same code in another place, or under another name."
+        .Tests => "Added, changed and removed tests. None was run."
+        .Other => "Changes that belong to no function, type or test above. Read them in the diff."
+    }
+}
+
+/// A place in the diff.
+@derive(Eq, Show)
+pub struct Target {
+    pub path: domain.RepoPath
+    pub side: domain.Side
+    /// The cited lines, or `None` for the whole file.
+    pub lines: Option<domain.LineRange>
+}
+
+/// One thing that changed. Its texts come from the change and are not safe to draw as they are.
+@derive(Eq, Show)
+struct Item {
+    section: Section
+    name: str
+    what: str
+    /// What it does differently, as far as names tell.
+    effects: Vec<str>
+    old: Option<Target>
+    new: Option<Target>
+}
+
+/// Where to look: the new version, or the old one if there is no other.
+fn Item.target(item: Item) -> Option<Target> { if item.new.is_some() { item.new.clone() } else { item.old.clone() } }
+
+/// How many lines the item has on `side`, if `lines` of `path` touch it.
+priv fn Item.touches(item: Item, side: domain.Side, path: domain.RepoPath, lines: domain.LineRange) -> Option<u64> {
+    let version = match side {
+        .Old => item.old
+        .New => item.new
+    }
+    let .Some(target) = version else { return .None }
+    if target.path != path { return .None }
+    let .Some(own) = target.lines else { return .Some(std.u64.MAX) }
+    if own.start() <= lines.end() && lines.start() <= own.end() { .Some(own.line_count()) } else { .None }
+}
+
+@derive(Eq, Show)
+pub struct Breakdown {
+    /// In the order of their sections, then of the files and lines.
+    items: Vec<Item>
+    /// How many were left out.
+    hidden: u64
+}
+
+/// The item that `lines` belong to: the smallest that they touch.
+fn Breakdown.item_at(breakdown: Breakdown, side: domain.Side, path: domain.RepoPath, lines: domain.LineRange) -> Option<u64> {
+    let best: Option<u64> = .None
+    let smallest: u64 = 0
+    for i in 0..breakdown.items.len() {
+        let .Some(size) = breakdown.items[i].touches(side, path, lines) else { continue }
+        if best.is_none() || size < smallest {
+            best = .Some(i)
+            smallest = size
+        }
+    }
+    best
+}
+
+/// One version of one file, as a key.
+priv fn file_key(side: domain.Side, path: domain.RepoPath) -> str { "${side.as_str()}:${path.as_str()}" }
+
+/// Where an item goes in the list.
+@derive(Copy)
+priv struct Order { section: Section, file: u64, line: u64, item: u64 }
+
+pub fn Breakdown.new(change: repo.LoadedSnapshot) -> Breakdown needs { semantic.Grammars } {
+    let versions: Vec<semantic.FileVersions> = []
+    let positions: Map<str, u64> = Map.new()
+    for i in 0..change.snapshot.files.len() {
+        let file = change.snapshot.files[i]
+        versions.push(semantic.FileVersions { old: read_version(change, file, .Old), new: read_version(change, file, .New) })
+        for side in SIDES {
+            if file.path(side) is .Some(path) { positions.insert(path.as_str().to_owned(), i) }
+        }
+    }
+    let changes = without_repetition(with_notes(semantic.compare(versions), versions), change)
+    let covered = Covered.new()
+    for symbol_change in changes {
+        covered.add(.Old, symbol_change.old)
+        covered.add(.New, symbol_change.new)
+    }
+    let found: Vec<Item> = []
+    for symbol_change in changes {
+        if item_of_symbol(symbol_change) is .Some(item) { found.push(item) }
+    }
+    for i in 0..versions.len() { found.append_move(other(change, change.snapshot.files[i], versions[i], covered)) }
+    let order: Vec<Order> = []
+    for i in 0..found.len() {
+        let place = Order { section: found[i].section, file: 0, line: 0, item: i }
+        if found[i].target() is .Some(target) {
+            place.file = positions.lookup_str(target.path.as_str()) ?? 0
+            if target.lines is .Some(lines) { place.line = lines.start().to_u64() }
+        }
+        order.push(place)
+    }
+    order.sort_by(|left, right| {
+        if left.section != right.section { return left.section.cmp(right.section) }
+        if left.file != right.file { return left.file.cmp(right.file) }
+        left.line.cmp(right.line)
+    })
+    let hidden = if order.len() > MAX_ITEMS { order.len() - MAX_ITEMS } else { 0 }
+    order.truncate(MAX_ITEMS)
+    let items: Vec<Item> = []
+    for place in order { items.push(found[place.item].clone()) }
+    Breakdown { items: move items, hidden: hidden }
+}
+
+priv fn read_version(change: repo.LoadedSnapshot, file: domain.ChangedFile, side: domain.Side) -> Option<semantic.FileVersion> needs { semantic.Grammars } {
+    let .Some(path) = file.path(side) else { return .None }
+    let .Some(source) = change.source(file, side) else { return .None }
+    semantic.FileVersion.read(path, source)
+}
+
+/// Adds the comments and attributes right above a symbol to its lines. The parser says which lines
+/// hold nothing else, so that code behind a comment is not taken for a part of it.
+priv fn with_notes(move changes: Vec<semantic.SymbolChange>, versions: [semantic.FileVersions]) -> Vec<semantic.SymbolChange> {
+    let old_files: Map<str, u64> = Map.new()
+    let new_files: Map<str, u64> = Map.new()
+    for i in 0..versions.len() {
+        if versions[i].old is .Some(version) { old_files.insert(version.path.as_str().to_owned(), i) }
+        if versions[i].new is .Some(version) { new_files.insert(version.path.as_str().to_owned(), i) }
+    }
+    let extended: Vec<semantic.SymbolChange> = []
+    for change in changes {
+        let wider = change.clone()
+        if change.old is .Some(old) && old_files.lookup_str(old.path.as_str()) is .Some(i) && versions[i].old is .Some(version) {
+            wider.old = .Some(extended_by_notes(old, version.contents.notes))
+        }
+        if change.new is .Some(new) && new_files.lookup_str(new.path.as_str()) is .Some(i) && versions[i].new is .Some(version) {
+            wider.new = .Some(extended_by_notes(new, version.contents.notes))
+        }
+        extended.push(move wider)
+    }
+    extended
+}
+
+priv fn extended_by_notes(place: semantic.Located, notes: Set<u32>) -> semantic.Located {
+    let extended = place.clone()
+    let start = place.symbol.lines.start()
+    while place.symbol.starts_line && start > 1 && notes.contains(start - 1) { start -= 1 }
+    if (try domain.LineRange.new(start, place.symbol.lines.end())) is .Ok(lines) { extended.symbol.lines = lines }
+    extended
+}
+
+/// The name of what a symbol is declared in.
+priv fn container(name: str) -> Option<str> {
+    let dot = (try std.text.rfind(name, ".")).ok()
+    if dot is .Some(position) { .Some(name[0..position].clone()) } else { .None }
+}
+
+priv fn within(inner: domain.LineRange, outer: domain.LineRange) -> bool {
+    outer.start() <= inner.start() && inner.end() <= outer.end()
+}
+
+/// A listed type.
+@derive(Copy)
+priv struct ListedType { kind: semantic.ChangeKind, lines: domain.LineRange }
+
+priv fn version_on(change: semantic.SymbolChange, side: domain.Side) -> Option<semantic.Located> {
+    match side {
+        .Old => change.old.clone()
+        .New => change.new.clone()
+    }
+}
+
+/// Leaves out what another item already says: the members of a new or removed type, and a type in
+/// which only members that are listed changed.
+priv fn without_repetition(changes: [semantic.SymbolChange], loaded: repo.LoadedSnapshot) -> Vec<semantic.SymbolChange> {
+    // Where each listed type is, by name.
+    let types: Map<str, ListedType> = Map.new()
+    for change in changes {
+        for side in SIDES {
+            if version_on(change, side) is .Some(place) && place.symbol.kind == .Type {
+                types.insert("${file_key(side, place.path)}\n${place.symbol.name}", ListedType { kind: change.kind, lines: place.symbol.lines })
+            }
+        }
+    }
+    let members = Covered.new()
+    let repeats: Vec<bool> = []
+    for change in changes {
+        let repeated = false
+        for side in SIDES {
+            let version = version_on(change, side)
+            let .Some(place) = version else { continue }
+            let .Some(outer_name) = container(place.symbol.name) else { continue }
+            let .Some(outer) = types.lookup("${file_key(side, place.path)}\n$outer_name") else { continue }
+            if !within(place.symbol.lines, outer.lines) { continue }
+            if outer.kind == change.kind && change.kind is .Added | .Removed { repeated = true }
+            members.add(side, version)
+        }
+        repeats.push(repeated)
+    }
+    let sources = Sources.index(loaded)
+    let kept: Vec<semantic.SymbolChange> = []
+    for i in 0..changes.len() {
+        if !repeats[i] && !only_members_changed(changes[i], members, sources, loaded) { kept.push(changes[i].clone()) }
+    }
+    kept
+}
+
+/// Finds the text of a file version by its path.
+priv struct Sources { files: Map<str, u64> }
+
+priv fn Sources.index(loaded: repo.LoadedSnapshot) -> Sources {
+    let files: Map<str, u64> = Map.new()
+    for i in 0..loaded.snapshot.files.len() {
+        for side in SIDES {
+            if loaded.snapshot.files[i].path(side) is .Some(path) { files.insert(file_key(side, path), i) }
+        }
+    }
+    Sources { files: move files }
+}
+
+priv fn only_members_changed(change: semantic.SymbolChange, members: Covered, sources: Sources, loaded: repo.LoadedSnapshot) -> bool {
+    if change.kind != .BodyChanged { return false }
+    let .Some(old) = change.old else { return false }
+    let .Some(new) = change.new else { return false }
+    if old.symbol.kind != .Type { return false }
+    let left = leftover(members.rest_of(old, .Old, sources, loaded), members.rest_of(new, .New, sources, loaded))
+    left.is_empty()
+}
+
+priv fn Covered.rest_of(members: Covered, place: semantic.Located, side: domain.Side, sources: Sources, loaded: repo.LoadedSnapshot) -> Vec<Remaining> {
+    let .Some(i) = sources.files.lookup(file_key(side, place.path)) else { return [] }
+    members.rest(side, loaded, loaded.snapshot.files[i], place.symbol.lines)
+}
+
+/// The lines that items account for.
+priv struct Covered {
+    /// Which of the lists each file version has.
+    files: Map<str, u64>
+    ranges: Vec<Vec<domain.LineRange>>
+}
+
+priv fn Covered.new() -> Covered { Covered { files: Map.new(), ranges: [] } }
+
+priv fn Covered.add(mut covered: Covered, side: domain.Side, version: Option<semantic.Located>) {
+    let .Some(place) = version else { return }
+    let key = file_key(side, place.path)
+    let list = covered.files.lookup(key) ?? covered.ranges.len()
+    if list == covered.ranges.len() {
+        covered.files.insert(move key, list)
+        covered.ranges.push([])
+    }
+    // A line that it shares with other code is not accounted for by the symbol alone.
+    let start = place.symbol.lines.start() + if place.symbol.starts_line { 0 } else { 1 }
+    let end = place.symbol.lines.end() - if place.symbol.ends_line { 0 } else { 1 }
+    if (try domain.LineRange.new(start, end)) is .Ok(lines) { covered.ranges[list].push(lines) }
+}
+
+priv fn Covered.has(covered: Covered, file: domain.ChangedFile) -> bool {
+    for side in SIDES {
+        if file.path(side) is .Some(path) && covered.files.contains(file_key(side, path)) { return true }
+    }
+    false
+}
+
+/// A line that no item accounts for, without its line break.
+priv struct Remaining { number: u32, text: Vec<u8> }
+
+priv fn is_blank(text: [u8]) -> bool {
+    for byte in text {
+        if byte != ' ' && byte != '\t' && byte != '\r' && byte != '\n' && byte != 12 { return false }
+    }
+    true
+}
+
+/// The lines of `range` that no item accounts for. Empty lines don't count.
+priv fn Covered.rest(covered: Covered, side: domain.Side, loaded: repo.LoadedSnapshot, file: domain.ChangedFile, range: domain.LineRange) -> Vec<Remaining> {
+    let rest: Vec<Remaining> = []
+    let .Some(source) = loaded.source(file, side) else { return rest }
+    let .Some(path) = file.path(side) else { return rest }
+    let ranges: Vec<domain.LineRange> = []
+    if covered.files.lookup(file_key(side, path)) is .Some(list) {
+        for lines in covered.ranges[list] {
+            if lines.end() >= range.start() && lines.start() <= range.end() { ranges.push(lines) }
+        }
+    }
+    ranges.sort()
+    let next: u64 = 0
+    let number = range.start()
+    while number <= range.end() {
+        while next < ranges.len() && ranges[next].end() < number { next += 1 }
+        if next < ranges.len() && ranges[next].contains(number) {
+            number = ranges[next].end() + 1
+            continue
+        }
+        let .Ok(only) = try domain.LineRange.new(number, number) else { break }
+        // Past the end of the file there is nothing more to account for.
+        let .Some(text) = source.line_bytes(only) else { break }
+        if !text.is_empty() && text[text.len() - 1] == '\n' { text.truncate(text.len() - 1) }
+        if !is_blank(text) { rest.push(Remaining { number: number, text: move text }) }
+        number += 1
+    }
+    rest
+}
+
+/// The lines of each version from the first difference to the last. Neither is there if they read
+/// the same.
+@derive(Copy)
+priv struct Leftover { old: Option<domain.LineRange>, new: Option<domain.LineRange> }
+
+priv fn Leftover.is_empty(left: Leftover) -> bool { left.old.is_none() && left.new.is_none() }
+
+priv fn leftover(old: [Remaining], new: [Remaining]) -> Leftover {
+    let start: u64 = 0
+    while start < old.len() && start < new.len() && old[start].text == new[start].text { start += 1 }
+    let old_end = old.len()
+    let new_end = new.len()
+    while old_end > start && new_end > start && old[old_end - 1].text == new[new_end - 1].text {
+        old_end -= 1
+        new_end -= 1
+    }
+    Leftover { old: span(old, start, old_end), new: span(new, start, new_end) }
+}
+
+priv fn span(lines: [Remaining], start: u64, end: u64) -> Option<domain.LineRange> {
+    if start >= end { return .None }
+    (try domain.LineRange.new(lines[start].number, lines[end - 1].number)).ok()
+}
+
+priv fn target_of(version: Option<semantic.Located>, side: domain.Side) -> Option<Target> {
+    let .Some(place) = version else { return .None }
+    .Some(Target { path: place.path.clone(), side: side, lines: .Some(place.symbol.lines) })
+}
+
+/// `None` can't happen: a change has at least one version.
+priv fn item_of_symbol(change: semantic.SymbolChange) -> Option<Item> {
+    let .Some(symbol) = change.symbol() else { return .None }
+    let exported = symbol.exported
+    if change.old is .Some(old) && old.symbol.exported { exported = true }
+    let section: Section = if symbol.kind == .Test {
+        .Tests
+    } else {
+        match change.kind {
+            .Added => .Added
+            .Removed => .Removed
+            .Moved => if !declared_differently(change) { .Moved } else if exported { .Interface } else { .Implementation }
+            .SignatureChanged | .SignatureAndBodyChanged => if exported { .Interface } else { .Implementation }
+            .BodyChanged => .Implementation
+        }
+    }
+    let kind = match symbol.kind {
+        .Function => "function"
+        .Method => "method"
+        .Type => "type"
+        .Constant => "constant"
+        .Test => "test"
+    }
+    let prefix = if exported { "exported " } else { "" }
+    .Some(Item {
+        section: section
+        name: symbol.name.clone()
+        what: "$prefix$kind · ${change.kind.as_str()}"
+        effects: effects(change)
+        old: target_of(change.old, .Old)
+        new: target_of(change.new, .New)
+    })
+}
+
+/// Whether more than its name and place is different about a symbol that moved.
+priv fn declared_differently(change: semantic.SymbolChange) -> bool {
+    let .Some(old) = change.old else { return false }
+    let .Some(new) = change.new else { return false }
+    old.symbol.declaration != new.symbol.declaration || old.symbol.exported != new.symbol.exported
+}
+
+/// How the two versions of a symbol differ, as far as names tell.
+priv fn effects(change: semantic.SymbolChange) -> Vec<str> {
+    let effects: Vec<str> = []
+    let .Some(old) = change.old else { return effects }
+    let .Some(new) = change.new else { return effects }
+    if change.kind == .Moved {
+        if old.symbol.name != new.symbol.name { effects.push("Was called ${old.symbol.name}") }
+        if old.path != new.path { effects.push("Was in ${old.path.as_str()}") }
+        if old.symbol.declaration != new.symbol.declaration { effects.push("Its declaration is different too") }
+    }
+    if !old.symbol.exported && new.symbol.exported { effects.push("Is now exported") }
+    if old.symbol.exported && !new.symbol.exported { effects.push("Is no longer exported") }
+    if new_calls(new.symbol, old.symbol) is .Some(names) { effects.push("No longer calls $names") }
+    if new_calls(old.symbol, new.symbol) is .Some(names) { effects.push("Now calls $names") }
+    effects
+}
+
+/// What `later` calls and `earlier` doesn't.
+priv fn new_calls(earlier: semantic.Symbol, later: semantic.Symbol) -> Option<str> {
+    let known: Set<str> = Set.new()
+    for call in earlier.calls { known.insert(call.name.clone()) }
+    let names: Vec<str> = []
+    for call in later.calls {
+        // One more than is shown, to know that there are others.
+        if names.len() <= MAX_CALLS && !known.contains(call.name) && !names.contains(call.name) { names.push(call.name.clone()) }
+    }
+    if names.is_empty() { return .None }
+    let more = if names.len() > MAX_CALLS { " and others" } else { "" }
+    names.truncate(MAX_CALLS)
+    .Some("${std.text.join(names, ", ")}$more")
+}
+
+priv fn is_unread(file: domain.ChangedFile, versions: semantic.FileVersions) -> bool {
+    (file.old_path.is_some() && versions.old.is_none()) || (file.new_path.is_some() && versions.new.is_none())
+}
+
+priv fn is_in_known_language(file: domain.ChangedFile) -> bool {
+    for side in SIDES {
+        if file.path(side) is .Some(path) && semantic.Language.of(path).is_none() { return false }
+    }
+    true
+}
+
+priv fn has_errors(version: Option<semantic.FileVersion>) -> bool {
+    if version is .Some(read) { read.contents.has_errors } else { false }
+}
+
+priv fn target_in(file: domain.ChangedFile, side: domain.Side, lines: Option<domain.LineRange>) -> Option<Target> {
+    let .Some(path) = file.path(side) else { return .None }
+    .Some(Target { path: move path, side: side, lines: lines })
+}
+
+/// What changed in a file beyond its symbols, if anything did.
+priv fn other(change: repo.LoadedSnapshot, file: domain.ChangedFile, versions: semantic.FileVersions, covered: Covered) -> Vec<Item> {
+    let notes: Vec<str> = []
+    let old_name = if file.old_path is .Some(path) { path.as_str().to_owned() } else { "" }
+    match file.status {
+        .Renamed => notes.push("renamed from $old_name")
+        .Copied => notes.push("copied from $old_name")
+        .TypeChanged => notes.push("became another kind of file")
+        _ => {}
+    }
+    let edited = file.additions > 0 || file.deletions > 0
+    let places: Vec<Leftover> = []
+    if file.binary {
+        notes.push("binary file")
+    } else if edited && is_unread(file, versions) {
+        notes.push(if is_in_known_language(file) { "could not be read as code" } else { "not a language that Docket breaks down" })
+    } else if edited {
+        if has_errors(versions.old) || has_errors(versions.new) { notes.push("parts could not be parsed, so items may be missing") }
+        if file.whitespace_only {
+            notes.push("whitespace only")
+        } else {
+            places = uncovered(change, file, covered)
+            if places.is_empty() && !covered.has(file) { notes.push("a change that Docket can't describe") }
+        }
+    } else if notes.is_empty() {
+        notes.push(match file.status {
+            .Added => "new, without any lines"
+            .Deleted => "deleted, had no lines"
+            _ => "no line changed"
+        })
+    }
+    let items: Vec<Item> = []
+    if !notes.is_empty() {
+        items.push(Item {
+            section: .Other
+            name: file.display_path()
+            what: std.text.join(notes, " · ")
+            effects: []
+            old: target_in(file, .Old, .None)
+            new: target_in(file, .New, .None)
+        })
+    }
+    for place in places {
+        items.push(Item {
+            section: .Other
+            name: file.display_path()
+            what: "imports, comments or other lines outside the items above"
+            effects: []
+            old: if place.old.is_some() { target_in(file, .Old, place.old) } else { .None }
+            new: if place.new.is_some() { target_in(file, .New, place.new) } else { .None }
+        })
+    }
+    items
+}
+
+/// Every place in a file where lines changed that no item accounts for.
+priv fn uncovered(change: repo.LoadedSnapshot, file: domain.ChangedFile, covered: Covered) -> Vec<Leftover> {
+    let places: Vec<Leftover> = []
+    for hunk in file.hunks {
+        let old = covered.rest_in(change, file, .Old, hunk.old_start, hunk.old_count)
+        let new = covered.rest_in(change, file, .New, hunk.new_start, hunk.new_count)
+        let place = leftover(old, new)
+        if !place.is_empty() { places.push(place) }
+    }
+    places
+}
+
+priv fn Covered.rest_in(covered: Covered, change: repo.LoadedSnapshot, file: domain.ChangedFile, side: domain.Side, start: u32, count: u32) -> Vec<Remaining> {
+    if count == 0 { return [] }
+    let .Ok(lines) = try domain.LineRange.new(start, start + count - 1) else { return [] }
+    covered.rest(side, change, file, lines)
+}

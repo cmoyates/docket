@@ -1,0 +1,55 @@
+/// The list of reviews.
+namespace desktop
+
+priv fn confirm_delete(ink: Ink, mut v: ui.View<Msg>, title: str) {
+    let ground = v.style(ui.Style { bg: .Some(ink.look.tint(ink.look.warning, 0.13)), pad: ui.Insets.xy(28.0, 14.0) })
+    v.row("confirm-delete", ui.Box { gap: 12.0, align: .Center, style: ground }) { mut v =>
+        paragraph(mut v, "question", "Delete “$title” with its findings, decisions and history from this machine?", ink.body)
+        button(ink, mut v, "keep", "Keep", .Plain, .Run(.KeepReview))
+        button(ink, mut v, "delete", "Delete", .Danger, .Run(.ConfirmDelete))
+    }
+}
+
+priv fn review_row(ink: Ink, mut v: ui.View<Msg>, review: workspace.InboxRow) {
+    let shape = v.style(ui.Style {
+        bg: .Some(if review.selected { ink.look.selected } else { ui.Color.clear() }), hover_bg: .Some(ink.look.hover)
+        radius: 8.0, pad: ui.Insets.xy(18.0, 14.0)
+    })
+    v.row("review-${review.id.as_str()}", ui.Box { gap: 18.0, align: .Center, style: shape }) { mut v =>
+        presses(mut v, .Run(.OpenReview(review.id.clone())))
+        selectable(mut v, review.selected)
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            line(mut v, "title", review.title, ink.name)
+            line(mut v, "detail", "${review.repository} · ${review.detail}", ink.detail)
+        }
+        v.text("status", review.status, ink.detail)
+    }
+}
+
+fn draw_inbox(ink: Ink, mut v: ui.View<Msg>, inbox: workspace.InboxScreen, status: Option<str>) {
+    let bar = v.style(ui.Style { bg: .Some(ink.look.panel), pad: header_insets(28.0) })
+    let inside = v.style(ui.Style { pad: ui.Insets.xy(28.0, 20.0) })
+    v.row("header", ui.Box { h: .Fixed(HEADER_HEIGHT), align: .Center, style: bar }) { mut v =>
+        v.text("title", "Reviews", ink.title)
+        v.describe_heading()
+        v.space()
+        button(ink, mut v, "open-demo", "Open the demo review", .Primary, .Run(.OpenDemo))
+    }
+    if inbox.notice is .Some(problem) { notice(ink, mut v, problem) }
+    if inbox.deleting is .Some(title) { confirm_delete(ink, mut v, title) }
+    if inbox.damaged > 0 {
+        v.row("damaged", ui.Box { style: inside }) { mut v =>
+            v.text("words", "${inbox.damaged} reviews can't be read and are not listed.", ink.detail)
+        }
+    }
+    if inbox.reviews.is_empty() {
+        centered(ink, mut v, "empty", "No reviews yet", "Open the demo review, or start Docket with --repository and --head.")
+    } else {
+        v.scroll("reviews", ui.Box { h: .Fill }) { mut v =>
+            v.col("content", ui.Box { gap: 6.0, style: inside }) { mut v =>
+                for review in inbox.reviews { review_row(ink, mut v, review) }
+            }
+        }
+    }
+    key_hints(ink, mut v, "j/k select · Return open · d demo · x delete · q queue · ⌘K commands", status)
+}

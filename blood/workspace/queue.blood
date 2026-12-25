@@ -1,0 +1,141 @@
+/// The decision queue: every review, by what it needs from the reviewer.
+namespace workspace
+
+/// Everything the queue shows.
+@derive(Eq, Show)
+pub struct Queue {
+    /// The sections that have reviews.
+    pub sections: Vec<QueueGroup>
+    /// How many findings wait for a decision, in all reviews that aren't completed.
+    pub undecided: u64
+}
+
+@derive(Eq, Show)
+pub struct QueueGroup { pub section: QueueSection, pub rows: Vec<QueueRow> }
+
+@derive(Copy, Eq, Ord, Show)
+pub enum QueueSection {
+    /// Findings wait for a decision.
+    ToDecide
+    /// Nothing does, or not yet.
+    InProgress
+    Completed
+}
+
+pub fn QueueSection.label(section: QueueSection) -> str {
+    match section {
+        .ToDecide => "To decide"
+        .InProgress => "In progress"
+        .Completed => "Completed"
+    }
+}
+
+priv fn section_of(summary: store.ReviewSummary) -> QueueSection {
+    if summary.review.status == .Complete { return .Completed }
+    if summary.undecided_findings.is_empty() { .InProgress } else { .ToDecide }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SeverityCount { pub severity: domain.Severity, pub count: u64 }
+
+/// One review.
+@derive(Eq, Show)
+pub struct QueueRow {
+    pub id: domain.ReviewId
+    pub repository: str
+    pub title: str
+    /// How long ago something happened to it, or its status when that is unusual for a review with
+    /// findings to decide.
+    pub aside: str
+    /// How many findings of each severity wait for a decision, the most severe first.
+    pub undecided: Vec<SeverityCount>
+    /// Where the review stands, when no finding waits.
+    pub note: Option<str>
+    /// It is the open one.
+    pub current: bool
+}
+
+/// Every review, in the order of the queue.
+pub fn Queue.rows(queue: Queue) -> Vec<QueueRow> {
+    let rows: Vec<QueueRow> = []
+    for group in queue.sections {
+        for row in group.rows { rows.push(row.clone()) }
+    }
+    rows
+}
+
+/// In each section the newest review comes first. A decision doesn't change that order, so nothing
+/// moves under the reviewer's pointer until a review changes section.
+fn Queue.new(summaries: [store.ReviewSummary], current: Option<domain.ReviewId>, now: domain.UnixMillis) -> Queue {
+    let order: Vec<u64> = []
+    for i in 0..summaries.len() { order.push(i) }
+    order.sort_by(|a, b| {
+        let one = summaries[a]
+        let other = summaries[b]
+        if section_of(one) != section_of(other) { return section_of(one).cmp(section_of(other)) }
+        if one.review.created_at != other.review.created_at { return other.review.created_at.value.cmp(one.review.created_at.value) }
+        one.review.id.as_str().cmp(other.review.id.as_str())
+    })
+    let queue = Queue { sections: [], undecided: 0 }
+    for i in order {
+        let section = section_of(summaries[i])
+        if section == .ToDecide { queue.undecided += summaries[i].undecided_findings.len() }
+        if queue.sections.is_empty() || queue.sections[queue.sections.len() - 1].section != section {
+            queue.sections.push(QueueGroup { section: section, rows: [] })
+        }
+        queue.sections[queue.sections.len() - 1].rows.push(row_of(summaries[i], section, current, now))
+    }
+    queue
+}
+
+priv fn row_of(summary: store.ReviewSummary, section: QueueSection, current: Option<domain.ReviewId>, now: domain.UnixMillis) -> QueueRow {
+    let status = summary.review.status
+    let usual = status is .ReadyForReview | .Reviewing | .Complete
+    let aside = if section == .ToDecide && !usual { status_label(status) } else { age(summary.review.updated_at, now) }
+    let note: Option<str> = .None
+    if section == .InProgress { note = .Some(if usual { "Nothing left to decide" } else { status_label(status) }) }
+    let undecided: Vec<SeverityCount> = []
+    if section == .ToDecide {
+        for severity in summary.undecided_findings {
+            if undecided.is_empty() || undecided[undecided.len() - 1].severity != severity {
+                undecided.push(SeverityCount { severity: severity, count: 0 })
+            }
+            undecided[undecided.len() - 1].count += 1
+        }
+    }
+    let is_current = false
+    if current is .Some(id) { is_current = id == summary.review.id }
+    QueueRow {
+        id: summary.review.id.clone()
+        repository: shown(summary.repository_name)
+        title: shown(summary.review.title.as_str())
+        aside: move aside
+        undecided: move undecided
+        note: move note
+        current: is_current
+    }
+}
+
+/// The time from `before` to `now`, in its largest unit.
+fn age(before: domain.UnixMillis, now: domain.UnixMillis) -> str {
+    let minutes = (now.value - before.value) / 60_000
+    if minutes < 1 { return "now" }
+    if minutes < 60 { return "${minutes}m" }
+    if minutes < 1_440 { return "${minutes / 60}h" }
+    "${minutes / 1_440}d"
+}
+
+/// The decision queue, with the open review as it is now.
+pub fn Model.queue(model: Model) -> Queue {
+    let summaries: Vec<store.ReviewSummary> = []
+    let current: Option<domain.ReviewId> = .None
+    if model.workspace.current() is .Some(open) {
+        summaries.push(open.summary())
+        current = .Some(open.review.id.clone())
+    }
+    for summary in model.reviews {
+        if current is .Some(id) && id == summary.review.id { continue }
+        summaries.push(summary.clone())
+    }
+    Queue.new(summaries, current, model.now)
+}

@@ -1,0 +1,5 @@
+/// Synthetic repositories with fixed commit IDs, for tests and for the offline demo review.
+Package {
+    name: "fixtures"
+    caps: [.Fs, .Process, .Env]
+}
