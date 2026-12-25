@@ -1,8 +1,9 @@
 import { Effect, Layer, Logger, Redacted, Schema, Stream } from "effect";
 
 import { noCache, openAnswerCache } from "./answer-cache.ts";
+import { accessToken, accountPath } from "./chatgpt-account.ts";
 import { layerCloudProvider } from "./cloud-provider.ts";
-import type { Company } from "./cloud-provider.ts";
+import type { Access } from "./cloud-provider.ts";
 import { layerMockProvider, MockFault } from "./mock-provider.ts";
 import { rejected } from "./model-review.ts";
 import { runSession } from "./session.ts";
@@ -25,16 +26,27 @@ const write = (message: unknown) =>
 /** Where each company's key is. Docket passes on the chosen one's only. */
 const KEY_NAMES = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY" } as const;
 
+/** The secret to ask with: the environment's key, or the token of `just sign-in`. */
+const secretFor = (access: Access) => {
+  if (access === "chatgpt") {
+    return Effect.succeed(accessToken(accountPath()));
+  }
+  const key = process.env[KEY_NAMES[access]] ?? "";
+  return key === ""
+    ? Effect.fail(rejected(`${access} needs ${KEY_NAMES[access]}`))
+    : Effect.succeed(Effect.succeed(Redacted.make(key)));
+};
+
 const cloudProvider = Effect.fnUntraced(function* (
-  company: Company,
+  access: Access,
   [model, cachePath]: readonly string[],
 ) {
-  const key = process.env[KEY_NAMES[company]] ?? "";
-  if (model === undefined || key === "") {
-    return yield* rejected(`${company} needs a model and ${KEY_NAMES[company]}`);
+  if (model === undefined) {
+    return yield* rejected(`${access} needs a model`);
   }
+  const secret = yield* secretFor(access);
   const cache = cachePath === undefined ? noCache : yield* openAnswerCache(cachePath);
-  return layerCloudProvider({ apiKey: Redacted.make(key), cache, company, model });
+  return layerCloudProvider({ access, cache, model, secret });
 });
 
 const mockProvider = (fault: string) =>
@@ -46,7 +58,8 @@ const mockProvider = (fault: string) =>
 const chosenProvider = ([mode = "none", ...rest]: readonly string[]) => {
   switch (mode) {
     case "anthropic":
-    case "openai": {
+    case "openai":
+    case "chatgpt": {
       return cloudProvider(mode, rest);
     }
     default: {

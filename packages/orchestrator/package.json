@@ -6,13 +6,15 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/main.ts"
+    ".": "./src/main.ts",
+    "./account": "./src/account.ts"
   },
   "dependencies": {
     "@docket/contracts": "workspace:*",
     "@effect/ai-anthropic": "4.2.1",
     "@effect/ai-openai": "4.2.1",
-    "effect": "4.2.1"
+    "effect": "4.2.1",
+    "jose": "6.3.1"
   },
   "devDependencies": {
     "@effect/vitest": "4.2.1"
