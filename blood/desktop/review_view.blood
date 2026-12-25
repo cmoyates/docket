@@ -57,7 +57,30 @@ priv fn draw_files(ink: Ink, mut v: ui.View<Msg>, files: Vec<workspace.FileRow>)
     }
 }
 
+priv fn draw_remark(ink: Ink, mut v: ui.View<Msg>, position: u64, remark: workspace.RemarkView) {
+    let shape = v.style(ui.Style {
+        bg: .Some(ink.look.card), radius: 8.0, border_w: 1.0, border: .Some(ink.look.line), pad: ui.Insets.all(12.0)
+    })
+    v.col("remark-$position", ui.Box { gap: 6.0, style: shape }) { mut v =>
+        paragraph(mut v, "heading", remark.heading, ink.detail)
+        if remark.place is .Some(place) { paragraph(mut v, "place", place, ink.small_code) }
+        if !remark.body.is_empty() { paragraph(mut v, "body", remark.body, ink.body) }
+    }
+}
+
+priv fn draw_pull_request(ink: Ink, mut v: ui.View<Msg>, pull_request: workspace.PullRequestView) {
+    v.col("pull-request", ui.Box { gap: 12.0 }) { mut v =>
+        paragraph(mut v, "title", pull_request.title, ink.title)
+        v.describe_heading()
+        paragraph(mut v, "facts", pull_request.facts, ink.detail)
+        v.row("actions", ui.Box {}) { mut v => button(ink, mut v, "check", "Check GitHub for changes", .Quiet, .Run(.CheckForUpdates)) }
+        if !pull_request.body.is_empty() { paragraph(mut v, "body", pull_request.body, ink.body) }
+        for i in 0..pull_request.remarks.len() { draw_remark(ink, mut v, i, pull_request.remarks[i]) }
+    }
+}
+
 priv fn draw_summary(ink: Ink, mut v: ui.View<Msg>, review: workspace.ReviewScreen) {
+    if review.pull_request is .Some(pull_request) { draw_pull_request(ink, mut v, pull_request) }
     heading(ink, mut v, "title", "Facts about this change")
     for i in 0..review.summary.len() { paragraph(mut v, "fact-$i", review.summary[i], ink.body) }
 }
@@ -193,6 +216,7 @@ const DIFF_HINTS: str = "⌘K commands · Esc breakdown · j/k finding · ⌘C c
 fn draw_review(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.ReviewScreen) {
     draw_header(app, ink, mut v, review)
     if review.notice is .Some(problem) { notice(ink, mut v, problem) }
+    if review.downloading is .Some(label) { draw_download(ink, mut v, label) }
     let warning = v.style(ui.Style { bg: .Some(ink.look.tint(ink.look.warning, 0.13)), pad: ui.Insets.xy(24.0, 10.0) })
     for i in 0..review.warnings.len() {
         v.row("warning-$i", ui.Box { style: warning }) { mut v => paragraph(mut v, "words", review.warnings[i], ink.body) }

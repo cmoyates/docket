@@ -56,6 +56,13 @@ test "a change needs a repository and a head" {
     assert parse(["--demo"])?.first is .Some(.Demo)
 }
 
+test "a pull request is named by its address" {
+    let options = parse(["--pull-request", "https://github.com/octo/repo/pull/12"])?
+    assert options.first is .Some(.PullRequest(name)) && name.label() == "octo/repo#12"
+    let refused = InvalidOptions.InvalidValue { option: "--pull-request", value: "octo/repo" }
+    assert problem_with(["--pull-request", "octo/repo"]) == .Some(refused)
+}
+
 test "mistakes in the command line are named" {
     assert problem_with(["--demmo"]) == Option<InvalidOptions>.Some(.Unknown("--demmo"))
     assert problem_with(["--theme"]) == Option<InvalidOptions>.Some(.MissingValue("--theme"))

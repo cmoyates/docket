@@ -1,0 +1,355 @@
+/// One pull request on its way to this computer: its description and conversation through `gh`, and
+/// then its commits through `git`, into a repository that Docket keeps. Nothing here waits, so that
+/// the window stays alive: [[Download.poll]] takes what has arrived.
+namespace github
+
+/// The most Docket reads from one answer, in bytes.
+const MAX_ANSWER_BYTES: u64 = 16_777_216
+/// How long one question to GitHub may take, in milliseconds.
+const QUESTION_LIMIT: i64 = 60_000
+/// How long the commits may take, in milliseconds. The first time, it is the whole repository.
+const COMMITS_LIMIT: i64 = 1_800_000
+
+/// The pull request couldn't be downloaded. The messages hold no names.
+@derive(Copy, Eq, Show)
+pub enum DownloadError {
+    NoGh
+    SignedOut
+    NotFound
+    TooManyRequests
+    Unreachable
+    TooMuch
+    TimedOut
+    Unexpected
+    NoCommits
+    Folder
+}
+
+pub fn DownloadError.message(error: DownloadError) -> str {
+    match error {
+        .NoGh => "Docket reads pull requests with GitHub's command line tool, gh, which could not be run"
+        .SignedOut => "gh is not signed in to GitHub. Run `gh auth login` in a terminal"
+        .NotFound => "GitHub has no such pull request, or your account can't see it"
+        .TooManyRequests => "GitHub refused the request. You may lack access, or have asked too often"
+        .Unreachable => "GitHub could not be reached"
+        .TooMuch => "the pull request's conversation is larger than Docket reads"
+        .TimedOut => "GitHub took too long to answer"
+        .Unexpected => "GitHub answered in a form Docket doesn't understand"
+        .NoCommits => "the pull request's commits could not be downloaded"
+        .Folder => "the folder for downloaded repositories can't be used"
+    }
+}
+
+/// Where pull requests come from.
+@derive(Eq, Show)
+pub struct Source {
+    /// GitHub's command line tool.
+    pub gh: str
+    /// What comes before `owner/repository.git` in a repository's address.
+    pub address: str
+}
+
+/// github.com, as the account that `gh` is signed in to.
+pub fn Source.github() -> Source { Source { gh: "gh", address: "https://github.com/" } }
+
+/// The repository on this computer that holds the pull request's commits.
+pub fn repository_path(folder: str, name: domain.PullRequestName) -> str { "$folder/repositories/${name.repository()}.git" }
+
+/// The names of the pull request's commits in that repository.
+pub fn base_ref(name: domain.PullRequestName) -> str { "refs/docket/pull/${name.number()}/base" }
+pub fn head_ref(name: domain.PullRequestName) -> str { "refs/docket/pull/${name.number()}/head" }
+
+@derive(Copy, Eq)
+priv enum Step { Details, Comments, Reviews, LineComments, Repository, Commits }
+
+/// What GitHub says about the pull request itself, in the form that [[DETAILS]] gives it.
+@derive(std.Json)
+priv struct Details {
+    title: str
+    body: str
+    author: str
+    state: str
+    base_name: str
+    base_commit: str
+    head_name: str
+    head_commit: str
+}
+
+// `gh` picks these fields, so that nothing else of GitHub's answer has to be understood. An account
+// that was deleted has no name.
+const DETAILS: str = "{title, body: (.body // \"\"), author: (.user.login // \"ghost\"), state: (if .merged then \"merged\" elif .state == \"closed\" then \"closed\" elif .draft then \"draft\" else \"open\" end), base_name: .base.ref, base_commit: .base.sha, head_name: (.head.label // .head.ref), head_commit: .head.sha}"
+const COMMENTS: str = ".[] | {kind: \"comment\", author: (.user.login // \"ghost\"), place: \"\", body: (.body // \"\"), written_at: (.created_at // \"\")}"
+// A review without a verdict or words only holds line comments, which are asked for next.
+const REVIEWS: str = ".[] | select((.body // \"\") != \"\" or (.state != \"COMMENTED\" and .state != \"PENDING\")) | {kind: (.state | ascii_downcase | gsub(\"_\"; \" \")), author: (.user.login // \"ghost\"), place: \"\", body: (.body // \"\"), written_at: (.submitted_at // \"\")}"
+const LINE_COMMENTS: str = ".[] | {kind: \"comment\", author: (.user.login // \"ghost\"), place: (.path + (if (.line // .original_line) then \":\" + ((.line // .original_line) | tostring) else \"\" end)), body: (.body // \"\"), written_at: (.created_at // \"\")}"
+
+/// What a refusal looks like.
+@derive(std.Json)
+priv struct Refusal { status: str }
+
+/// A download in progress. [[Download.close]] ends it.
+pub linear struct Download {
+    priv source: Source
+    priv folder: str
+    priv name: domain.PullRequestName
+    priv step: Step
+    /// The program that is running. None or one.
+    priv running: Vec<std.sys.IoChild>
+    priv output: Vec<u8>
+    priv deadline: i64
+    priv details: Option<Details>
+    priv remarks: Vec<domain.Remark>
+}
+
+/// What came of asking again.
+pub enum Arrival {
+    /// Nothing yet.
+    Waiting
+    /// Everything is on this computer.
+    Complete(domain.PullRequest)
+    Failed(DownloadError)
+}
+
+/// The environment of `gh` and `git`. Inherited `GIT_*` variables would redirect a command, and no
+/// other secrets are any of their business.
+priv fn environment(names: [str]) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for name in ["PATH", "HOME", "TMPDIR", "XDG_CONFIG_HOME", "DEVELOPER_DIR"] {
+        if std.sys.Env.var(name) is .Some(value) { entries.push("$name=$value") }
+    }
+    // Where gh keeps its account, or the account itself.
+    for name in ["GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+        if std.sys.Env.var(name) is .Some(value) { entries.push("$name=$value") }
+    }
+    for entry in names { entries.push(entry.clone()) }
+    entries
+}
+
+/// Starts downloading `name` into `folder`, Docket's data folder.
+pub fn Download.start(source: Source, folder: str, name: domain.PullRequestName, now: domain.UnixMillis) -> Download
+    needs { std.sys.Process, std.sys.Env }
+    fails { DownloadError } {
+    let download = Download {
+        source: source.clone()
+        folder: folder.clone()
+        name: name.clone()
+        step: .Details
+        running: Vec.new_linear<std.sys.IoChild>()
+        output: []
+        deadline: 0
+        details: .None
+        remarks: []
+    }
+    if (try download.begin(now)) is .Err(error) {
+        download.close()
+        fail error
+    }
+    download
+}
+
+pub fn Download.name(download: Download) -> domain.PullRequestName { download.name.clone() }
+
+/// Stops the download. What already arrived is kept, but no review sees it.
+pub fn Download.close(move download: Download) needs { std.sys.Process } {
+    let Download { running, .. } = move download
+    running.drain_with(|move child| child.abort())
+}
+
+priv fn Download.run(mut download: Download, move command: std.sys.Command, limit: i64, now: domain.UnixMillis)
+    needs { std.sys.Process }
+    fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    // So that what the program started ends with it.
+    options.own_group = true
+    options.stderr = .Null
+    let child = std.sys.spawn_io(command, options)?
+    child.close_stdin()
+    download.output.clear()
+    download.deadline = now.value + limit
+    download.running.push_linear(move child)
+}
+
+priv fn Download.ask(mut download: Download, path: str, fields: str, now: domain.UnixMillis)
+    needs { std.sys.Process, std.sys.Env }
+    fails { DownloadError } {
+    let command = std.sys.command(download.source.gh)
+    command.args = [
+        "api", "--method", "GET", "--hostname", "github.com", "--paginate", "--jq", fields.clone(),
+        "repos/${download.name.repository()}/$path",
+    ]
+    command.env = .Some(environment(["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1"]))
+    if (try download.run(move command, QUESTION_LIMIT, now)).is_err() { fail .NoGh }
+}
+
+/// `git` for the repository on this computer. The reviewer's settings don't apply, because they
+/// could send the request elsewhere, and neither do hooks.
+priv fn Download.git(mut download: Download, arguments: [str], limit: i64, now: domain.UnixMillis)
+    needs { std.sys.Process, std.sys.Env }
+    fails { DownloadError } {
+    let command = std.sys.command("git")
+    command.args = arguments.to_vec()
+    command.env = .Some(environment(["LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"]))
+    if (try download.run(move command, limit, now)).is_err() { fail .NoCommits }
+}
+
+/// Starts the program for the current step.
+priv fn Download.begin(mut download: Download, now: domain.UnixMillis)
+    needs { std.sys.Process, std.sys.Env }
+    fails { DownloadError } {
+    let number = download.name.number()
+    let path = repository_path(download.folder, download.name)
+    match download.step {
+        .Details => download.ask("pulls/$number", DETAILS, now)?
+        .Comments => download.ask("issues/$number/comments?per_page=100", COMMENTS, now)?
+        .Reviews => download.ask("pulls/$number/reviews?per_page=100", REVIEWS, now)?
+        .LineComments => download.ask("pulls/$number/comments?per_page=100", LINE_COMMENTS, now)?
+        .Repository => download.git(["init", "--quiet", "--bare", "--template=", path], QUESTION_LIMIT, now)?
+        .Commits => {
+            let .Some(details) = download.details else { fail .Unexpected }
+            let protocol = if download.source.address.starts_with("https://") { "https" } else { "file" }
+            download.git([
+                "--git-dir", path,
+                "-c", "core.hooksPath=/dev/null",
+                // The older versions that decisions were made on are no longer part of any branch.
+                "-c", "gc.auto=0",
+                "-c", "maintenance.auto=false",
+                "-c", "protocol.allow=never",
+                "-c", "protocol.$protocol.allow=always",
+                "-c", "credential.helper=!gh auth git-credential",
+                "fetch", "--quiet", "--atomic", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--end-of-options",
+                "${download.source.address}${download.name.repository()}.git",
+                "+${details.base_commit}:${base_ref(download.name)}",
+                "+${details.head_commit}:${head_ref(download.name)}",
+            ], COMMITS_LIMIT, now)?
+        }
+    }
+}
+
+/// What went wrong when a program ended with `code`.
+priv fn Download.failure(download: Download, code: std.sys.Exit) -> DownloadError {
+    if download.step == .Repository { return .Folder }
+    if download.step == .Commits { return .NoCommits }
+    // gh has a code of its own for this.
+    if code == .Code(4) { return .SignedOut }
+    // It prints GitHub's refusal, and nothing if it got no answer.
+    let .Ok(refusal) = try std.json.decode_bytes<Refusal>(download.output) else { return .Unreachable }
+    match refusal.status {
+        "401" => .SignedOut
+        "404" => .NotFound
+        "403" | "429" => .TooManyRequests
+        _ => .Unreachable
+    }
+}
+
+/// Reads one object on each line.
+priv fn remarks_in(output: [u8]) -> Vec<domain.Remark> fails { DownloadError } {
+    let found: Vec<domain.Remark> = []
+    let start: u64 = 0
+    for i in 0..output.len() + 1 {
+        if i < output.len() && output[i] != '\n' { continue }
+        if i > start {
+            let .Ok(remark) = try std.json.decode_bytes<domain.Remark>(output[start..i]) else { fail .Unexpected }
+            found.push(move remark)
+        }
+        start = i + 1
+    }
+    found
+}
+
+/// Takes in the answer of a program that worked. Returns whether that was the last step.
+priv fn Download.take_in(mut download: Download) -> bool fails { DownloadError } {
+    match download.step {
+        .Details => {
+            let .Ok(details) = try std.json.decode_bytes<Details>(download.output) else { fail .Unexpected }
+            // They become part of a command.
+            if (try domain.ObjectId.new(details.base_commit)).is_err() || (try domain.ObjectId.new(details.head_commit)).is_err() {
+                fail .Unexpected
+            }
+            download.details = .Some(move details)
+            download.step = .Comments
+        }
+        .Comments => {
+            download.remarks.append_move(remarks_in(download.output)?)
+            download.step = .Reviews
+        }
+        .Reviews => {
+            download.remarks.append_move(remarks_in(download.output)?)
+            download.step = .LineComments
+        }
+        .LineComments => {
+            download.remarks.append_move(remarks_in(download.output)?)
+            // GitHub writes every time in the same form, which sorts by itself.
+            download.remarks.sort_by(|a, b| a.written_at.cmp(b.written_at))
+            download.step = .Repository
+        }
+        .Repository => download.step = .Commits
+        .Commits => return true
+    }
+    false
+}
+
+priv fn Download.result(download: Download, now: domain.UnixMillis) -> domain.PullRequest fails { DownloadError } {
+    let .Some(details) = download.details else { fail .Unexpected }
+    let .Ok(base_commit) = try domain.ObjectId.new(details.base_commit) else { fail .Unexpected }
+    let .Ok(head_commit) = try domain.ObjectId.new(details.head_commit) else { fail .Unexpected }
+    domain.PullRequest {
+        name: download.name.clone()
+        title: details.title.clone()
+        body: details.body.clone()
+        author: details.author.clone()
+        state: details.state.clone()
+        base_name: details.base_name.clone()
+        base_commit: move base_commit
+        head_name: details.head_name.clone()
+        head_commit: move head_commit
+        remarks: download.remarks.clone()
+        fetched_at: now
+    }
+}
+
+/// Takes in what the program has written. Returns how it ended, if it has.
+priv fn Download.listen(mut download: Download, now: domain.UnixMillis) -> Option<std.sys.Exit>
+    needs { std.sys.Process }
+    fails { DownloadError } {
+    let at_end = false
+    while !at_end {
+        let chunk = std.bytes.Bytes.new()
+        match (try download.running[0].read_stdout_within(mut chunk, 0)) {
+            .Ok(count) => at_end = count == 0
+            .Err(error) => {
+                if error.kind == .TimedOut { break }
+                at_end = true
+            }
+        }
+        download.output.push_bytes(chunk.view_of())
+        if download.output.len() > MAX_ANSWER_BYTES { fail .TooMuch }
+    }
+    if now.value >= download.deadline { fail .TimedOut }
+    if !at_end { return .None }
+    match (try download.running[0].try_wait()) {
+        .Ok(exit) => exit
+        .Err(_) => .Some(.Unknown)
+    }
+}
+
+priv fn Download.advance(mut download: Download, now: domain.UnixMillis) -> Option<domain.PullRequest>
+    needs { std.sys.Process, std.sys.Env }
+    fails { DownloadError } {
+    let .Some(exit) = download.listen(now)? else { return .None }
+    let finished = std.mem.replace(mut download.running, Vec.new_linear<std.sys.IoChild>())
+    finished.drain_with(|move child| child.abort())
+    if exit != .Code(0) { fail download.failure(exit) }
+    if download.take_in()? { return .Some(download.result(now)?) }
+    download.begin(now)?
+    .None
+}
+
+/// Goes on as far as it can without waiting. After anything but [[Arrival.Waiting]], close it.
+pub fn Download.poll(mut download: Download, now: domain.UnixMillis) -> Arrival needs { std.sys.Process, std.sys.Env } {
+    if download.running.is_empty_linear() { return .Waiting }
+    match move (try download.advance(now)) {
+        .Ok(.Some(pull_request)) => .Complete(move pull_request)
+        .Ok(.None) => .Waiting
+        .Err(error) => .Failed(error)
+    }
+}

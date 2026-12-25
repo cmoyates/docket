@@ -1,0 +1,39 @@
+/// A pretend GitHub in a folder: a program in place of `gh` that answers from files, and
+/// repositories to fetch from. Nothing of it reaches the network.
+namespace fixtures
+
+/// Answers `gh api … repos/<path>` with the file that `<path>` names, as `gh` does after `--jq`.
+/// A file called `<name>.exit` holds the code to end with.
+const PRETEND_GH: str = r#"#!/bin/sh
+for last; do :; done
+root=$(dirname "$0")
+file="$root/answers/$(printf '%s' "${last%%\?*}" | tr '/' '_')"
+echo "$last" >> "$root/asked"
+[ -f "$file" ] && cat "$file"
+[ -f "$file.exit" ] && exit "$(cat "$file.exit")"
+[ -f "$file" ] || exit 1
+"#
+
+/// Makes the pretend GitHub in `folder`: `folder/gh`, and `folder/remote` for its repositories.
+pub fn pretend_github(folder: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all("$folder/answers")?
+    // Git creates only the last folder of a path.
+    std.sys.Fs.make_dir_all("$folder/remote/octo")?
+    std.sys.Fs.write("$folder/gh", std.bytes.of_str(PRETEND_GH))?
+    let command = std.sys.command("chmod")
+    command.args = ["700", "$folder/gh"]
+    let _ = std.sys.Process.run(command)?
+}
+
+/// Has the pretend GitHub answer `path`, such as `repos/octo/repo/pulls/1`, with `answer`.
+pub fn pretend_answer(folder: str, path: str, answer: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$folder/answers/${path.replace("/", "_")}", std.bytes.of_str(answer))?
+}
+
+/// Has the pretend GitHub describe pull request 1 of `octo/repo`, with one comment on it.
+pub fn pretend_pull_request(folder: str, base: str, head: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    pretend_answer(folder, "repos/octo/repo/pulls/1", "{\"title\":\"Let people rename projects\",\"body\":\"Closes the gap.\",\"author\":\"someone\",\"state\":\"open\",\"base_name\":\"main\",\"base_commit\":\"$base\",\"head_name\":\"octo:topic\",\"head_commit\":\"$head\"}\n")?
+    pretend_answer(folder, "repos/octo/repo/issues/1/comments", "{\"kind\":\"comment\",\"author\":\"late\",\"place\":\"\",\"body\":\"Second\",\"written_at\":\"2026-12-25T12:00:00Z\"}\n")?
+    pretend_answer(folder, "repos/octo/repo/pulls/1/reviews", "")?
+    pretend_answer(folder, "repos/octo/repo/pulls/1/comments", "{\"kind\":\"comment\",\"author\":\"early\",\"place\":\"src/api/projects.ts:28\",\"body\":\"First\",\"written_at\":\"2026-12-25T11:00:00Z\"}\n")?
+}

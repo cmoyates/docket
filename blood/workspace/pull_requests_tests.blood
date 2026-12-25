@@ -1,0 +1,158 @@
+/// Reviews of pull requests, from a pretend GitHub.
+namespace workspace
+
+const NAME: str = "octo/repo#1"
+
+/// A model in `folder/data` that takes the pretend GitHub in `folder` for the real one.
+priv fn connected(folder: str) -> Model
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process }
+    fails { WorkspaceError } {
+    let model = opened("$folder/data", .Normal, 0)?
+    model.workspace.github = github.Source { gh: "$folder/gh", address: "file://$folder/remote/" }
+    model
+}
+
+priv fn pretend(folder: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError, std.sys.Nonzero, fixtures.FixtureError } {
+    fixtures.pretend_github(folder)?
+    fixtures.auth_regression.build("$folder/remote/octo/repo.git")?
+    fixtures.pretend_pull_request(folder, fixtures.auth_regression.BASE_SHA, fixtures.auth_regression.HEAD_SHA)?
+}
+
+/// Lets time pass until nothing is on its way.
+priv fn settle(mut model: Model)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    for _ in 0..2_000 {
+        let _ = model.tick(at(5))
+        if model.workspace.downloading().is_none() { return }
+        std.time.sleep(std.time.millis(5))
+    }
+}
+
+priv fn ask_for(mut model: Model)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { domain.InvalidPullRequest } {
+    model.dispatch(.OpenPullRequest(domain.PullRequestName.parse(NAME)?))
+}
+
+/// Without GitHub, and without what it knows.
+priv fn disconnect(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree("$folder/answers")?
+    std.sys.Fs.remove_tree("$folder/remote")?
+}
+
+/// Downloads the pull request, looks at it, and closes Docket.
+priv fn first_visit(path: str)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError, domain.InvalidPullRequest, NoReviewOpen, ReviewIsOpen, NothingSelected } {
+    let model = connected(path)?
+    defer model.close()
+    ask_for(mut model)?
+    assert inbox(model)?.downloading == .Some(NAME)
+    settle(mut model)
+    let screen = review(model)?
+    assert screen.title == "Let people rename projects"
+    assert screen.files.len() == 7
+    assert screen.breadcrumb.contains("main ") && screen.breadcrumb.contains("octo:topic ")
+    let .Some(about) = screen.pull_request else { fail NothingSelected {} }
+    assert about.facts == "octo/repo#1 · open · by someone · downloaded just now"
+    assert about.remarks.len() == 2 && about.remarks[0].place == .Some("src/api/projects.ts:28")
+}
+
+test "a pull request is downloaded once, and then reviewed without a network" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        pretend(path)?
+        first_visit(path)?
+        disconnect(path)?
+        let again = connected(path)?
+        defer again.close()
+        assert inbox(again)?.reviews.len() == 1
+        ask_for(mut again)?
+        // It is there before GitHub has said anything.
+        assert review(again)?.files.len() == 7
+        settle(mut again)
+        let offline = review(again)?
+        assert offline.pull_request.is_some()
+        let .Some(notice) = offline.notice else { fail NothingSelected {} }
+        assert notice.message.contains("copy from the last download")
+    }
+}
+
+test "a push to a pull request is noticed, and loaded when the reviewer says so" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        pretend(path)?
+        let model = connected(path)?
+        defer model.close()
+        ask_for(mut model)?
+        settle(mut model)
+        assert review(model)?.status == "New"
+        fixtures.pretend_pull_request(path, fixtures.auth_regression.BASE_SHA, fixtures.auth_regression.REWRITTEN_SHA)?
+        model.dispatch(.CheckForUpdates)
+        settle(mut model)
+        assert review(model)?.status == "Outdated"
+        model.dispatch(.LoadNewVersion)
+        let screen = review(model)?
+        assert screen.status == "New"
+        assert screen.breadcrumb.contains(fixtures.auth_regression.REWRITTEN_SHA[0..7])
+    }
+}
+
+test "deleting the review deletes everything that was downloaded for it" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        pretend(path)?
+        let model = connected(path)?
+        defer model.close()
+        ask_for(mut model)?
+        settle(mut model)
+        assert std.sys.Fs.exists("$path/data/repositories/octo/repo.git")?
+        model.dispatch(.CloseReview)
+        model.dispatch(.AskToDelete)
+        model.dispatch(.ConfirmDelete)
+        assert inbox(model)?.reviews.is_empty()
+        assert !std.sys.Fs.exists("$path/data/repositories/octo/repo.git")?
+        assert store.known_pull_request("$path/data", domain.PullRequestName.parse(NAME)?)?.is_none()
+    }
+}
+
+test "a pull request that arrives late doesn't take the reviewer away" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        pretend(path)?
+        let model = connected(path)?
+        defer model.close()
+        ask_for(mut model)?
+        model.dispatch(.OpenDemo)
+        settle(mut model)
+        let screen = review(model)?
+        assert screen.title == DEMO
+        let .Some(notice) = screen.notice else { fail NothingSelected {} }
+        assert notice.message.contains("has been downloaded")
+        ask_for(mut model)?
+        assert review(model)?.title == "Let people rename projects"
+        model.dispatch(.StopDownload)
+        assert review(model)?.downloading.is_none()
+    }
+}
+
+test "the palette takes a pasted address" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path(), .Normal, 0)?
+        defer model.close()
+        let results = PaletteResults.search(model.screen(), model.queue(), "https://github.com/octo/repo/pull/1/files")
+        assert results.items.len() == 1 && results.items[0].title == "Review $NAME"
+    }
+}

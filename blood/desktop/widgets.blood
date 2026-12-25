@@ -176,7 +176,7 @@ fn notice(ink: Ink, mut v: ui.View<Msg>, problem: workspace.Notice) {
     let ground = v.style(ui.Style { bg: .Some(ink.look.tint(ink.look.danger, 0.13)), pad: ui.Insets.xy(24.0, 10.0) })
     v.row("notice", ui.Box { gap: 18.0, align: .Center, style: ground }) { mut v =>
         paragraph(mut v, "message", problem.message, ink.body)
-        v.text("reference", "Reference ${problem.reference}", ink.detail)
+        if !problem.reference.is_empty() { v.text("reference", "Reference ${problem.reference}", ink.detail) }
         button(ink, mut v, "dismiss", "Dismiss", .Quiet, .Run(.DismissNotice))
     }
 }
@@ -186,5 +186,14 @@ fn key_hints(ink: Ink, mut v: ui.View<Msg>, hints: str, status: Option<str>) {
     let ground = v.style(ui.Style { bg: .Some(ink.look.panel), pad: ui.Insets.xy(24.0, 0.0) })
     v.row("hints", ui.Box { h: .Fixed(HINTS_HEIGHT), align: .Center, style: ground }) { mut v =>
         if status is .Some(words) { line(mut v, "status", words, ink.name) } else { line(mut v, "keys", hints, ink.detail) }
+    }
+}
+
+/// Says that a pull request is on its way, and lets the reviewer stop it.
+fn draw_download(ink: Ink, mut v: ui.View<Msg>, label: str) {
+    let ground = v.style(ui.Style { bg: .Some(ink.look.tint(ink.look.accent, 0.13)), pad: ui.Insets.xy(28.0, 10.0) })
+    v.row("download", ui.Box { gap: 12.0, align: .Center, style: ground }) { mut v =>
+        paragraph(mut v, "words", "Downloading $label from GitHub… The first time takes longer, because the whole repository is kept.", ink.body)
+        button(ink, mut v, "stop", "Stop", .Plain, .Run(.StopDownload))
     }
 }

@@ -7,6 +7,10 @@ pub enum Command {
     /// Open the synthetic pull request.
     OpenDemo
     ReviewChange(NewReview)
+    /// Open a pull request from GitHub. One that was downloaded before opens at once, and is then
+    /// brought up to date.
+    OpenPullRequest(domain.PullRequestName)
+    StopDownload
     OpenReview(domain.ReviewId)
     /// Open the review that is selected in the inbox.
     OpenSelected
@@ -145,20 +149,36 @@ pub fn Model.dispatch(mut model: Model, command: Command)
 }
 
 /// Lets time pass: takes in what the provider sent. Returns whether the screen changed.
-pub fn Model.tick(mut model: Model, now: domain.UnixMillis) -> bool needs { store.Sqlite, std.sys.Process, semantic.Grammars } {
+pub fn Model.tick(mut model: Model, now: domain.UnixMillis) -> bool
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     // The queue says how old each review is.
     let aged = now.value / 60_000 != model.now.value / 60_000
     model.now = now
     match (try model.workspace.poll(now)) {
         .Ok(changed) => {
             if changed { model.keep_selection_valid() }
-            changed || aged
+            model.take_download() || changed || aged
         }
         .Err(error) => {
             model.report(error)
             true
         }
     }
+}
+
+/// Takes in a pull request that has arrived. Returns whether the screen changed.
+priv fn Model.take_download(mut model: Model) -> bool
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    match (try model.workspace.poll_download(model.now)) {
+        .Ok(.Nothing) => return false
+        .Ok(.Updated) => model.remember_open()
+        .Ok(.Opened) => model.enter_review()
+        .Ok(.Kept(label)) => {
+            model.notice = .Some(Notice { message: "$label has been downloaded. Ask for it again to open it", reference: "" })
+        }
+        .Err(error) => model.report(error)
+    }
+    true
 }
 
 priv fn Model.report(mut model: Model, error: WorkspaceError) {
@@ -391,6 +411,11 @@ priv fn Model.carry_out(mut model: Model, command: Command)
             model.workspace.review_change(change, now)?
             model.enter_review()
         }
+        .OpenPullRequest(name) => {
+            if model.workspace.open_known_pull_request(name, now)? { model.enter_review() }
+            model.workspace.download(name, now)?
+        }
+        .StopDownload => model.workspace.stop_download()
         .OpenReview(id) => model.open_review(id)?
         .OpenNextReview => model.open_neighbour(true)?
         .OpenPreviousReview => model.open_neighbour(false)?

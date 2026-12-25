@@ -1,0 +1,9 @@
+/// Downloads pull requests, and changes nothing on GitHub. The only package that reaches the
+/// network, through the reviewer's own `gh` and `git`, and only when the reviewer asks for it.
+Package {
+    name: "github"
+    caps: [.Fs, .Process, .Env]
+    deps: [Dep { name: "domain" }]
+    test_deps: [Dep { name: "fixtures", caps: [.Fs, .Process, .Env] }]
+    test_caps: [.Fs, .Process, .Env, .Clock]
+}

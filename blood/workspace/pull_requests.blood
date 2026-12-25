@@ -1,0 +1,136 @@
+/// Reviews of pull requests from GitHub. What was downloaded is kept, so that such a review opens
+/// without a network like any other, and only asks GitHub when the reviewer does.
+namespace workspace
+
+/// What came of a download.
+@derive(Eq, Show)
+enum DownloadNews {
+    Nothing
+    /// The open review is up to date, or knows that it isn't.
+    Updated
+    /// The review of the pull request is open now.
+    Opened
+    /// It is here, but the reviewer has gone on to another review.
+    Kept(str)
+}
+
+priv fn Workspace.review_of(ws: Workspace, pull_request: domain.PullRequest) -> NewReview fails { WorkspaceError } {
+    let .Ok(title) = try pull_request.short_title() else { fail .InvalidTitle }
+    NewReview {
+        title: move title
+        repository: github.repository_path(ws.folder, pull_request.name)
+        target: github.base_ref(pull_request.name)
+        head: github.head_ref(pull_request.name)
+    }
+}
+
+/// Opens the pull request `name` as it was last downloaded. Returns whether it ever was.
+fn Workspace.open_known_pull_request(mut ws: Workspace, name: domain.PullRequestName, now: domain.UnixMillis) -> bool
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let known = stored(try store.known_pull_request(ws.folder, name))?
+    let .Some(found) = known else { return false }
+    // A copy that can't be read is downloaded again.
+    if (try repo.Repository.open(github.repository_path(ws.folder, name))).is_err() { return false }
+    if !ws.is_showing(name) { ws.review_change(ws.review_of(found.pull_request)?, now)? }
+    true
+}
+
+priv fn Workspace.is_showing(ws: Workspace, name: domain.PullRequestName) -> bool {
+    if ws.open.is_empty() { return false }
+    if ws.open[0].pull_request is .Some(open) { open.name == name } else { false }
+}
+
+/// Starts downloading `name`, instead of anything else that is on its way.
+fn Workspace.download(mut ws: Workspace, name: domain.PullRequestName, now: domain.UnixMillis)
+    needs { std.sys.Process, std.sys.Env }
+    fails { WorkspaceError } {
+    ws.stop_download()
+    ws.log.push(LogEntry.new(.Info, "github.download"))
+    match move (try github.Download.start(ws.github, ws.folder, name, now)) {
+        .Ok(download) => ws.downloads.push_linear(move download)
+        .Err(error) => fail .Download { error: error, has_copy: ws.is_showing(name) }
+    }
+}
+
+fn Workspace.stop_download(mut ws: Workspace) needs { std.sys.Process } {
+    let stopped = std.mem.replace(mut ws.downloads, Vec.new_linear<github.Download>())
+    stopped.drain_with(|move download| download.close())
+}
+
+/// The pull request that is on its way.
+fn Workspace.downloading(ws: Workspace) -> Option<domain.PullRequestName> {
+    if ws.downloads.is_empty_linear() { .None } else { .Some(ws.downloads[0].name()) }
+}
+
+/// Takes in what has arrived from GitHub.
+fn Workspace.poll_download(mut ws: Workspace, now: domain.UnixMillis) -> DownloadNews
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    if ws.downloads.is_empty_linear() { return .Nothing }
+    let name = ws.downloads[0].name()
+    match move ws.downloads[0].poll(now) {
+        .Waiting => .Nothing
+        .Failed(error) => {
+            ws.stop_download()
+            fail .Download { error: error, has_copy: ws.is_showing(name) }
+        }
+        .Complete(pull_request) => {
+            ws.stop_download()
+            ws.take_pull_request(pull_request, now)?
+        }
+    }
+}
+
+priv fn Workspace.take_pull_request(mut ws: Workspace, pull_request: domain.PullRequest, now: domain.UnixMillis) -> DownloadNews
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { WorkspaceError } {
+    let new = ws.review_of(pull_request)?
+    let repository = read(try repo.Repository.open(new.repository))?
+    stored(try store.save_pull_request(ws.folder, review_id_of(repository, new), pull_request))?
+    if ws.is_showing(pull_request.name) {
+        ws.open[0].pull_request = .Some(pull_request.clone())
+        ws.notice_moved_head(repository, now)?
+        ws.notice_moved_base(repository, now)?
+        return .Updated
+    }
+    if ws.is_open() { return .Kept(pull_request.name.label()) }
+    ws.review_change(new, now)?
+    .Opened
+}
+
+/// Notices that the pull request is now meant for another branch. Its own commits are the same, but
+/// they change something else there.
+priv fn Workspace.notice_moved_base(mut ws: Workspace, repository: repo.Repository, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Process, std.sys.Env }
+    fails { WorkspaceError } {
+    if ws.open[0].review.status is .Stale | .NeedsRebase { return }
+    let target = read(try repository.resolve_commit(ws.open[0].review.target_ref))?
+    let base = read(try repository.merge_base(target, ws.open[0].change.snapshot.head))?
+    if base != ws.open[0].change.snapshot.base { ws.advance(.BaseDiverged, entry_about(.BaseDiverged, base.as_str(), now))? }
+}
+
+/// Finds out whether the open review is about a pull request. Not knowing is no reason not to open
+/// it.
+fn Workspace.recall_pull_request(mut ws: Workspace) needs { store.Sqlite, std.sys.Fs } {
+    match (try store.pull_request_of(ws.folder, ws.open[0].review.id)) {
+        .Ok(found) => ws.open[0].pull_request = found.clone()
+        .Err(error) => ws.log.push(LogEntry.new(.Warn, "github.unreadable").text("error", error.message()))
+    }
+}
+
+/// Deletes what was downloaded for the review `id`. The repository goes with the last review that
+/// needs it.
+fn Workspace.delete_download(mut ws: Workspace, id: domain.ReviewId) needs { store.Sqlite, std.sys.Fs, std.sys.Process } fails { WorkspaceError } {
+    let known = stored(try store.pull_request_of(ws.folder, id))?
+    let .Some(pull_request) = known else { return }
+    let repository = pull_request.name.repository()
+    // It would bring the repository back.
+    if ws.downloading() is .Some(name) && name.repository() == repository { ws.stop_download() }
+    let path = github.repository_path(ws.folder, pull_request.name)
+    let is_needed = stored(try store.has_other_pull_requests(ws.folder, repository, id))?
+    if !is_needed && (std.sys.Fs.exists(path) ?? true) {
+        if (try std.sys.Fs.remove_tree(path)).is_err() { fail .DownloadedRepository }
+    }
+    stored(try store.forget_pull_request(ws.folder, id))?
+}

@@ -1,0 +1,60 @@
+/// What Docket remembers about pull requests.
+namespace store
+
+priv fn sample(number: str, title: str) -> domain.PullRequest fails { domain.InvalidPullRequest, domain.InvalidObjectId } {
+    domain.PullRequest {
+        name: domain.PullRequestName.parse("octo/repo#$number")?
+        title: title.clone()
+        body: "It's \"quoted\"; DROP TABLE pull_requests\nand has lines — é"
+        author: "someone"
+        state: "open"
+        base_name: "main"
+        base_commit: domain.ObjectId.new(std.text.repeat("a", 40))?
+        head_name: "fork:topic"
+        head_commit: domain.ObjectId.new(std.text.repeat("b", 40))?
+        remarks: [
+            domain.Remark { kind: "comment", author: "one", place: "", body: "First", written_at: "2026-12-25T10:00:00Z" },
+            domain.Remark { kind: "approved", author: "two", place: "a.ts:3", body: "", written_at: "2026-12-25T11:00:00Z" },
+        ]
+        fetched_at: domain.UnixMillis { value: 7 }
+    }
+}
+
+test "a pull request comes back as it was, and a newer copy replaces it" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let id = domain.ReviewId.new("review_1")?
+        // Looking creates nothing.
+        assert pull_request_of(path, id)?.is_none()
+        assert !std.sys.Fs.exists(pull_requests_path(path))?
+        let first = sample("1", "Before")?
+        save_pull_request(path, id, first)?
+        assert pull_request_of(path, id)? == .Some(first)
+        let second = sample("1", "After")?
+        second.remarks = []
+        save_pull_request(path, id, second)?
+        let .Some(known) = known_pull_request(path, second.name)? else { fail StoreError.UnknownReview }
+        assert known.pull_request == second
+        assert known.review_id == id
+    }
+}
+
+test "forgetting one pull request leaves the others" {
+    provide { std.sys.Host, Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let one = domain.ReviewId.new("review_1")?
+        let two = domain.ReviewId.new("review_2")?
+        forget_pull_request(path, one)?
+        save_pull_request(path, one, sample("1", "One")?)?
+        save_pull_request(path, two, sample("2", "Two")?)?
+        forget_pull_request(path, one)?
+        assert pull_request_of(path, one)?.is_none()
+        assert has_other_pull_requests(path, "octo/repo", one)?
+        assert !has_other_pull_requests(path, "octo/repo", two)?
+        assert pull_request_of(path, two)? == .Some(sample("2", "Two")?)
+    }
+}

@@ -2,7 +2,7 @@
 namespace desktop
 
 /// What to open first, instead of the inbox.
-pub enum First { Demo, Change(workspace.NewReview) }
+pub enum First { Demo, Change(workspace.NewReview), PullRequest(domain.PullRequestName) }
 
 /// How to start.
 pub struct Options {
@@ -48,6 +48,8 @@ const USAGE: str = """
       --repository FOLDER    review a change in a local repository:
         --head REF             the branch or commit with the change
         --target REF           the branch it is meant for (default: main)
+      --pull-request ADDRESS review a pull request from GitHub, such as owner/repository#12.
+                             It is downloaded with gh, and kept to be read without a network
       --data-folder FOLDER   where Docket keeps reviews and logs (default: ~/.docket)
       --diagnostics          print a report without private data, to read and then share
       --theme light|dark     instead of the system's
@@ -109,6 +111,7 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
     let repository: Option<str> = .None
     let head: Option<str> = .None
     let target = "main"
+    let pull_request: Option<domain.PullRequestName> = .None
     let model: Option<str> = .None
     let model_server = MODEL_SERVER.clone()
     let at: u64 = 0
@@ -120,6 +123,13 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
             "--repository" => repository = .Some(value_after(arguments, at)?)
             "--head" => head = .Some(value_after(arguments, at)?)
             "--target" => target = value_after(arguments, at)?
+            "--pull-request" => {
+                let address = value_after(arguments, at)?
+                let .Ok(name) = try domain.PullRequestName.parse(address) else {
+                    fail .InvalidValue { option: "--pull-request", value: move address }
+                }
+                pull_request = .Some(move name)
+            }
             "--data-folder" => options.data_folder = value_after(arguments, at)?
             "--theme" => options.dark = .Some(parse_theme(value_after(arguments, at)?)?)
             "--mock" => options.mock = parse_mock(value_after(arguments, at)?)?
@@ -145,6 +155,8 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
         options.first = .Some(.Change(workspace.NewReview {
             title: move title, repository: folder.clone(), target: target, head: reference.clone()
         }))
+    } else if pull_request is .Some(name) {
+        options.first = .Some(.PullRequest(name.clone()))
     } else if demo {
         options.first = .Some(.Demo)
     }

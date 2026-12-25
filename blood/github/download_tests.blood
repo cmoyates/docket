@@ -1,0 +1,83 @@
+/// Downloading from a pretend GitHub.
+namespace github
+
+@derive(Copy)
+struct StillWaiting {}
+
+priv fn pretend(folder: str) -> Source needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    fixtures.pretend_github(folder)?
+    Source { gh: "$folder/gh", address: "file://$folder/remote/" }
+}
+
+priv fn finish(mut download: Download) -> Arrival needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { StillWaiting } {
+    // A program is given its time, but not forever.
+    for _ in 0..2_000 {
+        let arrival = download.poll(domain.UnixMillis { value: 5 })
+        if !(arrival is .Waiting) { return move arrival }
+        std.time.sleep(std.time.millis(5))
+    }
+    fail StillWaiting {}
+}
+
+priv fn download_from(source: Source, folder: str) -> Arrival
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { StillWaiting, DownloadError, domain.InvalidPullRequest } {
+    let download = Download.start(source, "$folder/data", domain.PullRequestName.parse("octo/repo#1")?, domain.UnixMillis { value: 0 })?
+    let arrival = try finish(mut download)
+    download.close()
+    arrival?
+}
+
+priv fn error_of(arrival: Arrival) -> Option<DownloadError> { if arrival is .Failed(error) { .Some(error) } else { .None } }
+
+test "a pull request arrives with its conversation in order, and its commits" {
+    provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let source = pretend(path)?
+        fixtures.auth_regression.build("$path/remote/octo/repo.git")?
+        fixtures.pretend_pull_request(path, fixtures.auth_regression.BASE_SHA, fixtures.auth_regression.HEAD_SHA)?
+        let arrival = download_from(source, path)?
+        let .Complete(pull_request) = arrival else { fail StillWaiting {} }
+        assert pull_request.title == "Let people rename projects"
+        assert [remark.body.clone() for remark in pull_request.remarks] == ["First", "Second"]
+        assert pull_request.remarks[0].place == "src/api/projects.ts:28"
+        let command = std.sys.command("git")
+        command.args = ["--git-dir", "$path/data/repositories/octo/repo.git", "rev-parse", "refs/docket/pull/1/base", "refs/docket/pull/1/head"]
+        assert std.sys.Process.run(command)?.stdout.trim() == "${fixtures.auth_regression.BASE_SHA}\n${fixtures.auth_regression.HEAD_SHA}"
+    }
+}
+
+test "each refusal has its own words" {
+    provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let source = pretend(path)?
+        // No answer at all.
+        assert error_of(download_from(source, path)?) == Option<DownloadError>.Some(.Unreachable)
+        let question = "repos/octo/repo/pulls/1"
+        fixtures.pretend_answer(path, "$question.exit", "1")?
+        fixtures.pretend_answer(path, question, "{\"message\":\"Not Found\",\"status\":\"404\"}")?
+        assert error_of(download_from(source, path)?) == Option<DownloadError>.Some(.NotFound)
+        fixtures.pretend_answer(path, question, "{\"message\":\"Slow down\",\"status\":\"429\"}")?
+        assert error_of(download_from(source, path)?) == Option<DownloadError>.Some(.TooManyRequests)
+        fixtures.pretend_answer(path, "$question.exit", "4")?
+        assert error_of(download_from(source, path)?) == Option<DownloadError>.Some(.SignedOut)
+        let absent: Option<Arrival> = try download_from(Source { gh: "$path/none", address: source.address.clone() }, path)
+        assert absent.is_none()
+    }
+}
+
+test "a commit that is no commit never becomes part of a command" {
+    provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let source = pretend(path)?
+        fixtures.pretend_pull_request(path, "--upload-pack=evil", fixtures.auth_regression.HEAD_SHA)?
+        assert error_of(download_from(source, path)?) == Option<DownloadError>.Some(.Unexpected)
+        assert !std.sys.Fs.exists("$path/data")?
+    }
+}

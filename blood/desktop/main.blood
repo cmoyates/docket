@@ -77,6 +77,7 @@ priv fn run(options: Options) -> u8
             if options.scene is .Some(scene) { set_scene(mut model, scene, now()) }
             match options.first {
                 .Some(.Demo) => model.dispatch(.OpenDemo)
+                .Some(.PullRequest(name)) => model.dispatch(.OpenPullRequest(name.clone()))
                 .Some(.Change(change)) => model.dispatch(.ReviewChange(change.clone()))
                 .None => {}
             }

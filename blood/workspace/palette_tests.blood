@@ -13,7 +13,7 @@ priv fn inbox_with(titles: [str]) -> Screen fails { domain.InvalidIdentifier } {
             selected: i == 0
         })
     }
-    .Inbox(InboxScreen { reviews: move rows, damaged: 0, deleting: .None, notice: .None })
+    .Inbox(InboxScreen { reviews: move rows, damaged: 0, deleting: .None, downloading: .None, notice: .None })
 }
 
 priv fn no_queue() -> Queue { Queue { sections: [], undecided: 0 } }
