@@ -635,6 +635,41 @@ test "another repository in the same folder needs its own consent" {
     }
 }
 
+test "a target that takes in part of the branch is noticed, and one that takes in all of it is not" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let builder = fixtures.Builder.create("$path/work.git")?
+        let base = builder.commit("one", .None, [fixtures.TreeFile.text("notes.md", "one\n")])?
+        let middle = builder.commit("two", .Some(base.clone()), [fixtures.TreeFile.text("notes.md", "two\n")])?
+        let head = builder.commit("three", .Some(middle.clone()), [fixtures.TreeFile.text("notes.md", "three\n")])?
+        builder.set_branch("main", base)?
+        builder.set_branch("topic", head)?
+        let model = opened("$path/data", .Normal, 0)?
+        defer model.close()
+        let change = NewReview { title: domain.Title.new("Notes")?, repository: "$path/work.git", target: "main", head: "topic" }
+        model.dispatch(.ReviewChange(change.clone()))
+
+        builder.set_branch("main", head)?
+        model.dispatch(.CheckForUpdates)
+        assert review(model)?.status == "New" && review(model)?.notice.is_none()
+
+        // A target that is gone leaves the review as it is.
+        std.sys.Fs.remove("$path/work.git/refs/heads/main")?
+        model.dispatch(.CheckForUpdates)
+        assert review(model)?.status == "New" && review(model)?.notice.is_none()
+
+        builder.set_branch("main", middle)?
+        model.dispatch(.CloseReview)
+        model.dispatch(.ReviewChange(change.clone()))
+        assert review(model)?.status == "Needs rebase"
+        assert review(model)?.warnings.any(|warning| warning.contains("starts from another commit"))
+        model.dispatch(.LoadNewVersion)
+        assert review(model)?.status == "New" && review(model)?.warnings.is_empty()
+    }
+}
+
 test "nobody is asked about an analysis that can't start" {
     provide { std.sys.Host, semantic.Grammars } {
         let folder = std.test.TempDir.with_prefix("docket")?

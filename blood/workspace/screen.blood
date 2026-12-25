@@ -762,7 +762,7 @@ priv fn warnings(open: OpenReview) -> Vec<str> {
         found.push("The branch has new commits. This is the older version; load the new one to decide.")
     }
     if open.review.status is .NeedsRebase {
-        found.push("The branch was rebuilt on another base. Load the new version to go on.")
+        found.push("The branch now starts from another commit. Load the new version to go on.")
     }
     if !open.has_sources { found.push("The repository or these commits can't be read, so no source is shown.") }
     if open.runs.is_empty() { return found }
