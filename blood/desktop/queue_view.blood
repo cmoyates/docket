@@ -1,0 +1,118 @@
+/// The decision queue, beside every screen: a card for each open review, a line for each completed
+/// one.
+namespace desktop
+
+/// How many severities fit on a card, if one of them is critical. The others are counted together.
+const MOST_WITH_CRITICAL: u64 = 3
+
+/// A colour of the repository's own, to tell repositories apart at a glance. Their names say the
+/// same.
+fn repository_color(repository: str) -> ui.Color {
+    let hue: u64 = 0
+    for i in 0..repository.len() { hue = (hue * 31 + repository.byte(i).to_u64()) % 360 }
+    let rising = 0.38 + 0.47 * (hue % 60).to_f32() / 60.0
+    let falling = 1.23 - rising
+    let (red, green, blue): (f32, f32, f32) = match hue / 60 {
+        0 => (0.85, rising, 0.38)
+        1 => (falling, 0.85, 0.38)
+        2 => (0.38, 0.85, rising)
+        3 => (0.38, falling, 0.85)
+        4 => (rising, 0.38, 0.85)
+        _ => (0.85, 0.38, falling)
+    }
+    ui.Color.srgb((red * 255.0).to_u8(), (green * 255.0).to_u8(), (blue * 255.0).to_u8(), 1.0)
+}
+
+priv fn tile(mut v: ui.View<Msg>, repository: str) {
+    let color = repository_color(repository)
+    let outer = v.style(ui.Style { bg: .Some(color.with_alpha(0.22)), radius: 4.0 })
+    let inner = v.style(ui.Style { bg: .Some(color), radius: 2.0 })
+    v.row("tile", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center, style: outer }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: inner })
+    }
+}
+
+priv fn entry_style(ink: Ink, mut v: ui.View<Msg>, current: bool, vertical: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if current { ink.look.selected } else { ui.Color.clear() })
+        hover_bg: .Some(if current { ink.look.selected } else { ink.look.hover })
+        radius: 8.0, pad: ui.Insets.xy(12.0, vertical)
+    })
+}
+
+/// What a card says at its foot: how many findings wait, by severity, or where the review stands.
+priv fn draw_waiting(ink: Ink, mut v: ui.View<Msg>, review: workspace.QueueRow) {
+    let count = review.undecided.len()
+    let fits = if count > MOST_WITH_CRITICAL && review.undecided[0].severity == .Critical { MOST_WITH_CRITICAL } else { count }
+    v.row("waiting", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        for i in 0..fits {
+            let waiting = review.undecided[i]
+            let style = v.style(ui.Style { font: medium(12.0), color: .Some(ink.look.severity(waiting.severity)) })
+            v.text("$i", "${waiting.count} ${waiting.severity.as_str()}", style)
+        }
+        let others: u64 = 0
+        for i in fits..count { others += review.undecided[i].count }
+        if others > 0 { v.text("others", "+$others", ink.detail) }
+        if review.note is .Some(note) { v.text("note", note, ink.detail) }
+    }
+}
+
+priv fn card(ink: Ink, mut v: ui.View<Msg>, review: workspace.QueueRow) {
+    let shape = entry_style(ink, mut v, review.current, 10.0)
+    v.col(queue_row_key(review.id), ui.Box { gap: 5.0, style: shape }) { mut v =>
+        presses(mut v, .Run(.OpenReview(review.id.clone())))
+        selectable(mut v, review.current)
+        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            tile(mut v, review.repository)
+            line(mut v, "repository", review.repository, ink.detail)
+            v.text("aside", review.aside, ink.detail)
+        }
+        line(mut v, "title", review.title, ink.name)
+        draw_waiting(ink, mut v, review)
+    }
+}
+
+priv fn completed_line(ink: Ink, mut v: ui.View<Msg>, review: workspace.QueueRow) {
+    let shape = entry_style(ink, mut v, review.current, 0.0)
+    let title = v.style(ui.Style { font: regular(13.0), color: .Some(ink.look.muted) })
+    v.row(queue_row_key(review.id), ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, style: shape }) { mut v =>
+        presses(mut v, .Run(.OpenReview(review.id.clone())))
+        selectable(mut v, review.current)
+        tile(mut v, review.repository)
+        line(mut v, "title", review.title, title)
+        v.text("aside", review.aside, ink.detail)
+    }
+}
+
+fn draw_queue(ink: Ink, mut v: ui.View<Msg>, queue: workspace.Queue) {
+    let side = v.style(ui.Style { bg: .Some(ink.look.panel) })
+    let edge = v.style(ui.Style { bg: .Some(ink.look.line) })
+    let header = v.style(ui.Style { pad: ui.Insets.xy(20.0, 0.0) })
+    let inside = v.style(ui.Style { pad: ui.Insets { left: 8.0, right: 8.0, top: 0.0, bottom: 16.0 } })
+    let label = v.style(ui.Style {
+        font: medium(11.5), color: .Some(ink.look.faint), pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 4.0 }
+    })
+    v.col("queue", ui.Box { w: .Fixed(QUEUE_WIDTH), h: .Fill, style: side }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed(HEADER_HEIGHT), gap: 8.0, align: .Center, style: header }) { mut v =>
+            heading(ink, mut v, "title", "Decision queue")
+            v.space()
+            v.text("undecided", if queue.undecided == 0 { "All clear" } else { "${queue.undecided} to decide" }, ink.detail)
+        }
+        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+            v.col("content", ui.Box { gap: 4.0, style: inside }) { mut v =>
+                if queue.sections.is_empty() { v.text("empty", "Reviews you open wait here.", label) }
+                for i in 0..queue.sections.len() {
+                    let group = queue.sections[i]
+                    if i > 0 { v.spacer("gap-$i", .Fill, .Fixed(12.0)) }
+                    v.text("section-$i", group.section.label(), label)
+                    v.describe_heading()
+                    for review in group.rows {
+                        if group.section == .Completed { completed_line(ink, mut v, review) } else { card(ink, mut v, review) }
+                    }
+                }
+            }
+        }
+    }
+    v.rect("queue-edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+    v.decorative()
+}

@@ -9,7 +9,7 @@ const DIFF_HEIGHT: f32 = 600.0
 priv fn draw_alone(d: Diff, mut v: ui.View<Msg>) { draw_diff(d, Look.dark(), mut v) }
 
 priv fn on_alone(mut d: Diff, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match move msg { .Diff(event) => d.handle(event) }
+    match move msg { .Diff(event) => d.handle(event), _ => {} }
     move cmds
 }
 

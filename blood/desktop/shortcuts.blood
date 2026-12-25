@@ -1,0 +1,80 @@
+/// The keyboard shortcuts, as `docs/docket/keyboard.md` lists them. The window binds this table and
+/// the palette shows it, so what the palette teaches is what the keys do.
+namespace desktop
+
+pub struct Shortcut { pub key: ui.KeyIn, pub mods: ui.Mods, pub name: str, pub msg: Msg }
+
+priv fn letter(name: str, msg: Msg) -> Shortcut {
+    let character = name.byte(0)
+    let shifted = character >= 'A' && character <= 'Z'
+    Shortcut { key: .Char { ch: character.to_u32() }, mods: ui.Mods { shift: shifted }, name: name.clone(), msg: msg.clone() }
+}
+
+priv fn named(key: ui.KeyIn, name: str, msg: Msg) -> Shortcut {
+    Shortcut { key: key, mods: ui.Mods {}, name: name.clone(), msg: msg.clone() }
+}
+
+/// What the keys do in `place`. They do nothing while the reviewer types or the palette is open.
+pub fn shortcuts(place: Place, comment_open: bool) -> Vec<Shortcut> {
+    let keys: Vec<Shortcut> = [letter("j", .Run(.SelectNext)), letter("k", .Run(.SelectPrevious)), letter("q", .ToggleQueue)]
+    if place == .Inbox {
+        keys.push(letter("d", .Run(.OpenDemo)))
+        keys.push(letter("x", .Run(.AskToDelete)))
+        keys.push(named(.Down, "↓", .Run(.SelectNext)))
+        keys.push(named(.Up, "↑", .Run(.SelectPrevious)))
+        keys.push(named(.Enter, "Return", .Run(.OpenSelected)))
+        keys.push(named(.Escape, "Esc", .Run(.KeepReview)))
+        return keys
+    }
+    keys.push(letter("J", .Run(.OpenNextReview)))
+    keys.push(letter("K", .Run(.OpenPreviousReview)))
+    keys.push(letter("a", .Run(.Decide(.Accepted))))
+    keys.push(letter("r", .Run(.Decide(.Rejected))))
+    keys.push(letter("i", .Run(.Decide(.NeedsInvestigation))))
+    keys.push(letter("u", .Run(.Decide(.Undecided))))
+    keys.push(letter("c", .Run(if comment_open { .CloseComment } else { .PreviewComment })))
+    keys.push(letter("s", .Run(.StartAnalysis)))
+    keys.push(letter("b", .Run(.ShowBreakdown)))
+    keys.push(letter("n", .WriteNote))
+    keys.push(letter("y", .CopyFinding))
+    keys.push(letter("1", .Run(.ShowTab(.Summary))))
+    keys.push(letter("2", .Run(.ShowTab(.Findings))))
+    keys.push(letter("3", .Run(.ShowTab(.Panel))))
+    keys.push(letter("4", .Run(.ShowTab(.Activity))))
+    keys.push(named(.Enter, "Return", .Run(.ShowDiff)))
+    if place == .Breakdown {
+        keys.push(named(.Down, "↓", .Run(.SelectNextItem)))
+        keys.push(named(.Up, "↑", .Run(.SelectPreviousItem)))
+    } else {
+        keys.push(letter("v", .ToggleSplit))
+        keys.push(letter("]", .NextFile))
+        keys.push(letter("[", .PreviousFile))
+        keys.push(named(.Down, "↓", .ScrollLines(3.0)))
+        keys.push(named(.Up, "↑", .ScrollLines(-3.0)))
+        keys.push(named(.PageDown, "Page Down", .ScrollPages(1.0)))
+        keys.push(named(.PageUp, "Page Up", .ScrollPages(-1.0)))
+    }
+    let back: workspace.Command = if comment_open { .CloseComment } else if place == .Diff { .ShowBreakdown } else { .CloseReview }
+    keys.push(named(.Escape, "Esc", .Run(back)))
+    keys
+}
+
+/// The message that does what `action` does.
+pub fn message_for(action: workspace.PaletteAction) -> Msg {
+    match action {
+        .Run(command) => .Run(command.clone())
+        .WriteNote => .WriteNote
+        .CopyFinding => .CopyFinding
+        .ToggleSplit => .ToggleSplit
+        .ToggleQueue => .ToggleQueue
+    }
+}
+
+/// The key that does the same as `action`, by its name.
+pub fn shortcut_for(action: workspace.PaletteAction, keys: [Shortcut]) -> Option<str> {
+    let wanted = message_for(action)
+    for shortcut in keys {
+        if shortcut.msg == wanted { return .Some(shortcut.name.clone()) }
+    }
+    .None
+}

@@ -1,0 +1,30 @@
+/// The whole window.
+namespace desktop
+
+pub fn draw(app: App, mut v: ui.View<Msg>) {
+    let ink = Ink.new(app.look, mut v)
+    let keys = shortcuts(app.place(), app.comment_open())
+    let ground = v.style(ui.Style { bg: .Some(app.look.base), color: .Some(app.look.text) })
+    v.stack("docket", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        v.row("columns", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if app.columns().queue { draw_queue(ink, mut v, app.queue) }
+            v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                match app.screen {
+                    .Inbox(inbox) => draw_inbox(ink, mut v, inbox, app.status)
+                    .Review(review) => draw_review(app, ink, mut v, review)
+                }
+            }
+        }
+        for shortcut in keys { v.key(shortcut.key, shortcut.mods, shortcut.msg.clone()) }
+        v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .TogglePalette)
+        v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyCode)
+        if app.palette is .Some(palette) { draw_palette(ink, mut v, palette, keys) }
+    }
+}
+
+/// The window when there is nothing to work with.
+pub fn draw_failure(problem: str, look: Look, mut v: ui.View<Msg>) {
+    let ink = Ink.new(look, mut v)
+    let ground = v.style(ui.Style { bg: .Some(look.base), color: .Some(look.text) })
+    v.col("failure", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v => centered(ink, mut v, "words", "Docket can't open its data", problem) }
+}

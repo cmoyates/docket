@@ -1,0 +1,187 @@
+/// Pieces that several views share.
+namespace desktop
+
+/// The look, with its text styles made ready for this frame.
+pub struct Ink {
+    pub look: Look
+    title: ui.StyleId
+    heading: ui.StyleId
+    body: ui.StyleId
+    name: ui.StyleId
+    detail: ui.StyleId
+    code: ui.StyleId
+    small_code: ui.StyleId
+}
+
+fn Ink.new(look: Look, mut v: ui.View<Msg>) -> Ink {
+    let prose = ui.Font { size_pt: 13.0, line_height: 20.0 }
+    Ink {
+        look: look.clone()
+        title: v.style(ui.Style { font: semibold(15.0), color: .Some(look.text) })
+        heading: v.style(ui.Style { font: semibold(13.5), color: .Some(look.text) })
+        body: v.style(ui.Style { font: prose, color: .Some(look.text) })
+        name: v.style(ui.Style { font: medium(13.0), color: .Some(look.text) })
+        detail: v.style(ui.Style { font: regular(12.0), color: .Some(look.muted) })
+        code: v.style(ui.Style { font: code_font(), color: .Some(look.text) })
+        small_code: v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(look.text) })
+    }
+}
+
+/// Text on one line, cut short with an ellipsis where there is no room for it.
+fn line(mut v: ui.View<Msg>, key: str, text: str, style: ui.StyleId) { v.text_box(key, text, .Fill, .Fixed(18.0), style) }
+
+/// Text on as many lines as it needs.
+fn paragraph(mut v: ui.View<Msg>, key: str, text: str, style: ui.StyleId) { v.text_box(key, text, .Fill, .Hug, style) }
+
+fn heading(ink: Ink, mut v: ui.View<Msg>, key: str, text: str) {
+    v.text(key, text, ink.heading)
+    v.describe_heading()
+}
+
+/// Makes the open or just closed node do `msg` when it is clicked, or when Return is pressed on it.
+/// Return would otherwise go to the window's shortcut.
+fn presses(mut v: ui.View<Msg>, msg: Msg) {
+    v.on_click(msg.clone())
+    v.on_key(.Enter, ui.Mods {}, msg.clone())
+}
+
+/// Says whether an entry of a list is the selected one.
+fn selectable(mut v: ui.View<Msg>, selected: bool) {
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// A small label in a colour. The words carry the meaning; the colour only repeats it.
+fn badge(mut v: ui.View<Msg>, key: str, words: str, color: ui.Color) {
+    let chip = v.style(ui.Style { bg: .Some(color.with_alpha(0.14)), radius: 5.0, pad: ui.Insets.xy(7.0, 2.0) })
+    let label = v.style(ui.Style { font: medium(11.5), color: .Some(color) })
+    v.row(key, ui.Box { w: .Hug, style: chip }) { mut v => v.text("words", words, label) }
+}
+
+@derive(Copy, Eq)
+enum ButtonKind { Primary, Plain, Quiet, Danger }
+
+fn button(ink: Ink, mut v: ui.View<Msg>, key: str, label: str, kind: ButtonKind, msg: Msg) {
+    let look = ink.look
+    let (ground, over, color, border) = match kind {
+        .Primary => (look.text, look.text.with_alpha(0.86), look.base, ui.Color.clear())
+        .Plain => (look.hover, look.selected, look.text, look.line)
+        .Quiet => (ui.Color.clear(), look.selected, look.muted, ui.Color.clear())
+        .Danger => (look.danger.with_alpha(0.16), look.danger.with_alpha(0.26), look.danger, look.danger.with_alpha(0.4))
+    }
+    let shape = v.style(ui.Style {
+        bg: .Some(ground), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 7.0
+        border_w: 1.0, border: .Some(border), pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let words = v.style(ui.Style { font: medium(12.5), color: .Some(color) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, style: shape }) { mut v =>
+        presses(mut v, msg)
+        v.text("label", label, words)
+    }
+}
+
+/// One of several views to choose from.
+fn tab(ink: Ink, mut v: ui.View<Msg>, key: str, label: str, selected: bool, msg: Msg) {
+    let look = ink.look
+    let shape = v.style(ui.Style {
+        bg: .Some(if selected { look.selected } else { ui.Color.clear() }), hover_bg: .Some(look.selected), radius: 7.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let words = v.style(ui.Style { font: medium(12.5), color: .Some(if selected { look.text } else { look.muted }) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, style: shape }) { mut v =>
+        presses(mut v, msg)
+        selectable(mut v, selected)
+        v.text("label", label, words)
+    }
+}
+
+/// A title with an explanation, in the middle of an empty pane.
+fn centered(ink: Ink, mut v: ui.View<Msg>, key: str, title: str, explanation: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        heading(ink, mut v, "title", title)
+        v.text("explanation", explanation, ink.detail)
+    }
+}
+
+priv fn support_word(support: domain.Support) -> str {
+    match support {
+        .Linked => "cites code"
+        .Approximate => "approximate"
+        .Unsupported => "unsupported suggestion"
+    }
+}
+
+priv fn disposition_word(disposition: domain.Disposition) -> str {
+    match disposition {
+        .Undecided => "undecided"
+        .Accepted => "accepted"
+        .Rejected => "rejected"
+        .NeedsInvestigation => "needs investigation"
+    }
+}
+
+/// One finding in a list. Pressing it selects it and shows its evidence.
+fn finding_row(ink: Ink, mut v: ui.View<Msg>, key: str, finding: workspace.FindingRow) {
+    let look = ink.look
+    let shape = v.style(ui.Style {
+        bg: .Some(if finding.selected { look.selected } else { look.hover }), hover_bg: .Some(look.selected), radius: 8.0
+        border_w: 1.0, border: .Some(if finding.selected { look.accent.with_alpha(0.55) } else { ui.Color.clear() })
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
+    v.row(key, ui.Box { gap: 12.0, align: .Start, style: shape }) { mut v =>
+        presses(mut v, .Run(.SelectFinding(finding.id.clone())))
+        selectable(mut v, finding.selected)
+        badge(mut v, "severity", finding.severity.as_str(), look.severity(finding.severity))
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            paragraph(mut v, "title", finding.title, ink.name)
+            v.text("state", "${support_word(finding.support)} · ${disposition_word(finding.disposition)}", ink.detail)
+        }
+    }
+}
+
+/// A link that shows evidence in the diff. It is taller than its text, to be easy to hit.
+fn evidence_link(ink: Ink, mut v: ui.View<Msg>, key: str, words: str, evidence: domain.EvidenceId) {
+    let shape = v.style(ui.Style { radius: 4.0, hover_bg: .Some(ink.look.hover) })
+    let label = v.style(ui.Style { font: medium(12.0), color: .Some(ink.look.accent) })
+    v.row(key, ui.Box { h: .Hug, min_h: 24.0, align: .Center, style: shape }) { mut v =>
+        presses(mut v, .Run(.GoToEvidence(evidence.clone())))
+        paragraph(mut v, "place", words, label)
+    }
+}
+
+/// The most lines of source shown inside a panel or card. The diff has the rest.
+const MOST_EXCERPT_LINES: u64 = 12
+
+/// Lines of source, cut short if there are many.
+fn excerpt(ink: Ink, mut v: ui.View<Msg>, key: str, source: Option<str>) {
+    let .Some(text) = source else {
+        v.text(key, "The source is not available.", ink.detail)
+        return
+    }
+    let lines = text.split("\n")
+    let ground = v.style(ui.Style { bg: .Some(ink.look.base), radius: 6.0, pad: ui.Insets.all(12.0), clip_children: true })
+    v.col(key, ui.Box { style: ground }) { mut v =>
+        for i in 0..std.num.min(lines.len(), MOST_EXCERPT_LINES) {
+            // Ordinary text has no columns for a tab to reach.
+            v.row_ix(i, ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => line(mut v, "code", lines[i].replace("\t", "    "), ink.small_code) }
+        }
+        if lines.len() > MOST_EXCERPT_LINES { v.text("more", "… ${lines.len() - MOST_EXCERPT_LINES} more lines", ink.detail) }
+    }
+}
+
+/// A problem, with the reference it has in the log.
+fn notice(ink: Ink, mut v: ui.View<Msg>, problem: workspace.Notice) {
+    let ground = v.style(ui.Style { bg: .Some(ink.look.danger.with_alpha(0.13)), pad: ui.Insets.xy(24.0, 10.0) })
+    v.row("notice", ui.Box { gap: 18.0, align: .Center, style: ground }) { mut v =>
+        paragraph(mut v, "message", problem.message, ink.body)
+        v.text("reference", "Reference ${problem.reference}", ink.detail)
+        button(ink, mut v, "dismiss", "Dismiss", .Quiet, .Run(.DismissNotice))
+    }
+}
+
+/// The keys that matter here, or a confirmation of what was just done.
+fn key_hints(ink: Ink, mut v: ui.View<Msg>, hints: str, status: Option<str>) {
+    let ground = v.style(ui.Style { bg: .Some(ink.look.panel), pad: ui.Insets.xy(24.0, 0.0) })
+    v.row("hints", ui.Box { h: .Fixed(HINTS_HEIGHT), align: .Center, style: ground }) { mut v =>
+        if status is .Some(words) { line(mut v, "status", words, ink.name) } else { line(mut v, "keys", hints, ink.detail) }
+    }
+}

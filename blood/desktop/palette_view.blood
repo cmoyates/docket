@@ -1,0 +1,87 @@
+/// The command palette, above everything else.
+namespace desktop
+
+const PALETTE_WIDTH: f32 = 620.0
+/// Fixed, so that the search field stays where it is while the results change.
+const PALETTE_HEIGHT: f32 = 440.0
+
+priv fn draw_result(ink: Ink, mut v: ui.View<Msg>, item: workspace.PaletteItem, position: u64, selected: bool, keys: [Shortcut]) {
+    let shape = v.style(ui.Style {
+        bg: .Some(if selected { ink.look.selected } else { ui.Color.clear() }), hover_bg: .Some(ink.look.hover), radius: 7.0
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row("item-$position", ui.Box { h: .Fixed(34.0), gap: 12.0, align: .Center, style: shape }) { mut v =>
+        v.on_click(.RunItem(position))
+        selectable(mut v, selected)
+        line(mut v, "title", item.title, ink.name)
+        if item.detail is .Some(words) { v.text_box("detail", words, .Fixed(220.0), .Fixed(18.0), ink.detail) }
+        if shortcut_for(item.action, keys) is .Some(name) { ui.kit.kbd(mut v, "key", name, ink.look.theme) }
+    }
+}
+
+priv fn draw_results(ink: Ink, mut v: ui.View<Msg>, palette: Palette, keys: [Shortcut], label: ui.StyleId) {
+    let items = palette.results.items
+    if items.is_empty() {
+        centered(ink, mut v, "empty", "Nothing matches", "Try another word.")
+        return
+    }
+    let inside = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        v.col("content", ui.Box { gap: 2.0, style: inside }) { mut v =>
+            let selected = palette.position()
+            for i in 0..items.len() {
+                if i == 0 || items[i - 1].group != items[i].group { v.text("group-$i", items[i].group, label) }
+                draw_result(ink, mut v, items[i], i, i == selected, keys)
+            }
+        }
+    }
+}
+
+priv fn draw_palette_panel(ink: Ink, mut v: ui.View<Msg>, palette: Palette, keys: [Shortcut]) {
+    let look = ink.look
+    let shape = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(look.card), border_w: 1.0, border: .Some(look.line), radius: 12.0
+        shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.35, clip_children: true
+    })
+    let field = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(18.0, 0.0), font: regular(14.0), color: .Some(look.text)
+    })
+    let edge = v.style(ui.Style { bg: .Some(look.line) })
+    let label = v.style(ui.Style {
+        font: medium(11.5), color: .Some(look.faint), pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0, bottom: 4.0 }
+    })
+    v.col("panel", ui.Box { w: .Fixed(PALETTE_WIDTH), h: .Fixed(PALETTE_HEIGHT), style: shape }) { mut v =>
+        v.describe_dialog()
+        v.key(.Escape, ui.Mods {}, .TogglePalette)
+        v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .TogglePalette)
+        v.field("search", "Type a command, or search…", palette.search, ui.FieldSpec { h: .Fixed(50.0), style: field }, |move text| .Search(move text))
+        v.on_key(.Down, ui.Mods {}, .MoveInPalette { down: true })
+        v.on_key(.Up, ui.Mods {}, .MoveInPalette { down: false })
+        v.on_key(.Enter, ui.Mods {}, .RunSelected)
+        v.on_key(.Escape, ui.Mods {}, .TogglePalette)
+        v.rect("edge", ui.Box { h: .Fixed(1.0), style: edge })
+        v.decorative()
+        draw_results(ink, mut v, palette, keys, label)
+        if palette.results.hidden > 0 { v.text("hidden", "${palette.results.hidden} more. Type to find them.", label) }
+    }
+}
+
+fn draw_palette(ink: Ink, mut v: ui.View<Msg>, palette: Palette, keys: [Shortcut]) {
+    let shade = ui.Color.srgb(0, 0, 0, if ink.look.theme is .Dark { 0.5 } else { 0.25 })
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(shade) })
+    let nothing = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.stack("palette", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: nothing })
+        v.on_click(.TogglePalette)
+        v.decorative()
+        v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("top", .Fill, .Fill)
+            v.row("middle", ui.Box {}) { mut v =>
+                v.spacer("left", .Fill, .Fixed(0.0))
+                draw_palette_panel(ink, mut v, palette, keys)
+                v.spacer("right", .Fill, .Fixed(0.0))
+            }
+            v.spacer("bottom", .Fill, .Fill)
+        }
+    }
+}
