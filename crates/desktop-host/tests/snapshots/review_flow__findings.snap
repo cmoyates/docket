@@ -7,7 +7,7 @@ window "Docket"
   status "4 to decide" ["live-polite"]
   list-box "To decide"
     label "To decide"
-    list-box-option "project-atlas now Let updateProject change the description 1 high 1 medium 1 low +1" ["selected"]
+    list-box-option "project-atlas now Let updateProject change the description 1 high 1 medium 1 low 1 info" ["selected"]
   button "Reviews"
   heading "Let updateProject change the description"
   label "project-atlas · main 53f616446c → update-project-details c403afba81"

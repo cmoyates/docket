@@ -7,7 +7,7 @@ window "Docket"
   status "4 to decide" ["live-polite"]
   list-box "To decide"
     label "To decide"
-    list-box-option "project-atlas now Let updateProject change the description 1 high 1 medium 1 low +1" ["unselected"]
+    list-box-option "project-atlas now Let updateProject change the description 1 high 1 medium 1 low 1 info" ["unselected"]
   heading "Reviews"
   button "Open the demo review"
   list-box "Reviews" ["clips"]
