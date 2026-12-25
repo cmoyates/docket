@@ -1,0 +1,209 @@
+/// Opens a repository and takes snapshots of a change.
+namespace repo
+
+/// The most files a change may touch.
+pub const MAX_CHANGED_FILES: u64 = 3_000
+
+/// A local repository, opened for reading.
+@derive(Eq)
+pub struct Repository {
+    priv git_dir: str
+    priv root: str
+    priv display_name: domain.Name
+}
+
+/// A snapshot with the text of both versions of every changed file, except files that are binary
+/// or too large.
+pub struct LoadedSnapshot {
+    pub snapshot: domain.ReviewSnapshot
+    /// By blob ID.
+    pub sources: Map<str, domain.SourceText>
+}
+
+/// The text of `file` on `side`, if it exists and was loaded.
+pub fn LoadedSnapshot.source(loaded: LoadedSnapshot, file: domain.ChangedFile, side: domain.Side) -> Option<domain.SourceText> {
+    let .Some(blob) = file.blob(side) else { return .None }
+    if (try loaded.sources.get(blob.as_str().to_owned())) is .Ok(source) { .Some(source.clone()) } else { .None }
+}
+
+priv fn folder_name(path: str) -> str {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { start = i + 1 }
+    }
+    path[start..path.len()].clone()
+}
+
+/// Opens the repository that holds `path`: a work tree, a folder inside one, or a bare one.
+pub fn Repository.open(path: str) -> Repository
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let .Ok(folder) = try std.path.resolve(path) else { fail .NotARepository }
+    // Ask from inside the folder; every later command names the repository outright.
+    let command = std.sys.command("git")
+    command.args = ["-C", folder.clone(), "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    command.env = .Some(clean_environment())
+    command.stderr = .Null
+    command.timeout_ns = TIMEOUT_NS
+    let answer = try { std.sys.run_bytes(command, 65_536)? } catch { std.sys.IoError { .. } => fail .Unavailable }
+    if answer.status != .Code(0) { fail .NotARepository }
+    let .Ok(git_dir) = try std.path.resolve(line(answer.stdout)) else { fail .NotARepository }
+    let root = if git_dir.ends_with("/.git") { git_dir[0..git_dir.len() - 5].clone() } else { git_dir.clone() }
+    let name = folder_name(root)
+    if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+    let display_name = match (try domain.Name.new(name)) {
+        .Ok(valid) => valid
+        .Err(_) => try { domain.Name.new("repository")? } catch { _ => fail .NotARepository }
+    }
+    Repository { git_dir: move git_dir, root: move root, display_name: move display_name }
+}
+
+/// The repository's folder.
+pub fn Repository.root(repository: Repository) -> str { repository.root.clone() }
+
+pub fn Repository.reference(repository: Repository) -> domain.RepositoryRef {
+    domain.RepositoryRef {
+        identity: domain.ContentDigest.of_bytes(std.bytes.of_str(repository.root))
+        display_name: repository.display_name.clone()
+    }
+}
+
+/// The commit that `revision` (a branch, tag, SHA or expression) names.
+pub fn Repository.resolve_commit(repository: Repository, revision: str) -> domain.ObjectId
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let arguments = ["rev-parse", "--verify", "--quiet", "--end-of-options", "$revision^{commit}"]
+    let answer = run_with_status(repository.git_dir, arguments, [])?
+    if !answer.success { fail .UnknownRevision }
+    if (try domain.ObjectId.new(line(answer.output))) is .Ok(commit) { return commit }
+    fail .UnknownRevision
+}
+
+/// The best common ancestor of two commits.
+pub fn Repository.merge_base(repository: Repository, one: domain.ObjectId, other: domain.ObjectId) -> domain.ObjectId
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let arguments = ["merge-base", "--end-of-options", one.as_str().to_owned(), other.as_str().to_owned()]
+    let answer = run_with_status(repository.git_dir, arguments, [])?
+    if !answer.success { fail .NoCommonAncestor }
+    if (try domain.ObjectId.new(line(answer.output))) is .Ok(commit) { return commit }
+    fail .UnexpectedOutput("merge-base")
+}
+
+/// Whether `ancestor` can be reached from `commit`.
+pub fn Repository.is_ancestor(repository: Repository, ancestor: domain.ObjectId, commit: domain.ObjectId) -> bool
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    match (try repository.merge_base(ancestor, commit)) {
+        .Ok(base) => base == ancestor
+        .Err(.NoCommonAncestor) => false
+        .Err(error) => fail error
+    }
+}
+
+/// Reads what `head` changes since it left `target`, as a pull request shows it.
+pub fn Repository.snapshot(repository: Repository, target: str, head: str, now: domain.UnixMillis) -> LoadedSnapshot
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let head_commit = repository.resolve_commit(head)?
+    let base = repository.merge_base(repository.resolve_commit(target)?, head_commit)?
+    repository.snapshot_between(base, head_commit, now)?
+}
+
+/// Reads the difference between exactly these two commits, such as those of a stored review.
+pub fn Repository.snapshot_between(repository: Repository, base: domain.ObjectId, head: domain.ObjectId, now: domain.UnixMillis) -> LoadedSnapshot
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let changes = parse_manifest(repository.diff_tree(base, head, ["--raw", "-z"])?)?
+    if changes.len() > MAX_CHANGED_FILES { fail .TooManyFiles { count: changes.len(), limit: MAX_CHANGED_FILES } }
+    let format = ["--patch", "--unified=3", "--diff-algorithm=myers", "--full-index"]
+    let patches = parse_patch(repository.diff_tree(base, head, format)?)?
+    let ids: Vec<domain.ObjectId> = []
+    for change in changes {
+        if change.old_blob is .Some(id) { ids.push(id.clone()) }
+        if change.new_blob is .Some(id) { ids.push(id.clone()) }
+    }
+    let sources = read_blobs(repository.git_dir, ids)?
+    let files: Vec<domain.ChangedFile> = []
+    let next: u64 = 0
+    for change in changes {
+        if next >= patches.len() { fail unexpected_patch() }
+        let patch = patches[next].clone()
+        next += 1
+        if change.status == .TypeChanged {
+            // Git writes a type change as a deletion followed by an addition.
+            if next >= patches.len() { fail unexpected_patch() }
+            patch.additions += patches[next].additions
+            patch.binary = patch.binary || patches[next].binary
+            for hunk in patches[next].hunks { patch.hunks.push(hunk) }
+            next += 1
+        }
+        if change.is_submodule { patch = FilePatch.default() }
+        let whitespace_only = !patch.hunks.is_empty() && equal_without_whitespace(sources, change.old_blob, change.new_blob)
+        files.push(domain.ChangedFile {
+            old_path: change.old_path.clone()
+            new_path: change.new_path.clone()
+            status: change.status
+            binary: patch.binary
+            whitespace_only: whitespace_only
+            old_blob: change.old_blob.clone()
+            new_blob: change.new_blob.clone()
+            additions: patch.additions
+            deletions: patch.deletions
+            hunks: patch.hunks.clone()
+        })
+    }
+    if next != patches.len() { fail unexpected_patch() }
+    // Binary content is of no use as text.
+    for file in files {
+        if file.binary {
+            if file.old_blob is .Some(id) { sources.remove(id.as_str().to_owned()) }
+            if file.new_blob is .Some(id) { sources.remove(id.as_str().to_owned()) }
+        }
+    }
+    LoadedSnapshot {
+        snapshot: domain.ReviewSnapshot {
+            repository: repository.reference()
+            base: base.clone()
+            head: head.clone()
+            files: move files
+            created_at: now
+        }
+        sources: move sources
+    }
+}
+
+priv fn Repository.diff_tree(repository: Repository, base: domain.ObjectId, head: domain.ObjectId, format: [str]) -> Vec<u8>
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let empty_tree = line(run(repository.git_dir, ["hash-object", "-t", "tree", "/dev/null"], [])?)
+    let arguments: Vec<str> = ["diff-tree", "-r", "--no-ext-diff", "--no-textconv", "--no-color", "--no-abbrev", "--find-renames=50%", "-l1000"]
+    for flag in format { arguments.push(flag.clone()) }
+    arguments.push("--end-of-options")
+    arguments.push(base.as_str().to_owned())
+    arguments.push(head.as_str().to_owned())
+    // Otherwise the change's own .gitattributes could declare its files binary and so hide what it
+    // does to them.
+    run(repository.git_dir, arguments, ["GIT_ATTR_SOURCE=$empty_tree"])?
+}
+
+priv fn is_whitespace(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' || byte == 12 }
+
+priv fn equal_without_whitespace(sources: Map<str, domain.SourceText>, old_id: Option<domain.ObjectId>, new_id: Option<domain.ObjectId>) -> bool {
+    let .Some(old_blob) = old_id else { return false }
+    let .Some(new_blob) = new_id else { return false }
+    let .Ok(old_source) = try sources.get(old_blob.as_str().to_owned()) else { return false }
+    let .Ok(new_source) = try sources.get(new_blob.as_str().to_owned()) else { return false }
+    let old = old_source.bytes()
+    let new = new_source.bytes()
+    let i: u64 = 0
+    let j: u64 = 0
+    loop {
+        while i < old.len() && is_whitespace(old[i]) { i += 1 }
+        while j < new.len() && is_whitespace(new[j]) { j += 1 }
+        if i == old.len() || j == new.len() { return i == old.len() && j == new.len() }
+        if old[i] != new[j] { return false }
+        i += 1
+        j += 1
+    }
+}

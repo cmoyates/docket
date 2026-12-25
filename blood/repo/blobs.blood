@@ -1,0 +1,104 @@
+/// Reads many blobs through one `git cat-file --batch`.
+namespace repo
+
+/// The largest file version Docket loads. A larger one is listed but not shown.
+pub const MAX_BLOB_BYTES: u64 = 4_194_304
+/// The most source text one snapshot holds in memory.
+const MAX_TOTAL_BYTES: u64 = 134_217_728
+const BLOB_COMMAND: str = "cat-file --batch"
+
+priv fn unexpected_blob() -> GitError { .UnexpectedOutput(BLOB_COMMAND) }
+
+/// What a process has written and nobody has read yet.
+priv struct Unread { bytes: std.bytes.Bytes, at: u64 }
+
+/// Reads more. The end of the output is an error: an answer was still due.
+priv fn Unread.fill(mut unread: Unread, mut child: std.sys.IoChild) fails { GitError } {
+    if unread.at == unread.bytes.len() {
+        unread.bytes = std.bytes.Bytes.new()
+        unread.at = 0
+    }
+    let read = try { child.read_stdout_within(mut unread.bytes, TIMEOUT_NS)? } catch {
+        std.sys.IoError { kind, .. } => fail failure_of(kind, BLOB_COMMAND)
+    }
+    if read == 0 { fail unexpected_blob() }
+}
+
+/// The next line, without its break.
+priv fn Unread.line(mut unread: Unread, mut child: std.sys.IoChild) -> str fails { GitError } {
+    let line: Vec<u8> = []
+    loop {
+        while unread.at < unread.bytes.len() {
+            let byte = unread.bytes.view_of()[unread.at]
+            unread.at += 1
+            if byte == '\n' { return std.text.from_utf8_lossy(line) }
+            line.push(byte)
+        }
+        unread.fill(mut child)?
+    }
+}
+
+/// The next `size` bytes. They are dropped unless `keep` is set.
+priv fn Unread.take(mut unread: Unread, mut child: std.sys.IoChild, size: u64, keep: bool) -> Vec<u8> fails { GitError } {
+    let taken: Vec<u8> = []
+    let left = size
+    while left > 0 {
+        let ready = unread.bytes.len() - unread.at
+        if ready == 0 {
+            unread.fill(mut child)?
+            continue
+        }
+        let part = if ready < left { ready } else { left }
+        if keep { taken.append_move(unread.bytes.view_of()[unread.at..unread.at + part].to_vec()) }
+        unread.at += part
+        left -= part
+    }
+    taken
+}
+
+priv fn read_answers(mut child: std.sys.IoChild, ids: [domain.ObjectId]) -> Map<str, domain.SourceText> fails { GitError } {
+    let sources: Map<str, domain.SourceText> = Map.new()
+    let unread = Unread { bytes: std.bytes.Bytes.new(), at: 0 }
+    let total: u64 = 0
+    for id in ids {
+        let name = id.as_str().to_owned()
+        if sources.contains(name) { continue }
+        // One question, then its whole answer: neither pipe can fill up while the other waits.
+        if (try child.write_all(std.bytes.of_str("$name\n"))).is_err() { fail .Unavailable }
+        let parts = unread.line(mut child)?.split(" ")
+        if parts.len() == 2 && parts[1] == "missing" { continue }
+        if parts.len() != 3 { fail unexpected_blob() }
+        let digits = std.bytes.of_str(parts[2])
+        let end: u64 = 0
+        let .Some(size) = read_number(digits, mut end) else { fail unexpected_blob() }
+        if end != digits.len() { fail unexpected_blob() }
+        let length = size.to_u64()
+        let keep = parts[1] == "blob" && length <= MAX_BLOB_BYTES && total + length <= MAX_TOTAL_BYTES
+        let content = unread.take(mut child, length, keep)?
+        // The content, then a line break.
+        if !unread.line(mut child)?.is_empty() { fail unexpected_blob() }
+        if keep {
+            total += length
+            sources.insert(name, domain.SourceText.new(move content))
+        }
+    }
+    sources
+}
+
+/// The content of `ids`, without those that are missing, not blobs, or too large.
+priv fn read_blobs(git_dir: str, ids: [domain.ObjectId]) -> Map<str, domain.SourceText>
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    let command = git(git_dir, ["cat-file", "--batch"], [])
+    // Each answer has its own time limit.
+    command.timeout_ns = 0
+    command.stderr = .Capture
+    let child = try { std.sys.spawn_io(command, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail .Unavailable }
+    let answers = try read_answers(mut child, ids)
+    // Also ends the process when reading stopped early.
+    child.abort()
+    match answers {
+        .Ok(sources) => sources
+        .Err(error) => fail error
+    }
+}

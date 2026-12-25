@@ -1,0 +1,93 @@
+/// Parses `git diff-tree --raw -z`: which files changed, and between which blobs.
+namespace repo
+
+const RAW_COMMAND: str = "diff-tree --raw"
+/// The mode of a submodule. Its object is a commit in another repository, not a blob here.
+const GITLINK_MODE: str = "160000"
+
+/// One changed file, before its content is read.
+@derive(Eq, Show)
+priv struct RawChange {
+    status: domain.FileStatus
+    old_path: Option<domain.RepoPath>
+    new_path: Option<domain.RepoPath>
+    old_blob: Option<domain.ObjectId>
+    new_blob: Option<domain.ObjectId>
+    is_submodule: bool
+}
+
+priv fn unexpected_raw() -> GitError { .UnexpectedOutput(RAW_COMMAND) }
+
+/// Where the bytes up to the next `separator` start and end, or `None` at the end. The separator is
+/// skipped.
+priv fn next_part(bytes: [u8], separator: u8, mut at: u64) -> Option<(u64, u64)> {
+    if at > bytes.len() { return .None }
+    let start = at
+    let end = start
+    while end < bytes.len() && bytes[end] != separator { end += 1 }
+    at = end + 1
+    .Some((start, end))
+}
+
+priv fn utf8(bytes: [u8]) -> Option<str> { try std.text.from_utf8(bytes.to_vec()) }
+
+priv fn read_path(output: [u8], mut at: u64) -> domain.RepoPath fails { GitError } {
+    let .Some((start, end)) = next_part(output, 0, mut at) else { fail unexpected_raw() }
+    let .Some(text) = utf8(output[start..end]) else { fail .NonUtf8Path }
+    if (try domain.RepoPath.new(text)) is .Ok(path) { return path }
+    fail unexpected_raw()
+}
+
+priv fn read_blob(mode: str, id: str) -> Option<domain.ObjectId> fails { GitError } {
+    let absent = true
+    for i in 0..id.len() {
+        if id.byte(i) != '0' { absent = false }
+    }
+    if absent || mode == GITLINK_MODE { return .None }
+    if (try domain.ObjectId.new(id)) is .Ok(blob) { return .Some(blob) }
+    fail unexpected_raw()
+}
+
+priv fn read_status(letter: str) -> domain.FileStatus fails { GitError } {
+    if letter.is_empty() { fail unexpected_raw() }
+    match letter.byte(0) {
+        'A' => .Added
+        'M' => .Modified
+        'D' => .Deleted
+        'R' => .Renamed
+        'C' => .Copied
+        'T' => .TypeChanged
+        _ => fail unexpected_raw()
+    }
+}
+
+/// Parses records of the form `:oldmode newmode oldid newid status NUL path NUL [path NUL]`.
+priv fn parse_manifest(output: [u8]) -> Vec<RawChange> fails { GitError } {
+    let changes: Vec<RawChange> = []
+    let at: u64 = 0
+    while next_part(output, 0, mut at) is .Some((start, end)) {
+        if start == end { continue }
+        let .Some(header) = utf8(output[start..end]) else { fail unexpected_raw() }
+        if !header.starts_with(":") { fail unexpected_raw() }
+        let fields = header[1..header.len()].clone()
+        let parts = fields.split(" ")
+        if parts.len() < 5 { fail unexpected_raw() }
+        let status = read_status(parts[4])?
+        let first = read_path(output, mut at)?
+        let old_path: Option<domain.RepoPath> = if status == .Added { .None } else { .Some(first.clone()) }
+        let new_path: Option<domain.RepoPath> = match status {
+            .Deleted => .None
+            .Added | .Modified | .TypeChanged => .Some(first.clone())
+            .Renamed | .Copied => .Some(read_path(output, mut at)?)
+        }
+        changes.push(RawChange {
+            status: status
+            old_path: move old_path
+            new_path: move new_path
+            old_blob: read_blob(parts[0], parts[2])?
+            new_blob: read_blob(parts[1], parts[3])?
+            is_submodule: parts[0] == GITLINK_MODE || parts[1] == GITLINK_MODE
+        })
+    }
+    changes
+}

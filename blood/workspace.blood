@@ -1,5 +1,1 @@
-/// Docket in Blood. The Rust workspace beside it stays the reference until this one replaces it.
-Workspace {
-    members: ["domain"]
-    toolchain: "0.0.23"
-}
+Workspace { members: ["domain", "fixtures", "repo"], toolchain: "0.0.23" }
