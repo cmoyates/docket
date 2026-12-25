@@ -1,0 +1,153 @@
+namespace desktop
+
+priv fn numbered(from: u64, to: u64) -> str {
+    let text = ""
+    for i in from..to + 1 { text.push("line $i\n") }
+    text
+}
+
+/// A change of one file from `old` to `new`, as if it had been read from a repository.
+fn change_of(path: str, old: str, new: str) -> repo.LoadedSnapshot
+    fails { domain.InvalidRepoPath, domain.InvalidObjectId, domain.InvalidText } {
+    let before = domain.ObjectId.new("a".repeat(40))?
+    let after = domain.ObjectId.new("b".repeat(40))?
+    let file = domain.ChangedFile {
+        old_path: .Some(domain.RepoPath.new(path)?)
+        new_path: .Some(domain.RepoPath.new(path)?)
+        status: .Modified
+        binary: false
+        whitespace_only: false
+        old_blob: .Some(before.clone())
+        new_blob: .Some(after.clone())
+        additions: 1
+        deletions: 1
+        hunks: []
+    }
+    let sources: Map<str, domain.SourceText> = Map.new()
+    sources.insert("a".repeat(40), domain.SourceText.new(std.bytes.of_str(old)))
+    sources.insert("b".repeat(40), domain.SourceText.new(std.bytes.of_str(new)))
+    repo.LoadedSnapshot {
+        snapshot: domain.ReviewSnapshot {
+            repository: domain.RepositoryRef { identity: domain.ContentDigest.of_bytes("demo"), display_name: domain.Name.new("demo")? }
+            base: before
+            head: after
+            files: [file]
+            created_at: domain.UnixMillis { value: 0 }
+        }
+        sources: move sources
+    }
+}
+
+/// Rows as text: `F` file, `~n` skipped, and the numbers of a line.
+priv fn drawn(rows: [DiffRow]) -> str {
+    let words: Vec<str> = []
+    for row in rows {
+        words.push(match row {
+            .File(file) => "F$file"
+            .Notice(_) => "notice"
+            .Skipped { old, new, count, .. } => "~$count@$old/$new"
+            .Line { old, new, changed, .. } => if changed { "$old|$new" } else { "$old=$new" }
+        })
+    }
+    std.text.join(words, " ")
+}
+
+test "a change shows three lines around it and says what it leaves out" {
+    let before = numbered(1, 20)
+    let after = before.replace("line 10\n", "line ten\nline ten and a half\n")
+    let files = file_diffs(change_of("src/a.ts", before, after)?)
+    assert drawn(rows_of(files, false)) == "F0 ~6@1/1 7=7 8=8 9=9 10|0 0|10 0|11 11=12 12=13 13=14 ~7@14/15"
+    assert drawn(rows_of(files, true)) == "F0 ~6@1/1 7=7 8=8 9=9 10|10 0|11 11=12 12=13 13=14 ~7@14/15"
+}
+
+test "a change at the edges, an added file and an empty side" {
+    let files = file_diffs(change_of("a", "one\ntwo\nthree\n", "1\ntwo\n3\n")?)
+    assert drawn(rows_of(files, false)) == "F0 1|0 0|1 2=2 3|0 0|3"
+    let added = file_diffs(change_of("a", "", "one\ntwo")?)
+    assert drawn(rows_of(added, false)) == "F0 0|1 0|2"
+    let same = file_diffs(change_of("a", "one\n", "one\n")?)
+    assert drawn(rows_of(same, false)) == "F0 notice"
+}
+
+test "revealed lines join their neighbours, whichever side they were asked for on" {
+    let before = numbered(1, 30)
+    let after = before.replace("line 2\n", "")
+    let files = file_diffs(change_of("a", before, after)?)
+    assert drawn(rows_of(files, false)) == "F0 1=1 2|0 3=2 4=3 5=4 ~25@6/5"
+    assert files[0].unchanged_at(.Old, 20) == .Some(18)
+    assert files[0].unchanged_at(.New, 19) == .Some(18)
+    assert files[0].unchanged_at(.Old, 2) is .None
+    assert files[0].unchanged_at(.Old, 31) is .None
+    files[0].reveal(17, 20)
+    // Line 6 is a gap of one line, which is shown as well.
+    files[0].reveal(5, 6)
+    assert drawn(rows_of(files, false)) == "F0 1=1 2|0 3=2 4=3 5=4 6=5 7=6 ~11@8/7 19=18 20=19 21=20 ~9@22/21"
+}
+
+test "every line of both sides is in the rows once" {
+    let before = ""
+    let after = ""
+    for i in 0..400 {
+        if i % 7 != 0 { before.push("shared $i\n") }
+        if i % 11 != 0 { after.push("shared $i\n") }
+        if i % 50 == 0 { after.push("new $i\n") }
+    }
+    let files = file_diffs(change_of("a", before, after)?)
+    files[0].reveal(0, 1000)
+    for split in [false, true] {
+        let old: u64 = 0
+        let new: u64 = 0
+        for row in rows_of(files, split) {
+            if row.line_on(.Old) is .Some(line) { old += 1; assert line == old }
+            if row.line_on(.New) is .Some(line) { new += 1; assert line == new }
+        }
+        assert old == files[0].old.line_count()
+        assert new == files[0].new.line_count()
+    }
+}
+
+test "hidden characters are spelled out in the code" {
+    let files = file_diffs(change_of("a.ts", "a\n", "a \u{202e}b\n")?)
+    assert files[0].new.line(0) == "a ⟨U+202E⟩b"
+}
+
+test "tabs and wide characters keep their columns" {
+    assert width_of("\tab") == 6
+    assert width_of("ab\tc") == 5
+    assert width_of("日本 x") == 6
+    assert width_of("é🔥") == 3
+    assert nearest_boundary("日本 x", 0.9) == 0
+    assert nearest_boundary("日本 x", 1.1) == 2
+    assert nearest_boundary("\tab", 1.0) == 0
+    assert nearest_boundary("\tab", 3.0) == 4
+    assert nearest_boundary("abc", 99.0) == 3
+    assert text_between("日本 x", 2, 5) == "本 "
+    assert text_between("\tab", 0, 5) == "\ta"
+    assert text_between("abc", 1, 99) == "bc"
+    assert text_between("abc", 2, 2) == ""
+    assert text_between("abc", 5, 9) == ""
+}
+
+test "a word is found by any of its characters" {
+    assert word_at("let user_id = 1", 5) == (4, 11)
+    assert word_at("let user_id = 1", 4) == (4, 11)
+    assert word_at("let user_id = 1", 10) == (4, 11)
+    assert word_at("let user_id = 1", 12) == (12, 13)
+    assert word_at("ab", 9) == (2, 2)
+}
+
+test "pieces keep every character on the grid" {
+    let text = "\tlet 日 = \"é\""
+    let code = CodeText.new(text, "ts")
+    let found = pieces(text, code.tones(0), 0, 100)
+    for piece in found {
+        assert width_of(text[0..piece.start]) == piece.column
+        assert piece.columns == width_of(text[0..piece.end]) - piece.column
+    }
+    let first = found[0]
+    assert text[first.start..first.end] == "let"
+    assert first.column == 4 && first.tone is .Keyword
+    let cut = pieces("abcdef", [], 2, 4)
+    assert cut.len() == 1
+    assert cut[0].start == 2 && cut[0].end == 4 && cut[0].column == 2
+}

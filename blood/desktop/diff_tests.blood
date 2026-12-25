@@ -1,0 +1,189 @@
+/// The diff under a pointer, without a window.
+namespace desktop
+
+/// How wide code is without a window: 7.8 points at the body size of 13.
+const ADVANCE: f32 = 7.5
+const DIFF_WIDTH: f32 = 1000.0
+const DIFF_HEIGHT: f32 = 600.0
+
+priv fn draw_alone(d: Diff, mut v: ui.View<Msg>) { draw_diff(d, Look.dark(), mut v) }
+
+priv fn on_alone(mut d: Diff, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Diff(event) => d.handle(event) }
+    move cmds
+}
+
+priv fn scene_of(d: Diff) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(4096, DIFF_WIDTH, DIFF_HEIGHT)
+    show(mut scene, d)
+    scene
+}
+
+priv fn show(mut scene: ui.Scene<Msg>, d: Diff) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(d, mut shell, ui.OutlineText {}, draw_alone)
+}
+
+priv fn send(mut scene: ui.Scene<Msg>, mut d: Diff, input: ui.Input) {
+    scene.input_with(mut d, input, draw_alone, on_alone)
+    show(mut scene, d)
+}
+
+/// The middle of row `index` on screen.
+priv fn y_of(d: Diff, index: u64) -> f32 { ui.engine.points(d.tops[index] - d.list.offset()) + LINE_HEIGHT / 2.0 }
+
+/// The horizontal position of `column` in the unified diff.
+priv fn x_of(column: u64) -> f32 { UNIFIED_GUTTER + column.to_f32() * ADVANCE }
+
+priv fn drag(mut scene: ui.Scene<Msg>, mut d: Diff, from: (f32, f32), to: (f32, f32)) {
+    let (from_x, from_y) = from
+    let (to_x, to_y) = to
+    send(mut scene, mut d, .Down { x: from_x, y: from_y })
+    send(mut scene, mut d, .Move { x: to_x, y: to_y })
+    send(mut scene, mut d, .Up { x: to_x, y: to_y })
+}
+
+test "dragging selects code without numbers and signs, in either direction" {
+    let d = Diff.new(file_diffs(change_of("a.ts", "same\n\told 日本 text\nend\n", "same\nnew text\nend\n")?), false, DIFF_HEIGHT)
+    // Rows: file, same, old, new, end.
+    let scene = scene_of(d)
+    let from_y = y_of(d, 2)
+    let to_y = y_of(d, 3)
+    drag(mut scene, mut d, (x_of(8), from_y), (x_of(3), to_y))
+    assert d.selected_text() == .Some("日本 text\nnew")
+    drag(mut scene, mut d, (x_of(3), to_y), (x_of(8), from_y))
+    assert d.selected_text() == .Some("日本 text\nnew")
+    // Halfway into a wide character, the nearer edge counts.
+    drag(mut scene, mut d, (x_of(8) + 3.0, from_y), (x_of(10) + 3.0, from_y))
+    assert d.selected_text() == .Some("日")
+}
+
+priv fn click(mut scene: ui.Scene<Msg>, mut d: Diff, x: f32, y: f32) {
+    send(mut scene, mut d, .Down { x: x, y: y })
+    send(mut scene, mut d, .Up { x: x, y: y })
+}
+
+test "a click selects nothing, two select a word and three a line" {
+    let d = Diff.new(file_diffs(change_of("a.ts", "x\n", "const user_id = 1\n")?), false, DIFF_HEIGHT)
+    let scene = scene_of(d)
+    let y = y_of(d, 2)
+    click(mut scene, mut d, x_of(12) + 6.0, y)
+    assert d.selection is .None
+    click(mut scene, mut d, x_of(12) + 6.0, y)
+    assert d.selected_text() == .Some("user_id")
+    click(mut scene, mut d, x_of(12) + 6.0, y)
+    assert d.selected_text() == .Some("const user_id = 1")
+}
+
+test "in the split diff a selection stays on its side" {
+    let d = Diff.new(file_diffs(change_of("a", "one\nold 2\nold 3\nend\n", "one\nnew 2\nend\n")?), true, DIFF_HEIGHT)
+    let scene = scene_of(d)
+    let first = y_of(d, 1)
+    let last = y_of(d, 4)
+    drag(mut scene, mut d, (SPLIT_GUTTER, first), (DIFF_WIDTH - 10.0, last))
+    assert d.selected_text() == .Some("one\nold 2\nold 3\nend")
+    drag(mut scene, mut d, (DIFF_WIDTH / 2.0 + SPLIT_GUTTER, first), (DIFF_WIDTH - 10.0, last))
+    // The new side has no third line, and nothing is made up for it.
+    assert d.selected_text() == .Some("one\nnew 2\nend")
+}
+
+test "a selection outlives its rows and follows the wheel and the edge" {
+    let added = ""
+    for i in 1..2001 { added.push("line $i\n") }
+    let d = Diff.new(file_diffs(change_of("a", "", added)?), false, DIFF_HEIGHT)
+    let scene = scene_of(d)
+    let start = y_of(d, 3)
+    send(mut scene, mut d, .Down { x: x_of(0), y: start })
+    for _ in 0..100 { send(mut scene, mut d, .Wheel { x: x_of(0), y: start, dy: 200.0 }) }
+    send(mut scene, mut d, .Move { x: x_of(9), y: start })
+    let wheeled = d.selected_text() ?? ""
+    assert wheeled.starts_with("line 3\nline 4\n")
+    assert wheeled.ends_with("line 1002\nline 1003")
+    let before = d.list.offset()
+    send(mut scene, mut d, .Move { x: x_of(9), y: DIFF_HEIGHT + 40.0 })
+    assert d.list.offset() == before + ui.engine.units(40.0)
+    send(mut scene, mut d, .Up { x: x_of(9), y: DIFF_HEIGHT + 40.0 })
+    assert !d.dragging
+}
+
+test "long lines move sideways, and what is selected moves with them" {
+    let long = "0123456789".repeat(40)
+    let d = Diff.new(file_diffs(change_of("a", "", "$long\n")?), false, DIFF_HEIGHT)
+    let scene = scene_of(d)
+    let y = y_of(d, 1)
+    send(mut scene, mut d, .Wheel { x: x_of(0), y: y, dy: 0.0, dx: ADVANCE * 5.0 })
+    drag(mut scene, mut d, (x_of(0), y), (x_of(3), y))
+    assert d.selected_text() == .Some("567")
+    send(mut scene, mut d, .Wheel { x: x_of(0), y: y, dy: 0.0, dx: 100_000.0 })
+    drag(mut scene, mut d, (x_of(0), y), (DIFF_WIDTH - 1.0, y))
+    assert (d.selected_text() ?? "").ends_with("789")
+    send(mut scene, mut d, .Wheel { x: x_of(0), y: y, dy: 0.0, dx: -100_000.0 })
+    assert d.first_column(ADVANCE) == 0
+}
+
+test "a jump shows and marks lines that were left out" {
+    let before = ""
+    for i in 1..501 { before.push("line $i\n") }
+    let d = Diff.new(file_diffs(change_of("src/a.ts", before, before.replace("line 2\n", "two\n"))?), false, DIFF_HEIGHT)
+    let path = domain.RepoPath.new("src/a.ts")?
+    d.go_to(workspace.Target { path: path.clone(), side: .New, lines: .Some(domain.LineRange.new(300, 302)?) })
+    let marked: Vec<u64> = []
+    for row in d.rows {
+        if row.line_on(.New) is .Some(line) {
+            if d.marks(0, .New, line) { marked.push(line) }
+        }
+    }
+    assert marked == [300, 301, 302]
+    let at = d.list.shown()
+    let on_screen = false
+    for i in at.first..at.end {
+        if d.rows[i].line_on(.New) == Option<u64>.Some(300) { on_screen = true }
+    }
+    assert on_screen
+    // The mark survives the other layout, and a jump to the file alone removes it.
+    d.toggle_split()
+    assert d.marks(0, .New, 301)
+    d.go_to(workspace.Target { path: path.clone(), side: .New, lines: .None })
+    assert !d.marks(0, .New, 301)
+    assert d.list.offset() == 0
+}
+
+test "clicking on left-out lines shows them and keeps the place" {
+    let before = ""
+    for i in 1..101 { before.push("line $i\n") }
+    let d = Diff.new(file_diffs(change_of("a", before, before.replace("line 50\n", "fifty\n"))?), false, DIFF_HEIGHT)
+    let scene = scene_of(d)
+    let rows = d.rows.len()
+    // Rows: file, 46 lines left out, 47, 48, 49, ...
+    let y = y_of(d, 1)
+    click(mut scene, mut d, 300.0, y)
+    assert d.rows.len() == rows + 45
+    assert d.selection is .None
+}
+
+test "files are stepped through with their names at the top" {
+    let files: Vec<FileDiff> = []
+    for name in ["a", "b", "c"] {
+        let text = ""
+        for i in 0..60 { text.push("$name $i\n") }
+        let made = file_diffs(change_of(name, "", text)?)
+        files.append_move(move made)
+    }
+    let d = Diff.new(move files, false, DIFF_HEIGHT)
+    assert d.current_file() == .Some(0)
+    d.next_file()
+    assert d.current_file() == .Some(1)
+    d.scroll_lines(5.0)
+    d.previous_file()
+    assert d.current_file() == .Some(1)
+    d.previous_file()
+    assert d.current_file() == .Some(0)
+    d.previous_file()
+    assert d.list.offset() == 0
+}
+
+test "the diff fills its pane" {
+    let d = Diff.new(file_diffs(change_of("src/a.ts", "one\ntwo\n", "one\nzwei\n")?), true, DIFF_HEIGHT)
+    let scene = scene_of(d)
+    assert scene.rect_of(ui.key("diff")) is .Some(area) && area.w == DIFF_WIDTH && area.h == DIFF_HEIGHT
+}

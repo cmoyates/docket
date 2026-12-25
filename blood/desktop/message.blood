@@ -1,0 +1,7 @@
+namespace desktop
+
+/// What the reviewer did in the window.
+@derive(Eq)
+pub enum Msg {
+    Diff(DiffEvent)
+}

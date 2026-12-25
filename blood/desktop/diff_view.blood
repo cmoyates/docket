@@ -1,0 +1,165 @@
+/// Draws the diff. Code is painted straight onto its row, character by character on the grid that
+/// [[Diff]] selects by.
+namespace desktop
+
+/// Columns drawn of one line at most, which is wider than any screen.
+const MOST_COLUMNS: u64 = 600
+
+/// How wide a character of code is.
+priv fn measured_advance(mut v: ui.View<Msg>) -> f32 {
+    let sample = "0000000000"
+    let width = v.measure_text(sample, code_font()) / 10.0
+    if width > 0.0 { width } else { 7.0 }
+}
+
+priv fn change_word(status: domain.FileStatus) -> str {
+    match status {
+        .Added => "Added"
+        .Deleted => "Deleted"
+        .Renamed => "Renamed"
+        .Copied => "Copied"
+        .Modified => "Modified"
+        .TypeChanged => "Type changed"
+    }
+}
+
+priv fn paint_words(mut v: ui.View<Msg>, text: str, x: f32, width: f32, color: ui.Color, font: ui.Font) {
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, 0.0, width, LINE_HEIGHT), color: color, font: font })
+}
+
+/// One line of one side, on the open row.
+priv fn paint_code(
+    d: Diff, look: Look, mut v: ui.View<Msg>, index: u64, half: Option<domain.Side>, gutter: f32, advance: f32,
+) {
+    let row = d.rows[index]
+    let side = half ?? (if row.line_on(.New).is_some() { domain.Side.New } else { domain.Side.Old })
+    let .Some(line) = row.line_on(side) else {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 10_000.0, LINE_HEIGHT), fill: look.absent })
+        return
+    }
+    let changed = if row is .Line { changed, .. } { changed } else { false }
+    let file = row.file()
+    if changed {
+        let fill = if side == .Old { look.removed } else { look.added }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 10_000.0, LINE_HEIGHT), fill: fill })
+    }
+    let cited = d.marks(file, side, line)
+    // In the unified diff an unchanged line stands for both sides.
+    let cited_old = if half is .None { if row.line_on(.Old) is .Some(old) { d.marks(file, .Old, old) } else { false } } else { false }
+    if cited || cited_old {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 10_000.0, LINE_HEIGHT), fill: look.marked })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 3.0, LINE_HEIGHT), fill: look.warning })
+    }
+    let first = d.first_column(advance)
+    if d.selected_in(index, half) is .Some((from, to)) {
+        // An empty line in the middle of a selection still shows that it is part of it.
+        let from_shown = std.num.max(from, first) - first
+        let to_shown = std.num.max(to, first) - first
+        let width = std.num.max((to_shown - from_shown).to_f32() * advance, if from == to && d.dragging { 0.0 } else { 3.0 })
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(gutter + from_shown.to_f32() * advance, 0.0, width, LINE_HEIGHT), fill: look.selection
+        })
+    }
+    let numbers = ui.Font.aligned(11.0, ui.FACE_MONO, .Right)
+    if half is .None {
+        if row.line_on(.Old) is .Some(old) { paint_words(mut v, "$old", 8.0, 42.0, look.faint, numbers) }
+        if row.line_on(.New) is .Some(new) { paint_words(mut v, "$new", 52.0, 42.0, look.faint, numbers) }
+    } else {
+        paint_words(mut v, "$line", 6.0, 40.0, look.faint, numbers)
+    }
+    if changed {
+        let sign = if side == .Old { "−" } else { "+" }
+        paint_words(mut v, sign, gutter - 14.0, 12.0, if side == .Old { look.danger } else { look.good }, code_font())
+    }
+    let code = if side == .Old { d.files[file].old.line(line - 1) } else { d.files[file].new.line(line - 1) }
+    let tones = if side == .Old { d.files[file].old.tones(line - 1) } else { d.files[file].new.tones(line - 1) }
+    for piece in pieces(code, tones, first, first + MOST_COLUMNS) {
+        paint_words(mut v, code[piece.start..piece.end], gutter + (piece.column - first).to_f32() * advance,
+            piece.columns.to_f32() * advance + 2.0, look.tone(piece.tone), code_font())
+    }
+    v.describe(0, code)
+}
+
+/// The name of a file, above its lines and at the top while they scroll.
+priv fn file_heading(file: FileDiff, look: Look, mut v: ui.View<Msg>) {
+    let name = v.style(ui.Style { font: medium(13.0), color: .Some(look.text) })
+    let aside = v.style(ui.Style { font: regular(12.0), color: .Some(look.muted) })
+    let plus = v.style(ui.Style { font: medium(12.0), color: .Some(look.good) })
+    let minus = v.style(ui.Style { font: medium(12.0), color: .Some(look.danger) })
+    v.text("path", file.path, name)
+    if file.previous_path is .Some(previous) { v.text("previous", "from $previous", aside) }
+    v.space()
+    v.text("status", change_word(file.status), aside)
+    v.text("added", "+${file.additions}", plus)
+    v.text("removed", "−${file.deletions}", minus)
+}
+
+priv fn heading_style(look: Look, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(look.panel), pad: ui.Insets.xy(16.0, 0.0), clip_children: true })
+}
+
+pub fn draw_diff(d: Diff, look: Look, mut v: ui.View<Msg>) {
+    let advance = measured_advance(mut v)
+    let at = d.list.shown()
+    let heading = heading_style(look, mut v)
+    let clipped = v.style(ui.Style { clip_children: true })
+    let quiet = v.style(ui.Style { font: regular(12.5), color: .Some(look.muted) })
+    let padded = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0) })
+    let between = v.style(ui.Style { bg: .Some(look.absent), hover_bg: .Some(look.selected), pad: ui.Insets.xy(16.0, 0.0) })
+    let ground = v.style(ui.Style { bg: .Some(look.base) })
+    v.col("diff", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        v.list("lines", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+            for i in at.first..at.end {
+                match d.rows[i] {
+                    .File(file) => v.row_ix(i, ui.Box { h: .Fixed(FILE_HEIGHT), gap: 12.0, align: .Center, style: heading }) { mut v =>
+                        file_heading(d.files[file], look, mut v)
+                    }
+                    .Notice(file) => v.row_ix(i, ui.Box { h: .Fixed(NOTICE_HEIGHT), align: .Center, style: padded }) { mut v =>
+                        v.text("notice", d.files[file].notice ?? "", quiet)
+                    }
+                    .Skipped { count, .. } => v.row_ix(i, ui.Box { h: .Fixed(SKIPPED_HEIGHT), align: .Center, style: between }) { mut v =>
+                        v.on_click(.Diff(.Reveal(i)))
+                        v.text("skipped", if count == 1 { "Show 1 unchanged line" } else { "Show $count unchanged lines" }, quiet)
+                    }
+                    .Line { .. } => if d.split {
+                        v.row_ix(i, ui.Box { h: .Fixed(LINE_HEIGHT) }) { mut v =>
+                            v.row("old", ui.Box { w: .Fill, h: .Fill, style: clipped }) { mut v =>
+                                paint_code(d, look, mut v, i, .Some(.Old), SPLIT_GUTTER, advance)
+                            }
+                            v.row("new", ui.Box { w: .Fill, h: .Fill, style: clipped }) { mut v =>
+                                paint_code(d, look, mut v, i, .Some(.New), SPLIT_GUTTER, advance)
+                            }
+                        }
+                    } else {
+                        v.row_ix(i, ui.Box { h: .Fixed(LINE_HEIGHT), style: clipped }) { mut v =>
+                            paint_code(d, look, mut v, i, .None, UNIFIED_GUTTER, advance)
+                        }
+                    }
+                }
+            }
+            if at.sticky is .Some(pinned) {
+                if d.rows[pinned.row] is .File(file) {
+                    v.row("pinned", ui.Box { h: .Fixed(FILE_HEIGHT), gap: 12.0, align: .Center, style: heading }) { mut v =>
+                        file_heading(d.files[file], look, mut v)
+                    }
+                }
+            }
+        }
+    }
+    let dragging = d.dragging
+    v.on_input(|move event| {
+        let spot = Spot { x: event.x, y: event.y, width: event.rect.w, advance: advance }
+        match event.kind {
+            .Wheel { dx, dy, .. } => .Send(.Diff(.Wheel { at: spot, dx: dx, dy: dy }))
+            .Down { button, clicks } => if button is .Left {
+                .Send(.Diff(.Press { at: spot, clicks: clicks, extend: event.mods.shift }))
+            } else {
+                .Pass
+            }
+            .Move => if dragging { .Send(.Diff(.Drag(spot))) } else { .Pass }
+            .Up { .. } => .Send(.Diff(.Release))
+            .Cancel => .Send(.Diff(.Release))
+            _ => .Pass
+        }
+    })
+}

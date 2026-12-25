@@ -1,0 +1,190 @@
+/// Lines of code on a grid of equal columns, so that a position on screen is always one character.
+namespace desktop
+
+/// A tab reaches the next multiple of this many columns.
+const TAB_COLUMNS: u64 = 4
+/// Longer files are shown without colours.
+const MAX_COLOURED_BYTES: u64 = 2_000_000
+
+/// One side of a file: its text, safe to draw, with the lines and colours found once.
+pub struct CodeText {
+    priv text: str
+    /// Where each line starts and ends, without its line break.
+    priv lines: Vec<(u64, u64)>
+    priv spans: Vec<syntax.Span>
+    /// Where the spans of each line start; one more entry than there are lines.
+    priv first_spans: Vec<u64>
+}
+
+pub fn CodeText.empty() -> CodeText {
+    CodeText { text: "", lines: [], spans: [], first_spans: [0] }
+}
+
+/// `text` as it is in the repository. `language` is a file name's extension.
+pub fn CodeText.new(text: str, language: str) -> CodeText {
+    let shown = domain.reveal_hidden_characters(text)
+    let lines: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    for i in 0..shown.len() {
+        if shown.byte(i) == '\n' {
+            lines.push((start, i))
+            start = i + 1
+        }
+    }
+    if start < shown.len() { lines.push((start, shown.len())) }
+    let spans: Vec<syntax.Span> = []
+    let first_spans: Vec<u64> = [0]
+    let lexer = syntax.start(if shown.len() > MAX_COLOURED_BYTES { "" } else { language })
+    let of_line: Vec<syntax.Span> = []
+    for (from, to) in lines {
+        syntax.lex_line(mut lexer, shown[from..to], mut of_line)
+        for span in of_line { spans.push(span) }
+        first_spans.push(spans.len())
+    }
+    CodeText { text: move shown, lines: move lines, spans: move spans, first_spans: move first_spans }
+}
+
+pub fn CodeText.line_count(code: CodeText) -> u64 { code.lines.len() }
+
+/// The text of the line at `index`, counted from 0.
+pub fn CodeText.line(code: CodeText, index: u64) -> str {
+    if index >= code.lines.len() { return "" }
+    let (from, to) = code.lines[index]
+    code.text[from..to].clone()
+}
+
+/// Everything, for comparing two sides.
+fn CodeText.bytes(code: CodeText) -> [u8] { code.text }
+
+/// The colours of the line at `index`.
+pub fn CodeText.tones(code: CodeText, index: u64) -> [syntax.Span] {
+    if index >= code.lines.len() { return code.spans.view_of()[0..0] }
+    code.spans.view_of()[code.first_spans[index]..code.first_spans[index + 1]]
+}
+
+/// A character on the grid. `end` is where the next one starts in the text.
+@derive(Copy, Eq, Show)
+struct Cell { end: u64, columns: u64 }
+
+/// The character that starts at byte `at` and in `column`.
+fn cell_at(text: str, at: u64, column: u64) -> Cell {
+    let byte = text.byte(at)
+    if byte == '\t' { return Cell { end: at + 1, columns: TAB_COLUMNS - column % TAB_COLUMNS } }
+    let alone = at + 1 >= text.len() || text.byte(at + 1) < 0x80
+    if byte < 0x80 && alone { return Cell { end: at + 1, columns: 1 } }
+    let cluster = std.text.cluster_at(text, at)
+    Cell { end: cluster.end, columns: if cluster.width == 0 { 1 } else { cluster.width } }
+}
+
+/// How many columns `text` takes.
+pub fn width_of(text: str) -> u64 {
+    let at: u64 = 0
+    let column: u64 = 0
+    while at < text.len() {
+        let cell = cell_at(text, at, column)
+        at = cell.end
+        column += cell.columns
+    }
+    column
+}
+
+/// The boundary between two characters that is nearest to `column`, which may be fractional.
+pub fn nearest_boundary(text: str, column: f32) -> u64 {
+    let at: u64 = 0
+    let start: u64 = 0
+    while at < text.len() {
+        let cell = cell_at(text, at, start)
+        if column < start.to_f32() + cell.columns.to_f32() / 2.0 { return start }
+        at = cell.end
+        start += cell.columns
+    }
+    start
+}
+
+/// The characters that start in the columns `from..to`.
+pub fn text_between(text: str, from: u64, to: u64) -> str {
+    let at: u64 = 0
+    let column: u64 = 0
+    let first = text.len()
+    let last = text.len()
+    while at < text.len() {
+        if column >= from && first == text.len() { first = at }
+        if column >= to { last = at; break }
+        let cell = cell_at(text, at, column)
+        at = cell.end
+        column += cell.columns
+    }
+    if first >= last { "" } else { text[first..last].clone() }
+}
+
+priv fn is_word_byte(byte: u8) -> bool {
+    byte == '_' || byte == '$' || byte >= 0x80 || (byte >= '0' && byte <= '9')
+        || (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+}
+
+/// The columns of the word, or the single character, at `column`.
+pub fn word_at(text: str, column: u64) -> (u64, u64) {
+    let at: u64 = 0
+    let start: u64 = 0
+    let word_start: u64 = 0
+    let in_word = false
+    while at < text.len() {
+        let cell = cell_at(text, at, start)
+        let is_word = is_word_byte(text.byte(at))
+        if !is_word || !in_word { word_start = start }
+        in_word = is_word
+        let next = start + cell.columns
+        if column < next {
+            if !is_word { return (start, next) }
+            // Go on to the end of the word.
+            let end = next
+            at = cell.end
+            while at < text.len() && is_word_byte(text.byte(at)) {
+                let more = cell_at(text, at, end)
+                at = more.end
+                end += more.columns
+            }
+            return (word_start, end)
+        }
+        at = cell.end
+        start = next
+    }
+    (start, start)
+}
+
+/// Characters to draw in one go: next to each other, of one colour, one column each. A wide or
+/// unusual character is a piece of its own, so that it can't push what follows off the grid.
+@derive(Copy, Eq, Show)
+pub struct Piece { pub start: u64, pub end: u64, pub column: u64, pub columns: u64, pub tone: syntax.Tone }
+
+/// What to draw of a line in the columns `from..to`.
+pub fn pieces(text: str, tones: [syntax.Span], from: u64, to: u64) -> Vec<Piece> {
+    let found: Vec<Piece> = []
+    let at: u64 = 0
+    let column: u64 = 0
+    let span: u64 = 0
+    while at < text.len() && column < to {
+        let cell = cell_at(text, at, column)
+        while span < tones.len && tones[span].end <= at { span += 1 }
+        let tone = if span < tones.len { tones[span].tone } else { syntax.Tone.Plain }
+        let byte = text.byte(at)
+        let plain = byte < 0x80 && cell.end == at + 1 && byte != '\t'
+        if column >= from && byte != ' ' && byte != '\t' {
+            let joined = false
+            if plain && !found.is_empty() {
+                let last = found.len() - 1
+                let before = found[last]
+                // A piece of one-byte characters has as many bytes as columns.
+                if before.end == at && before.tone == tone && before.end - before.start == before.columns {
+                    found[last].end = cell.end
+                    found[last].columns += 1
+                    joined = true
+                }
+            }
+            if !joined { found.push(Piece { start: at, end: cell.end, column: column, columns: cell.columns, tone: tone }) }
+        }
+        at = cell.end
+        column += cell.columns
+    }
+    found
+}
