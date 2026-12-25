@@ -75,13 +75,47 @@ jobs:
       - run: cargo machete
 
   # Everything but the window, which needs a graphics library that this image doesn't have.
-  # Run `just test-blood desktop` on a Mac for that.
   blood:
     name: Blood
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       PACKAGES: domain evidence fixtures github repo semantic store surfaces analysis workspace
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/bootstrap-tools.sh') }}
+      - run: scripts/bootstrap-tools.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      # The C sources that Blood links come from the Cargo registry.
+      - run: scripts/vendor-sources.sh
+      - run: blood pkg fetch
+        working-directory: blood
+      - run: blood check $PACKAGES
+        working-directory: blood
+      - run: blood lint $PACKAGES
+        working-directory: blood
+      - run: blood test $PACKAGES
+        working-directory: blood
+
+  # The window, on the only system that it is made for so far.
+  blood-window:
+    name: Blood window
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      PACKAGES: desktop
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
