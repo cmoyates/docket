@@ -212,6 +212,26 @@ test "cancelling leaves a usable review" {
     }
 }
 
+test "an analysis that found nothing is not one that never ran" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let repository = "${folder.path()}/quiet.git"
+        let builder = fixtures.Builder.create(repository)?
+        let base = builder.commit("one", .None, [fixtures.TreeFile.text("notes.md", "one\n")])?
+        let head = builder.commit("two", .Some(base.clone()), [fixtures.TreeFile.text("notes.md", "two\n")])?
+        let provider = analysis.Provider { source: .Local(analysis.Mock { behavior: .Normal, pace: PACE }), sends_code_elsewhere: false }
+        let model = Model.open("${folder.path()}/data", provider, at(0))?
+        defer model.close()
+        model.dispatch(.ReviewChange(NewReview { title: domain.Title.new("Quiet")?, repository: repository, target: base, head: head }))
+        assert review(model)?.no_findings.starts_with("Nothing has been analyzed.")
+        model.dispatch(.StartAnalysis)
+        let _ = model.tick(at(60_000))
+        assert review(model)?.findings.is_empty()
+        assert review(model)?.no_findings.starts_with("The analysis finished and reported nothing.")
+    }
+}
+
 test "every way a provider can fail ends the run and keeps the diff" {
     let ways: Vec<(analysis.MockBehavior, str)> = [
         (.FailsAt { index: 5 }, "The demo provider was asked to fail."),

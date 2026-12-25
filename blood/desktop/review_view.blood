@@ -157,12 +157,7 @@ priv fn draw_finding(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.
 
 priv fn draw_findings(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.ReviewScreen) {
     if review.findings.is_empty() {
-        let explanation = if review.progress.is_some() {
-            "The analysis is running. Findings appear as they come in."
-        } else {
-            "Nothing has been analyzed. You can read what changed, or start the analysis."
-        }
-        paragraph(mut v, "empty", explanation, ink.body)
+        paragraph(mut v, "empty", review.no_findings, ink.body)
         return
     }
     v.col("findings", ui.Box { gap: 6.0 }) { mut v =>

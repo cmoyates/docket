@@ -47,6 +47,8 @@ pub struct ReviewScreen {
     pub files: Vec<FileRow>
     pub tab: ReviewTab
     pub findings: Vec<FindingRow>
+    /// What to say when there are none. An analysis that found nothing is not one that never ran.
+    pub no_findings: str
     pub finding: Option<FindingCard>
     pub panel: PanelView
     pub summary: Vec<str>
@@ -328,6 +330,7 @@ priv fn Model.review_screen(model: Model, open: OpenReview) -> ReviewScreen {
         files: model.file_rows(open)
         tab: model.tab
         findings: move findings
+        no_findings: no_findings(open)
         finding: move card
         panel: model.panel(open)
         summary: summary_of(open)
@@ -338,6 +341,15 @@ priv fn Model.review_screen(model: Model, open: OpenReview) -> ReviewScreen {
         notice: model.notice.clone()
         actions: actions(open)
         judgements: judgements(open, selected)
+    }
+}
+
+priv fn no_findings(open: OpenReview) -> str {
+    if !open.active.is_empty() { return "The analysis is running. Findings appear as they come in." }
+    if open.runs.is_empty() { return "Nothing has been analyzed. You can read what changed, or start the analysis." }
+    match open.runs[open.runs.len() - 1].run.status {
+        .Completed(_) => "The analysis finished and reported nothing. That doesn't show that the change is right."
+        .Failed { .. } | .Cancelled | .Running => "The last analysis didn't finish, and reported nothing before it ended."
     }
 }
 
