@@ -71,35 +71,46 @@ test "mistakes in the command line are named" {
 }
 
 test "an orchestrator in TypeScript runs in Bun, any other by itself" {
-    let script = orchestrator_command("packages/orchestrator/src/main.ts", .None, "/data")
+    let script = orchestrator_command("packages/orchestrator/src/main.ts", .None, .None, "/data")
     assert script.program == "bun" && script.arguments == ["--no-env-file", "--config=/dev/null", "packages/orchestrator/src/main.ts"]
-    let program = orchestrator_command("dist/orchestrator", .None, "/data")
+    let program = orchestrator_command("dist/orchestrator", .None, .None, "/data")
     assert program.program == "dist/orchestrator" && program.arguments.is_empty()
 }
 
-test "a company's model gets its own key, and code only after a question" {
-    let options = parse(["--orchestrator", "x", "--model", "claude-sonnet-5-6", "--provider", "anthropic"])?
-    let command = orchestrator_command("x", options.model, "/data")
-    assert command.arguments == ["anthropic", "claude-sonnet-5-6", "/data/answers.sqlite"]
-    assert command.secret == .Some("ANTHROPIC_API_KEY")
-    assert provider_for(options).sends_code_to == .Some("claude-sonnet-5-6, by Anthropic")
-    let other = parse(["--provider", "openai", "--orchestrator", "x", "--model", "gpt-6-sol"])?
-    assert orchestrator_command("x", other.model, "/data").arguments[0] == "openai"
-    assert orchestrator_command("x", other.model, "/data").secret == .Some("OPENAI_API_KEY")
-    assert orchestrator_command("x", .None, "/data").secret.is_none()
-    let halves: Vec<Vec<str>> = [["--provider", "openai"], ["--orchestrator", "x", "--model", "m"]]
-    for half in halves { assert problem_with(half) == Option<InvalidOptions>.Some(.ProviderAndModel) }
-    assert problem_with(["--provider", "openai", "--model", "m"]) == Option<InvalidOptions>.Some(.ModelWithoutOrchestrator)
+priv fn recipient_of(model: Option<ChosenModel>) -> Option<str> {
+    let setup = Setup { orchestrator: .Some("x"), mock: .Normal, data_folder: "/data" }
+    setup.provider(model, .None).sends_code_to.clone()
 }
 
-test "a company's model doesn't start without its key" {
-    let options = parse(["--orchestrator", "x", "--model", "m", "--provider", "openai"])?
-    let other = std.sys.EnvMap.empty().set("ANTHROPIC_API_KEY", "k")?.set("OPENAI_API_KEY", "")?
-    provide { std.sys.Env.Fixed(move other) } {
-        assert (try options.check_key()) is .Err(.NoKey(name)) && name == "OPENAI_API_KEY"
-        assert (try parse(["--demo"])?.check_key()) is .Ok(_)
-    }
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty().set("OPENAI_API_KEY", "k")?) } { options.check_key()? }
+test "a company's model gets its own key, and code only after a question" {
+    let options = parse(["--model", "claude-sonnet-5-6", "--provider", "anthropic"])?
+    let command = orchestrator_command("x", options.model, .None, "/data")
+    assert command.arguments == ["anthropic", "claude-sonnet-5-6", "/data/answers.sqlite"]
+    assert command.secret is .Some(secret) && secret.name == "ANTHROPIC_API_KEY" && secret.value.is_none()
+    assert recipient_of(options.model) == .Some("claude-sonnet-5-6, by Anthropic")
+    let other = parse(["--provider", "openai", "--model", "gpt-6-sol"])?
+    let asked = orchestrator_command("x", other.model, .Some("entered"), "/data")
+    assert asked.arguments[0] == "openai" && !asked.arguments.contains("entered")
+    assert asked.secret is .Some(entered) && entered.name == "OPENAI_API_KEY" && entered.value == .Some("entered")
+    assert orchestrator_command("x", .None, .None, "/data").secret.is_none()
+    let halves: Vec<Vec<str>> = [["--provider", "openai"], ["--orchestrator", "x", "--model", "m"]]
+    for half in halves { assert problem_with(half) == Option<InvalidOptions>.Some(.ProviderAndModel) }
+    let refused = InvalidOptions.InvalidValue { option: "--model", value: "-m" }
+    assert problem_with(["--provider", "openai", "--model", "-m"]) == .Some(refused)
+}
+
+test "a ChatGPT plan is named in the question, and needs no key" {
+    let options = parse(["--model", "gpt-6.1-sol", "--provider", "chatgpt"])?
+    let command = orchestrator_command("x", options.model, .None, "/data")
+    assert command.arguments == ["chatgpt", "gpt-6.1-sol", "/data/answers.sqlite"] && command.secret.is_none()
+    assert recipient_of(options.model) == .Some("gpt-6.1-sol, by OpenAI, on your ChatGPT plan")
+}
+
+test "without a model Docket's own checks review, wherever the orchestrator is" {
+    let setup = Setup { orchestrator: .Some("x"), mock: .Normal, data_folder: "/data" }
+    assert setup.provider(.None, .None).source is .Local(_)
+    let chosen = ChosenModel { name: "gpt-6.1-sol", company: .ChatGpt }
+    assert setup.provider(.Some(chosen), .None).source is .Orchestrator(_)
 }
 
 test "the log is private, and a full one is set aside" {

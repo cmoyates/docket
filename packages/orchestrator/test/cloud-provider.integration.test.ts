@@ -8,7 +8,7 @@ import { Effect, Redacted, Stream } from "effect";
 import { noCache, openAnswerCache } from "../src/answer-cache.ts";
 import { partsOf } from "../src/change-parts.ts";
 import { layerCloudProvider } from "../src/cloud-provider.ts";
-import type { Company } from "../src/cloud-provider.ts";
+import type { Access } from "../src/cloud-provider.ts";
 import type { AnalyzeRequest } from "../src/provider.ts";
 import { runAnalysis } from "../src/run-analysis.ts";
 import { demoRequest, file } from "./support.ts";
@@ -131,18 +131,18 @@ const standIn = (...replies: readonly Reply[]) =>
   );
 
 /** Everything one run sends, decoded as strictly as Docket decodes it. */
-const run = (company: Company, apiUrl: string, cache = noCache, what = request) =>
+const run = (access: Access, apiUrl: string, cache = noCache, what = request) =>
   runAnalysis(what).pipe(
     Stream.mapEffect((event) => decodeProviderEvent(event)),
     Stream.runCollect,
     Effect.map((events) => Array.from(events)),
     Effect.provide(
       layerCloudProvider({
-        apiKey: Redacted.make(KEY),
+        access,
         apiUrl,
         cache,
-        company,
         model: "test-model",
+        secret: Effect.succeed(Redacted.make(KEY)),
       }),
     ),
   );

@@ -55,6 +55,15 @@ fn Workspace.withdraw_consent(mut ws: Workspace) needs { std.sys.Fs } fails { Wo
     ws.log.push(LogEntry.new(.Info, "consent.withdrawn").text("review_id", ws.open[0].review.id.as_str().to_owned()))
 }
 
+/// Has later analyses done by `provider`. One that is under way goes on with the one before.
+fn Workspace.use_provider(mut ws: Workspace, provider: analysis.Provider) needs { std.sys.Fs } {
+    ws.provider = provider.clone()
+    if ws.open.is_empty() { return }
+    // The agreement was about the one before.
+    ws.open[0].may_send = false
+    ws.recall_consent()
+}
+
 /// Finds out what the reviewer has agreed to. If that can't be read, they are asked again.
 fn Workspace.recall_consent(mut ws: Workspace) needs { std.sys.Fs } {
     let .Some(recipient) = ws.provider.sends_code_to else { return }

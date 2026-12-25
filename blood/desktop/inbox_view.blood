@@ -33,7 +33,11 @@ fn draw_inbox(ink: Ink, mut v: ui.View<Msg>, inbox: workspace.InboxScreen, statu
         v.text("title", "Reviews", ink.title)
         v.describe_heading()
         v.space()
-        button(ink, mut v, "open-demo", "Open the demo review", .Primary, .Run(.OpenDemo))
+        v.row("actions", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            button(ink, mut v, "open-demo", "Open the demo", .Quiet, .Run(.OpenDemo))
+            button(ink, mut v, "settings", "Settings", .Plain, .ToggleSettings)
+            button(ink, mut v, "open", "Open a review…", .Primary, .ToggleOpener)
+        }
     }
     if inbox.notice is .Some(problem) { notice(ink, mut v, problem) }
     if inbox.downloading is .Some(label) { draw_download(ink, mut v, label) }
@@ -44,7 +48,7 @@ fn draw_inbox(ink: Ink, mut v: ui.View<Msg>, inbox: workspace.InboxScreen, statu
         }
     }
     if inbox.reviews.is_empty() {
-        centered(ink, mut v, "empty", "No reviews yet", "Press ⌘K and paste the address of a pull request, or open the demo review.")
+        centered(ink, mut v, "empty", "No reviews yet", "Open a pull request or a branch with ⌘O, or look at the demo with d.")
     } else {
         v.scroll("reviews", ui.Box { h: .Fill }) { mut v =>
             v.col("content", ui.Box { gap: 6.0, style: inside }) { mut v =>
@@ -52,5 +56,5 @@ fn draw_inbox(ink: Ink, mut v: ui.View<Msg>, inbox: workspace.InboxScreen, statu
             }
         }
     }
-    key_hints(ink, mut v, "j/k select · Return open · d demo · x delete · q queue · ⌘K commands", status)
+    key_hints(ink, mut v, "j/k select · Return open · x delete · q queue · ⌘O open · ⌘, settings · ⌘K commands", status)
 }

@@ -1,0 +1,95 @@
+/// The orchestrator as a helper for the settings: it signs in to ChatGPT and lists models. It says
+/// what happens in lines of JSON. The window never sees a token.
+namespace desktop
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+enum AccountEventKind {
+    /// The browser was asked to open a page.
+    Open
+    SignedIn
+    SignedOut
+    Models
+    Failed
+}
+
+@derive(Eq, Show, std.Json)
+struct AccountEvent {
+    kind: AccountEventKind
+    /// An address, who signed in, or what went wrong.
+    text: str
+    names: Vec<str>
+}
+
+/// The most that a helper may say, in bytes.
+const MOST_ACCOUNT_OUTPUT: u64 = 262_144
+
+linear struct Helper {
+    child: std.sys.IoChild
+    incoming: Vec<u8>
+    /// Whether it goes on when nobody listens any more.
+    finishes: bool
+}
+
+/// Starts the orchestrator in `file` for the settings, with `words` for what to do.
+fn Helper.start(file: str, words: [str], secret: Option<analysis.Secret>) -> Helper
+    needs { std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError } {
+    let (program, arguments) = orchestrator_start(file)
+    arguments.push("account-events")
+    for word in words { arguments.push(word.clone()) }
+    let process = std.sys.command(program)
+    process.args = move arguments
+    process.env = .Some(analysis.environment_with(secret))
+    let finishes = words == ["sign-out"]
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    options.stderr = .Null
+    Helper { child: std.sys.spawn_io(process, options)?, incoming: [], finishes: finishes }
+}
+
+/// What a helper said since the last look, and whether it has nothing more to say.
+@derive(Eq, Show)
+struct AccountNews { events: Vec<AccountEvent>, ended: bool }
+
+fn Helper.poll(mut helper: Helper) -> AccountNews {
+    let news = AccountNews { events: [], ended: false }
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        match (try helper.child.read_stdout_within(mut chunk, 0)) {
+            .Ok(count) => if count == 0 { news.ended = true }
+            .Err(error) => {
+                if error.kind != .TimedOut { news.ended = true }
+                break
+            }
+        }
+        helper.incoming.push_bytes(chunk.view_of())
+        if helper.incoming.len() > MOST_ACCOUNT_OUTPUT { news.ended = true }
+        if news.ended { break }
+    }
+    let start: u64 = 0
+    for i in 0..helper.incoming.len() {
+        if helper.incoming[i] != '\n' { continue }
+        // A line that isn't an event says nothing. Without a last event, the end counts as a failure.
+        if (try std.json.decode_bytes<AccountEvent>(helper.incoming[start..i])) is .Ok(event) { news.events.push(event) }
+        start = i + 1
+    }
+    helper.incoming.drop_front(start)
+    news
+}
+
+/// Ends the helper, or leaves it alone if it has to finish.
+fn Helper.stop(move helper: Helper) needs { std.sys.Process } {
+    let Helper { child, finishes, .. } = move helper
+    if !finishes {
+        child.abort()
+        return
+    }
+    match move child.detach() {
+        .Ok(_) => {}
+        .Err(problem) => {
+            let std.sys.IoDetachError { child: attached, .. } = move problem
+            attached.abort()
+        }
+    }
+}

@@ -84,7 +84,20 @@ priv fn completed_line(ink: Ink, mut v: ui.View<Msg>, review: workspace.QueueRow
     }
 }
 
-fn draw_queue(ink: Ink, mut v: ui.View<Msg>, queue: workspace.Queue) {
+/// Who reviews. Pressing it opens the settings.
+priv fn draw_reviewer(ink: Ink, mut v: ui.View<Msg>, reviewer: str) {
+    let edge = v.style(ui.Style { bg: .Some(ink.look.line) })
+    let shape = v.style(ui.Style { hover_bg: .Some(ink.look.hover), pad: ui.Insets.xy(20.0, 0.0) })
+    v.rect("reviewer-edge", ui.Box { h: .Fixed(1.0), style: edge })
+    v.decorative()
+    v.row("reviewer", ui.Box { h: .Fixed(52.0), gap: 8.0, align: .Center, style: shape }) { mut v =>
+        presses(mut v, .ToggleSettings)
+        line(mut v, "name", reviewer, ink.detail)
+        v.text("settings", "Settings", ink.detail)
+    }
+}
+
+fn draw_queue(ink: Ink, mut v: ui.View<Msg>, queue: workspace.Queue, reviewer: str) {
     let side = v.style(ui.Style { bg: .Some(ink.look.panel) })
     let edge = v.style(ui.Style { bg: .Some(ink.look.line) })
     let header = v.style(ui.Style { pad: header_insets(20.0) })
@@ -112,6 +125,7 @@ fn draw_queue(ink: Ink, mut v: ui.View<Msg>, queue: workspace.Queue) {
                 }
             }
         }
+        draw_reviewer(ink, mut v, reviewer)
     }
     v.rect("queue-edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
     v.decorative()

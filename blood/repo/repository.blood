@@ -79,6 +79,29 @@ pub fn Repository.resolve_commit(repository: Repository, revision: str) -> domai
     fail .UnknownRevision
 }
 
+/// The branches to choose from when a review starts.
+@derive(Eq, Show)
+pub struct Branches {
+    /// The one with the latest commit first. Those of a remote come with its name.
+    pub names: Vec<str>
+    /// The one that is checked out.
+    pub current: Option<str>
+}
+
+pub fn Repository.branches(repository: Repository) -> Branches needs { std.sys.Process, std.sys.Env } fails { GitError } {
+    // A remote's HEAD is another name for one of its branches, and has a target.
+    let format = "--format=%(if)%(symref)%(then)%(else)%(HEAD)%(refname:lstrip=2)%(end)"
+    let arguments = ["for-each-ref", "--sort=-committerdate", format, "refs/heads", "refs/remotes"]
+    let branches = Branches { names: [], current: .None }
+    for row in std.text.from_utf8_lossy(run(repository.git_dir, arguments, [])?).split("\n") {
+        if row.len() < 2 { continue }
+        let name = row[1..row.len()].clone()
+        if row.byte(0) == '*' { branches.current = .Some(name.clone()) }
+        branches.names.push(move name)
+    }
+    branches
+}
+
 /// The best common ancestor of two commits.
 pub fn Repository.merge_base(repository: Repository, one: domain.ObjectId, other: domain.ObjectId) -> domain.ObjectId
     needs { std.sys.Process, std.sys.Env }

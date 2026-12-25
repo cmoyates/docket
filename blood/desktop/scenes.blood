@@ -2,7 +2,7 @@
 namespace desktop
 
 @derive(Copy, Eq, Show)
-pub enum Scene { Inbox, Breakdown, Diff, Analyzing, Finding, Panel, Comment, Palette }
+pub enum Scene { Inbox, Breakdown, Diff, Analyzing, Finding, Panel, Comment, Palette, Settings, Opener }
 
 fn parse_scene(name: str) -> Scene fails { InvalidOptions } {
     match name {
@@ -14,6 +14,8 @@ fn parse_scene(name: str) -> Scene fails { InvalidOptions } {
         "panel" => .Panel
         "comment" => .Comment
         "palette" => .Palette
+        "settings" => .Settings
+        "opener" => .Opener
         _ => fail .InvalidValue { option: "--scene", value: name.clone() }
     }
 }
@@ -31,7 +33,7 @@ pub fn set_scene(mut model: workspace.Model, scene: Scene, now: domain.UnixMilli
     model.dispatch(.StartAnalysis)
     let _ = model.tick(domain.UnixMillis { value: now.value + (if scene == .Analyzing { SCENE_MIDWAY } else { SCENE_LATER }) })
     match scene {
-        .Inbox => model.dispatch(.CloseReview)
+        .Inbox | .Settings | .Opener => model.dispatch(.CloseReview)
         .Diff | .Finding => {
             model.dispatch(.SelectNext)
             model.dispatch(.ShowDiff)

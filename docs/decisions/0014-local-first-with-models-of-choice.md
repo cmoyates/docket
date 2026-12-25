@@ -1,6 +1,6 @@
 # 14. Everything is kept on this computer, and a model is the reviewer's choice
 
-Status: accepted (2026-12-25). Replaces the model half of [ADR 0009](0009-model-privacy-and-blood-isolation.md).
+Status: accepted (2026-12-25). Replaces the model half of [ADR 0009](0009-model-privacy-and-blood-isolation.md). [ADR 0015](0015-sign-in-with-chatgpt.md) adds a sign-in as another way to reach OpenAI.
 
 ## Context
 
@@ -10,16 +10,16 @@ A review should open in an instant and without a network, also when it is about 
 
 - Everything is kept in SQLite files in the data folder. `reviews.sqlite` holds the reviews, `pull-requests.sqlite` what GitHub said about a pull request, `answers.sqlite` what a model answered, `consents.sqlite` what may be sent to whom. A pull request's commits are in a Git repository beside them.
 - Blood's own `bsqlite` reads and writes Docket's files. They stay ordinary SQLite files. The orchestrator writes `answers.sqlite` with the SQLite that comes with Bun.
-- The network is used for two things only: downloading a pull request when the reviewer asks, through their own `gh` and `git`, and asking a model.
+- The network is used for two things only: downloading a pull request when the reviewer asks, through their own `gh` and `git`, and models: asking one, listing them, and signing in.
 - An answer is found again by everything that decides it: the model, the instructions and the code. The same code is not sent or paid for twice. Deleting a review deletes the answers that were kept for it.
 
 ## Decision: models
 
-- Without `--provider` and `--model`, no code leaves this computer.
+- Until the reviewer chooses a model, in the settings or with `--provider` and `--model`, no code leaves this computer. The settings are kept in `settings.json` in the data folder. The command line overrides them for one start.
 - A model is one of Anthropic's or OpenAI's. Models on this computer, through Ollama and the like, were built first and taken out again: two companies are enough for now, and that code needed its own checks that a model which looks local is.
 - Anthropic and OpenAI are reached through `@effect/ai-anthropic` and `@effect/ai-openai`. They match the Effect version that the orchestrator is written in, so there is no second way to handle failures, time limits and schemas, as Vercel's AI SDK would bring.
 - Before code leaves this computer, Docket names the model, its company, the files, the number of lines and what is kept back. The answer counts for one repository and one model, and can be taken back.
-- The API key comes from the environment. Only the chosen company's reaches the orchestrator. It is never an argument, never logged and never stored.
+- The API key comes from the environment, or from the macOS keychain, where the settings put it. Only the chosen company's reaches the orchestrator, in its environment. It is never an argument, never logged, and never in a file of Docket's.
 - OpenAI is asked not to store the request. What a company keeps by its own terms is outside Docket's control.
 
 ## Considered: LiveStore

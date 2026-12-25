@@ -1,0 +1,194 @@
+/// The settings, above everything else.
+namespace desktop
+
+const SETTINGS_WIDTH: f32 = 640.0
+const SETTINGS_HEIGHT: f32 = 560.0
+
+/// A text field that looks like the others.
+fn text_field(ink: Ink, mut v: ui.View<Msg>, key: str, hint: str, text: str, send: (move str) -> Msg, enter: Msg, escape: Msg) {
+    let field = v.style(ui.Style {
+        bg: .Some(ink.look.panel), border_w: 1.0, border: .Some(ink.look.line), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0)
+        font: regular(13.0), color: .Some(if text.is_empty() { ink.look.muted } else { ink.look.text })
+    })
+    v.field(key, hint, text, ui.FieldSpec { h: .Fixed(32.0), style: field }, send)
+    v.on_key(.Enter, ui.Mods {}, enter.clone())
+    v.on_key(.Escape, ui.Mods {}, escape.clone())
+}
+
+/// A panel in the middle of the window, above everything else. A click beside it does `close`.
+fn floating(ink: Ink, mut v: ui.View<Msg>, key: str, width: f32, height: f32, close: Msg, body: (mut ui.View<Msg>) -> ()) {
+    let look = ink.look
+    let shade = ui.Color.srgb(0, 0, 0, if look.theme is .Dark { 0.5 } else { 0.25 })
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(shade) })
+    let nothing = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let shape = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(look.card), border_w: 1.0, border: .Some(look.line), radius: 12.0
+        shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.35, clip_children: true
+    })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: nothing })
+        v.on_click(close.clone())
+        v.decorative()
+        v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("top", .Fill, .Fill)
+            v.row("middle", ui.Box {}) { mut v =>
+                v.spacer("left", .Fill, .Fixed(0.0))
+                v.col("panel", ui.Box { w: .Fixed(width), h: .Fixed(height), style: shape }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, close.clone())
+                    body(mut v)
+                }
+                v.spacer("right", .Fill, .Fixed(0.0))
+            }
+            v.spacer("bottom", .Fill, .Fill)
+        }
+    }
+}
+
+/// The title of a floating panel, with a button that closes it.
+fn panel_header(ink: Ink, mut v: ui.View<Msg>, title: str, close: Msg) {
+    let bar = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 16.0, top: 0.0, bottom: 0.0 } })
+    v.row("header", ui.Box { h: .Fixed(56.0), align: .Center, style: bar }) { mut v =>
+        v.text("title", title, ink.title)
+        v.describe_heading()
+        v.space()
+        button(ink, mut v, "close", "Close", .Quiet, close)
+    }
+}
+
+/// A row to choose from.
+fn choice(ink: Ink, mut v: ui.View<Msg>, key: str, words: str, aside: str, selected: bool, msg: Msg) {
+    let shape = v.style(ui.Style {
+        bg: .Some(if selected { ink.look.selected } else { ui.Color.clear() }), hover_bg: .Some(ink.look.hover), radius: 7.0
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    v.row(key, ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center, style: shape }) { mut v =>
+        presses(mut v, msg)
+        selectable(mut v, selected)
+        line(mut v, "words", words, ink.name)
+        if !aside.is_empty() { v.text("aside", aside, ink.detail) }
+    }
+}
+
+priv fn draw_checks(ink: Ink, mut v: ui.View<Msg>, in_use: bool) {
+    paragraph(mut v, "about", "Docket's own checks run on this computer, without a model. No code leaves it.", ink.body)
+    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if in_use {
+            v.text("in-use", "In use", ink.detail)
+        } else {
+            button(ink, mut v, "use", "Use Docket's checks", .Primary, .Settings(.UseChecks))
+        }
+    }
+}
+
+priv fn draw_way_in(ink: Ink, mut v: ui.View<Msg>, company: Company) {
+    match company {
+        .ChatGpt => {
+            let about = "Reviews can use your ChatGPT Plus or Pro plan, and count against its limits. OpenAI asks you in your browser whether Docket may do that. Docket sees neither your password nor your conversations."
+            paragraph(mut v, "about", about, ink.body)
+            v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                button(ink, mut v, "sign-in", "Continue with ChatGPT", .Primary, .Settings(.SignIn { another: false }))
+            }
+        }
+        .Anthropic | .OpenAi => {
+            let name = if company == .Anthropic { "Anthropic" } else { "OpenAI" }
+            let about = "Reviews need an API key from $name, and are charged to its account. Copy the key, then paste it here. It is kept in the macOS keychain."
+            paragraph(mut v, "about", about, ink.body)
+            v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                button(ink, mut v, "paste", "Paste the key", .Primary, .Settings(.PasteKey))
+                let page: Page = if company == .Anthropic { .AnthropicKeys } else { .OpenAiKeys }
+                button(ink, mut v, "get", "Get a key", .Quiet, .Settings(.Visit(page)))
+            }
+        }
+    }
+}
+
+/// How the company is reached, and how to end that.
+priv fn draw_connection(ink: Ink, mut v: ui.View<Msg>, panel: SettingsPanel, company: Company) {
+    let words = match company {
+        .ChatGpt => if panel.account is .Some(name) { "Signed in as $name" } else { "Signed in with ChatGPT" }
+        .Anthropic | .OpenAi => {
+            if panel.key_source == Option<KeySource>.Some(.Environment) {
+                "The API key comes from ${company.key_name() ?? ""}"
+            } else {
+                "The API key is in the macOS keychain"
+            }
+        }
+    }
+    v.row("connection", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        line(mut v, "words", words, ink.detail)
+        if company == .ChatGpt {
+            button(ink, mut v, "usage", "Usage and limits", .Quiet, .Settings(.Visit(.ChatGptUsage)))
+            button(ink, mut v, "another", "Other account", .Quiet, .Settings(.SignIn { another: true }))
+            button(ink, mut v, "sign-out", "Sign out", .Quiet, .Settings(.SignOut))
+        } else if panel.key_source == Option<KeySource>.Some(.Keychain) {
+            button(ink, mut v, "forget", "Forget the key", .Quiet, .Settings(.ForgetKey))
+        }
+    }
+}
+
+priv fn draw_models(ink: Ink, mut v: ui.View<Msg>, panel: SettingsPanel, in_use: Option<str>) {
+    heading(ink, mut v, "models-title", "Model")
+    let listed = false
+    for i in 0..panel.models.len() {
+        let name = panel.models[i]
+        let chosen = in_use == .Some(name.clone())
+        if chosen { listed = true }
+        choice(ink, mut v, "model-$i", name, if chosen { "In use" } else { "" }, chosen, .Settings(.Use(name.clone())))
+    }
+    if !listed && in_use is .Some(name) { choice(ink, mut v, "model-typed", name, "In use", true, .Settings(.Use(name.clone()))) }
+    v.row("other", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        text_field(ink, mut v, "name", "Another model's name", panel.typed, |move text| .Settings(.Type(move text)), .Settings(.UseTyped), .ToggleSettings)
+        button(ink, mut v, "use", "Use", .Plain, .Settings(.UseTyped))
+    }
+}
+
+priv fn draw_company(ink: Ink, mut v: ui.View<Msg>, app: App, panel: SettingsPanel, company: Company) {
+    let in_use: Option<str> = .None
+    if app.settings.model is .Some(model) && model.company == company { in_use = .Some(model.name.clone()) }
+    if panel.access == .Ready {
+        draw_connection(ink, mut v, panel, company)
+        if panel.waiting.is_none() { draw_models(ink, mut v, panel, in_use) }
+    } else if panel.waiting.is_none() {
+        draw_way_in(ink, mut v, company)
+    }
+    if panel.waiting is .Some(words) {
+        v.row("waiting", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "words", words, ink.body)
+            button(ink, mut v, "stop", "Cancel", .Quiet, .Settings(.StopWaiting))
+        }
+    }
+}
+
+priv fn draw_settings_body(ink: Ink, mut v: ui.View<Msg>, app: App, panel: SettingsPanel) {
+    panel_header(ink, mut v, "Settings", .ToggleSettings)
+    let inside = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: 4.0, bottom: 24.0 } })
+    let warning = v.style(ui.Style { font: ui.Font { size_pt: 13.0, line_height: 20.0 }, color: .Some(ink.look.danger) })
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        v.col("content", ui.Box { gap: 14.0, style: inside }) { mut v =>
+            heading(ink, mut v, "reviewer", "Who reviews")
+            v.row("companies", ui.Box { gap: 4.0 }) { mut v =>
+                tab(ink, mut v, "checks", "Docket's checks", panel.company.is_none(), .Settings(.Browse(.None)))
+                tab(ink, mut v, "chatgpt", "ChatGPT plan", panel.company == .Some(.ChatGpt), .Settings(.Browse(.Some(.ChatGpt))))
+                tab(ink, mut v, "anthropic", "Claude API", panel.company == .Some(.Anthropic), .Settings(.Browse(.Some(.Anthropic))))
+                tab(ink, mut v, "openai", "OpenAI API", panel.company == .Some(.OpenAi), .Settings(.Browse(.Some(.OpenAi))))
+            }
+            if panel.problem is .Some(words) { paragraph(mut v, "problem", words, warning) }
+            if panel.company is .Some(company) {
+                draw_company(ink, mut v, app, panel, company)
+            } else {
+                draw_checks(ink, mut v, app.settings.model.is_none())
+            }
+            heading(ink, mut v, "appearance", "Appearance")
+            v.row("looks", ui.Box { gap: 4.0 }) { mut v =>
+                tab(ink, mut v, "system", "System", app.settings.dark.is_none(), .Settings(.Appearance(.None)))
+                tab(ink, mut v, "light", "Light", app.settings.dark == .Some(false), .Settings(.Appearance(.Some(false))))
+                tab(ink, mut v, "dark", "Dark", app.settings.dark == .Some(true), .Settings(.Appearance(.Some(true))))
+            }
+        }
+    }
+}
+
+fn draw_settings(ink: Ink, mut v: ui.View<Msg>, app: App, panel: SettingsPanel) {
+    floating(ink, mut v, "settings", SETTINGS_WIDTH, SETTINGS_HEIGHT, .ToggleSettings, |mut v| draw_settings_body(ink, mut v, app, panel))
+}

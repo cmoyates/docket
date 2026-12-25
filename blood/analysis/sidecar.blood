@@ -5,13 +5,25 @@
 /// next poll.
 namespace analysis
 
+/// A credential that a process gets as a variable of its environment.
+@derive(Eq)
+pub struct Secret {
+    pub name: str
+    /// Without one it comes from Docket's own environment.
+    pub value: Option<str>
+}
+
+impl std.Show for Secret {
+    fn show(secret: Secret, mut s: str) { s.push(secret.name) }
+}
+
 /// How to start the orchestrator, and how long Docket waits.
 @derive(Eq, Show)
 pub struct SidecarCommand {
     pub program: str
     pub arguments: Vec<str>
-    /// The one secret of the environment that it needs, by its name. It gets no other.
-    pub secret: Option<str>
+    /// The one secret that it needs. It gets no other.
+    pub secret: Option<Secret>
     /// How long to wait for the greeting, in milliseconds.
     pub greeting_limit: i64
     /// How long the process may take to leave after it was asked to, in milliseconds.
@@ -41,6 +53,20 @@ linear struct Sidecar {
     incoming: Vec<u8>
 }
 
+/// The environment of a process that Docket starts. It holds one credential at most: the others are
+/// none of the process's business.
+pub fn environment_with(secret: Option<Secret>) -> Vec<str> needs { std.sys.Env } {
+    let environment: Vec<str> = []
+    for variable in ["PATH", "HOME", "TMPDIR"] {
+        if std.sys.Env.var(variable) is .Some(value) { environment.push("$variable=$value") }
+    }
+    if secret is .Some(known) {
+        let found = if known.value.is_some() { known.value.clone() } else { std.sys.Env.var(known.name) }
+        if found is .Some(value) { environment.push("${known.name}=$value") }
+    }
+    environment
+}
+
 /// Starts the process. Nothing of the change is sent yet.
 fn Sidecar.start(command: SidecarCommand, may_send: bool, change: repo.LoadedSnapshot, review_id: domain.ReviewId, run_id: domain.RunId, now: domain.UnixMillis) -> Sidecar
     needs { std.sys.Process, std.sys.Env }
@@ -53,14 +79,7 @@ fn Sidecar.start(command: SidecarCommand, may_send: bool, change: repo.LoadedSna
     }
     let process = std.sys.command(command.program)
     process.args = command.arguments.clone()
-    // Nothing else of the environment, which may hold other credentials.
-    let environment: Vec<str> = []
-    let passed_on: Vec<str> = ["PATH", "HOME", "TMPDIR"]
-    if command.secret is .Some(name) { passed_on.push(name.clone()) }
-    for variable in passed_on {
-        if std.sys.Env.var(variable) is .Some(value) { environment.push("$variable=$value") }
-    }
-    process.env = .Some(move environment)
+    process.env = .Some(environment_with(command.secret))
     let options = std.sys.SpawnOptions.piped()
     // So that what the process started ends with it.
     options.own_group = true

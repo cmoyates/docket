@@ -1,0 +1,51 @@
+/// Choosing what to review, above everything else.
+namespace desktop
+
+const OPENER_WIDTH: f32 = 620.0
+const OPENER_HEIGHT: f32 = 580.0
+
+priv fn draw_branches(ink: Ink, mut v: ui.View<Msg>, opener: Opener) {
+    let names = opener.suggestions()
+    v.col("branches", ui.Box { gap: 2.0 }) { mut v =>
+        for i in 0..names.len() { choice(ink, mut v, "branch-$i", names[i], "", names[i] == opener.head, .Opener(.PickHead(names[i].clone()))) }
+    }
+}
+
+priv fn draw_opener_body(ink: Ink, mut v: ui.View<Msg>, opener: Opener) {
+    panel_header(ink, mut v, "Open a review", .ToggleOpener)
+    let inside = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: 4.0, bottom: 24.0 } })
+    let warning = v.style(ui.Style { font: ui.Font { size_pt: 13.0, line_height: 20.0 }, color: .Some(ink.look.danger) })
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        v.col("content", ui.Box { gap: 14.0, style: inside }) { mut v =>
+            if opener.problem is .Some(words) { paragraph(mut v, "problem", words, warning) }
+            heading(ink, mut v, "github", "A pull request from GitHub")
+            v.row("pull-request", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                text_field(ink, mut v, "address", "owner/repository#12, or its address", opener.address, |move text| .Opener(.Address(move text)), .Opener(.OpenAddress), .ToggleOpener)
+                button(ink, mut v, "open", "Open", .Primary, .Opener(.OpenAddress))
+            }
+            heading(ink, mut v, "local", "A branch on this computer")
+            v.row("repository", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "folder", opener.folder ?? "No repository chosen", if opener.folder.is_some() { ink.name } else { ink.detail })
+                button(ink, mut v, "choose", "Choose a folder…", .Plain, .Opener(.ChooseFolder))
+            }
+            if !opener.branches.is_empty() {
+                v.row("fields", ui.Box { gap: 12.0 }) { mut v =>
+                    v.col("head", ui.Box { gap: 6.0 }) { mut v =>
+                        v.text("label", "Review", ink.detail)
+                        text_field(ink, mut v, "field", "Branch or commit", opener.head, |move text| .Opener(.Head(move text)), .Opener(.ReviewBranch), .ToggleOpener)
+                    }
+                    v.col("target", ui.Box { gap: 6.0 }) { mut v =>
+                        v.text("label", "Meant for", ink.detail)
+                        text_field(ink, mut v, "field", "Branch", opener.target, |move text| .Opener(.Target(move text)), .Opener(.ReviewBranch), .ToggleOpener)
+                    }
+                }
+                draw_branches(ink, mut v, opener)
+                v.row("actions", ui.Box {}) { mut v => button(ink, mut v, "review", "Review", .Primary, .Opener(.ReviewBranch)) }
+            }
+        }
+    }
+}
+
+fn draw_opener(ink: Ink, mut v: ui.View<Msg>, opener: Opener) {
+    floating(ink, mut v, "opener", OPENER_WIDTH, OPENER_HEIGHT, .ToggleOpener, |mut v| draw_opener_body(ink, mut v, opener))
+}

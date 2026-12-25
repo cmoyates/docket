@@ -145,6 +145,12 @@ pub fn Model.open(folder: str, provider: analysis.Provider, now: domain.UnixMill
     model
 }
 
+/// Has later analyses done by `provider`.
+pub fn Model.use_provider(mut model: Model, provider: analysis.Provider) needs { std.sys.Fs } {
+    model.consent = .None
+    model.workspace.use_provider(provider)
+}
+
 /// Ends everything. A run in progress is recorded as interrupted when its review is opened again.
 pub fn Model.close(move model: Model) needs { std.sys.Fs, std.sys.Process } {
     let Model { workspace, .. } = move model

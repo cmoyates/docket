@@ -14,9 +14,15 @@ priv fn named(key: ui.KeyIn, name: str, msg: Msg) -> Shortcut {
     Shortcut { key: key, mods: ui.Mods {}, name: name.clone(), msg: msg.clone() }
 }
 
+priv fn with_command(name: str, character: u8, msg: Msg) -> Shortcut {
+    Shortcut { key: .Char { ch: character.to_u32() }, mods: ui.Mods { cmd: true }, name: name.clone(), msg: msg.clone() }
+}
+
 /// What the keys do in `place`. They do nothing while the reviewer types or the palette is open.
 pub fn shortcuts(place: Place, comment_open: bool) -> Vec<Shortcut> {
     let keys: Vec<Shortcut> = [letter("j", .Run(.SelectNext)), letter("k", .Run(.SelectPrevious)), letter("q", .ToggleQueue)]
+    keys.push(with_command("⌘O", 'o', .ToggleOpener))
+    keys.push(with_command("⌘,", ',', .ToggleSettings))
     if place == .Inbox {
         keys.push(letter("d", .Run(.OpenDemo)))
         keys.push(letter("x", .Run(.AskToDelete)))
@@ -67,6 +73,8 @@ pub fn message_for(action: workspace.PaletteAction) -> Msg {
         .CopyFinding => .CopyFinding
         .ToggleSplit => .ToggleSplit
         .ToggleQueue => .ToggleQueue
+        .ChooseChange => .ToggleOpener
+        .OpenSettings => .ToggleSettings
     }
 }
 

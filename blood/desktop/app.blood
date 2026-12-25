@@ -41,6 +41,15 @@ pub struct App {
     pub height: f32
     pub note: str
     pub palette: Option<Palette>
+    pub settings: Settings
+    /// The settings while they are open.
+    pub panel: Option<SettingsPanel>
+    /// The choice of what to review while it is open.
+    pub opener: Option<Opener>
+    /// Whether the chosen model can't be asked yet, for want of a key or a sign-in.
+    unready: bool
+    /// What is left for [[Backstage]] to do.
+    errands: Vec<Errand>
     /// Whether the reviewer asked to see the decision queue, or to hide it.
     queue_wish: Option<bool>
     /// The review that was open last.
@@ -61,7 +70,7 @@ pub struct App {
 pub fn App.new(mut model: workspace.Model, look: Look) -> App {
     let app = App {
         look: look.clone(), screen: model.screen(), queue: model.queue(), diff: Diff.new([], false, 0.0), shows: ""
-        width: START_WIDTH, height: START_HEIGHT, note: "", palette: .None, queue_wish: .None, review: .None
+        width: START_WIDTH, height: START_HEIGHT, note: "", palette: .None, settings: Settings.new(), panel: .None, opener: .None, unready: false, errands: [], queue_wish: .None, review: .None
         followed_target: 0, followed_item: .None, reveals: [], clipboard: .None, status: .None, statuses: 0, busy: false
     }
     app.follow(mut model)
@@ -84,11 +93,20 @@ pub fn App.comment_open(app: App) -> bool {
     }
 }
 
+/// Who reviews, in a few words.
+fn App.reviewer(app: App) -> str {
+    let .Some(model) = app.settings.model else { return "Docket's checks" }
+    if model.company == .ChatGpt { "${model.name} · ChatGPT plan" } else { model.name.clone() }
+}
+
+/// Whether the settings wait for the helper.
+fn App.is_waiting(app: App) -> bool { if app.panel is .Some(panel) { panel.waiting.is_some() } else { false } }
+
 /// Catches up with the model after it may have changed.
 pub fn App.follow(mut app: App, mut model: workspace.Model) {
     app.screen = model.screen()
     app.queue = model.queue()
-    app.busy = model.workspace.is_busy()
+    app.busy = model.workspace.is_busy() || app.is_waiting()
     if app.palette.is_some() { app.search_again() }
     let review: Option<domain.ReviewId> = .None
     let shows = ""
@@ -137,6 +155,8 @@ priv fn App.toggle_palette(mut app: App, mut cmds: ui.Cmds<Msg>) {
         app.palette = .None
         return
     }
+    if app.panel.is_some() { app.close_settings() }
+    app.opener = .None
     app.palette = .Some(Palette { search: "", selected: .None, results: workspace.PaletteResults { items: [], hidden: 0 } })
     app.search_again()
     cmds.focus(palette_field_id())
@@ -237,8 +257,28 @@ fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Requ
             app.queue_wish = .Some(!app.columns().queue)
             return .None
         }
+        .ToggleSettings => {
+            if app.panel.is_some() { app.close_settings() } else { app.open_settings() }
+            return .None
+        }
+        .Settings(change) => {
+            app.change_settings(move change)
+            return .None
+        }
+        .ToggleOpener => {
+            if app.opener.is_some() { app.opener = .None } else { app.open_opener(mut cmds) }
+            return .None
+        }
+        .Opener(choice) => {
+            let .Some(command) = app.choose(move choice) else { return .None }
+            .Some(.Do(command))
+        }
         .Run(command) => {
             app.palette = .None
+            if app.unready && command == .StartAnalysis {
+                app.open_settings()
+                return .None
+            }
             .Some(.Do(command))
         }
         .AddNote => {
@@ -258,7 +298,10 @@ fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Requ
 pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     match move app.react(move msg, mut cmds) {
-        .None => return
+        .None => {
+            app.busy = model.workspace.is_busy() || app.is_waiting()
+            return
+        }
         .Some(.Do(command)) => {
             // An idle window looks at the clock once a minute, and a command is recorded with its time.
             let _ = model.tick(now())
