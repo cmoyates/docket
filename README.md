@@ -25,12 +25,12 @@ just dev-blood --pull-request owner/repository#12                   # from GitHu
 Docket finds some problems without a model. To ask one, add `--orchestrator packages/orchestrator/src/main.ts` and one of these:
 
 ```sh
---model qwen3                                       # on this computer, in Ollama, LM Studio or llama.cpp
 --model claude-sonnet-5-6 --provider anthropic      # needs ANTHROPIC_API_KEY in the environment
 --model gpt-6-sol --provider openai                 # needs OPENAI_API_KEY in the environment
+--model qwen3                                       # on this computer, in Ollama, LM Studio or llama.cpp
 ```
 
-The last two cost money, and Docket doesn't show how much.
+The first two cost money, and Docket doesn't show how much.
 
 Keys are listed in `docs/docket/keyboard.md`.
 
@@ -54,7 +54,7 @@ Keys are listed in `docs/docket/keyboard.md`.
 
 ## Licence
 
-None has been chosen yet, so the code may be read but not reused.
+[MIT](LICENSE). Third-party code in this repository keeps its own licence.
 
 ## Development
 
