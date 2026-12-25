@@ -41,6 +41,17 @@ priv fn settle(mut stage: Backstage, mut app: App, mut model: workspace.Model)
     assert false
 }
 
+/// Listens until the helper has named the page to sign in at.
+priv fn await_address(mut stage: Backstage, mut app: App, mut model: workspace.Model)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.CredentialHost } {
+    for _ in 0..2_000 {
+        let _ = stage.listen(mut app, mut model)
+        if panel_of(app).address.is_some() { return }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    assert false
+}
+
 priv fn panel_of(app: App) -> SettingsPanel { app.panel.clone() ?? SettingsPanel.new(.None) }
 
 priv fn opener_of(app: App) -> Opener { app.opener.clone() ?? Opener.new() }
@@ -122,11 +133,7 @@ test "signing in offers the plan's models, and choosing one uses it" {
         for errand in std.mem.replace(mut app.errands, []) { stage.perform(mut app, mut model, errand) }
         assert app.is_waiting()
         // A browser that didn't open is no dead end.
-        for _ in 0..2_000 {
-            let _ = stage.listen(mut app, mut model)
-            if panel_of(app).address.is_some() { break }
-            std.sys.Clock.sleep(std.time.millis(2))
-        }
+        await_address(mut stage, mut app, mut model)
         app.change_settings(.CopyAddress)
         assert app.clipboard == .Some("https://example.com") && app.is_waiting()
         app.change_settings(.StopWaiting)
