@@ -7,7 +7,10 @@ window "Docket"
   heading "Let updateProject change the description"
   label "project-atlas · main 53f616446c → update-project-details c403afba81"
   label "Ready for review"
-  button "Split" ["focused"]
+  button "Split"
+  tab-list "View"
+    tab "Breakdown" ["unselected"]
+    tab "Diff" ["focused", "selected"]
   button "Analyze again"
   button "Complete review"
   list-box "Changed files" ["clips"]
@@ -15,7 +18,7 @@ window "Docket"
     list-box-option "logo.bin assets binary +0 −0" ["unselected"]
     list-box-option "projects-api.md docs renamed +1 −1" ["unselected"]
     list-box-option "legacy.ts src/api deleted +0 −4" ["unselected"]
-    list-box-option "projects.ts src/api modified +14 −3, 2 findings" ["unselected"]
+    list-box-option "projects.ts src/api modified +14 −3, 2 findings" ["selected"]
     list-box-option "session.ts src/auth whitespace only +6 −6" ["unselected"]
     list-box-option "format.ts src/util modified +1 −5" ["unselected"]
     list-box-option "projects.test.ts test modified +5 −4, 1 finding" ["unselected"]
@@ -71,4 +74,4 @@ window "Docket"
       list-box-option "high Any signed-in user can change any project cites code · undecided" ["selected"]
       list-box-option "medium No test covers an update by someone else cites code · undecided" ["unselected"]
       button "Go to the removed check"
-  label "⌘/Ctrl+K commands · j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · [ ] files · v split · Esc back"
+  label "⌘/Ctrl+K commands · Esc breakdown · j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · c comment · [ ] files · v split"

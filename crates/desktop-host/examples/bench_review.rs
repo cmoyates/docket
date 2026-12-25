@@ -85,6 +85,14 @@ fn measure(files: usize, functions: usize) -> Result<serde_json::Value, Box<dyn 
     window.frame(0.0);
     let first_frame = start.elapsed();
 
+    // The breakdown is read on its own thread.
+    let start = Instant::now();
+    window.state.finish_reading();
+    let breakdown = opened + start.elapsed();
+    let start = Instant::now();
+    window.frame(0.0);
+    let breakdown_frame = start.elapsed();
+
     let mut press = |key: Key| {
         let start = Instant::now();
         window.key(KeyEvent {
@@ -94,6 +102,8 @@ fn measure(files: usize, functions: usize) -> Result<serde_json::Value, Box<dyn 
         window.frame(1.0 / 60.0);
         start.elapsed()
     };
+    let items: Vec<Duration> = (0..FRAMES).map(|_| press(Key::Down)).collect();
+    press(Key::Enter);
     let scrolling: Vec<Duration> = (0..FRAMES).map(|_| press(Key::PageDown)).collect();
     let jumping: Vec<Duration> = (0..files.min(FRAMES))
         .map(|_| press(Key::Text("]".to_owned())))
@@ -126,6 +136,9 @@ fn measure(files: usize, functions: usize) -> Result<serde_json::Value, Box<dyn 
         "changed_lines": files * functions * 2,
         "open_ms": milliseconds(opened),
         "first_frame_ms": milliseconds(first_frame),
+        "breakdown_ms": milliseconds(breakdown),
+        "breakdown_frame_ms": milliseconds(breakdown_frame),
+        "next_change_ms": spread(items),
         "page_down_ms": spread(scrolling),
         "next_file_ms": spread(jumping),
         "analysis_ms": milliseconds(analysis),

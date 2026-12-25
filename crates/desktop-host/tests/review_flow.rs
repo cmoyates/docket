@@ -5,7 +5,7 @@ use docket_analysis::MockBehavior;
 use docket_desktop_host::app::{self, HostState};
 use docket_desktop_host::options::Options;
 use docket_domain::decision::Disposition;
-use docket_workspace::{ReviewScreen, ReviewTab, Screen};
+use docket_workspace::{BreakdownView, ReviewScreen, ReviewTab, ReviewView, Screen};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::Value;
 
@@ -38,6 +38,7 @@ mod support {
 
         /// Lets this much of the window's time pass, a frame at a time.
         pub(super) fn settle(&mut self, seconds: f64) {
+            self.runtime.state.finish_reading();
             let frame = 1.0 / 20.0;
             let mut passed = 0.0;
             while passed < seconds {
@@ -92,6 +93,15 @@ mod support {
                 Ok(Screen::Review(review)) => *review,
                 other => panic!("no review is open: {other:?}"),
             }
+        }
+
+        /// The name of the selected item of the breakdown.
+        pub(super) fn selected_change(&self) -> Option<String> {
+            let BreakdownView::Ready { sections, .. } = self.review().breakdown else {
+                panic!("the change was read");
+            };
+            let mut items = sections.into_iter().flat_map(|(_, items)| items);
+            items.find(|item| item.selected).map(|item| item.name)
         }
 
         /// The accessibility tree as text.
@@ -162,10 +172,67 @@ fn clicking_a_finding_marks_exactly_its_evidence_in_the_diff() {
     let mut window = Window::open(folder.path(), MockBehavior::Normal);
     window.analyze_demo();
     let review = window.review();
+    // Selecting a finding leaves the breakdown in place, and shows which change it is about.
     window.click(&finding_key(&review, 0));
+    assert_eq!(window.review().view, ReviewView::Breakdown);
+    assert_eq!(window.selected_change().as_deref(), Some("updateProject"));
+    window.press(Key::Enter);
     assert_eq!(window.marked(), Some(("src/api/projects.ts", 28, 30)));
+    // In the diff, selecting another goes there.
     window.click(&finding_key(&review, 1));
     assert_eq!(window.marked(), Some(("test/projects.test.ts", 12, 15)));
+}
+
+#[test]
+fn a_review_opens_on_what_changed_and_the_diff_is_one_step_behind() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    // Nothing has been analyzed.
+    window.click("open-demo");
+    assert!(window.has("breakdown"));
+    assert!(!window.has("diff") && !window.has("files"));
+    window.press(Key::Down);
+    assert_eq!(window.selected_change().as_deref(), Some("updateProject"));
+    window.press(Key::Down);
+    assert_eq!(window.selected_change().as_deref(), Some("formatOwner"));
+    window.press(Key::Enter);
+    assert!(window.has("diff") && window.has("files"));
+    assert!(!window.has("breakdown"));
+    assert_eq!(window.marked(), Some(("src/util/format.ts", 1, 3)));
+    // Back to the same place, then to the inbox.
+    window.press(Key::Escape);
+    assert_eq!(window.selected_change().as_deref(), Some("formatOwner"));
+    window.click("breakdown/item-2");
+    assert_eq!(window.marked(), Some(("src/api/legacy.ts", 1, 4)));
+    window.type_text("b");
+    window.press(Key::Escape);
+    assert!(window.has("inbox/list"));
+}
+
+#[test]
+fn a_change_shows_what_was_found_there() {
+    let folder = tempfile::tempdir().expect("temporary directory");
+    let mut window = Window::open(folder.path(), MockBehavior::Normal);
+    window.analyze_demo();
+    let review = window.review();
+    let id = review.findings[1].id.clone();
+    // Its change is below the fold. Selecting it beside the breakdown brings it into view, and
+    // only what is in view can be clicked.
+    window.click(&finding_key(&review, 1));
+    window.click(&format!("breakdown/finding/{id}"));
+    let review = window.review();
+    assert_eq!(review.finding.expect("selected").row.id, id);
+    assert_eq!(review.view, ReviewView::Breakdown);
+    // Moving to a change selects its first finding, so a judgement is about what is on screen.
+    window.press(Key::Up);
+    while window.selected_change().as_deref() != Some("updateProject") {
+        window.press(Key::Up);
+    }
+    let review = window.review();
+    assert_eq!(
+        review.finding.expect("selected").row.id,
+        review.findings[0].id
+    );
 }
 
 #[test]
@@ -227,6 +294,8 @@ fn a_refused_panel_shows_why_and_the_diff_stays() {
     window.type_text("3");
     assert!(window.has("panel/rejected"));
     assert!(!window.has("panel/accepted"));
+    assert!(window.has("breakdown"));
+    window.press(Key::Enter);
     assert!(window.has("diff"));
     assert!(!window.accessibility().contains("alert('hello')"));
 }
@@ -372,7 +441,9 @@ fn screen_readers_get_names_roles_and_states() {
     window.type_text("c");
     insta::assert_snapshot!("findings", window.outline());
     window.type_text("3");
+    window.press(Key::Enter);
     insta::assert_snapshot!("panel", window.outline());
+    window.press(Key::Escape);
     window.press(Key::Escape);
     window.press(Key::Escape);
     insta::assert_snapshot!("inbox", window.outline());
@@ -390,11 +461,16 @@ fn every_screen_passes_runes_accessibility_audit() {
         window.type_text(tab);
         assert_eq!(window.audit(), [""; 0], "tab {tab}");
     }
+    window.press(Key::Enter);
+    assert!(window.has("diff"));
+    assert_eq!(window.audit(), [""; 0], "diff");
     window.toggle_palette();
     assert!(window.has("palette/results"));
     assert_eq!(window.audit(), [""; 0], "palette");
     window.press(Key::Escape);
     window.press(Key::Escape);
+    window.press(Key::Escape);
+    assert!(window.has("inbox/list"));
     assert_eq!(window.audit(), [""; 0]);
 }
 

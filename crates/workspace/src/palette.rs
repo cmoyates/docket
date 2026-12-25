@@ -3,8 +3,9 @@
 
 use docket_domain::decision::Disposition;
 
-use crate::model::{Command, ReviewTab};
-use crate::screen::{InboxScreen, ReviewScreen, Screen};
+use crate::breakdown::Section;
+use crate::model::{Command, ReviewTab, ReviewView};
+use crate::screen::{BreakdownView, InboxScreen, ReviewScreen, Screen};
 
 /// The most items a palette lists. Typing reaches the others.
 const MOST_ITEMS: usize = 100;
@@ -262,6 +263,10 @@ fn review_items(review: &ReviewScreen) -> Vec<PaletteItem> {
         };
         items.push(run(SELECTED, label, None, command));
     }
+    items.push(match review.view {
+        ReviewView::Breakdown => run("View", "Show the diff", None, Command::ShowDiff),
+        ReviewView::Diff => run("View", "Show the breakdown", None, Command::ShowBreakdown),
+    });
     items.extend(ReviewTab::ALL.into_iter().map(|tab| {
         run(
             "View",
@@ -270,12 +275,14 @@ fn review_items(review: &ReviewScreen) -> Vec<PaletteItem> {
             Command::ShowTab(tab),
         )
     }));
-    items.push(PaletteItem {
-        group: "View",
-        title: "Switch between split and unified diff".to_owned(),
-        detail: None,
-        action: PaletteAction::ToggleSplit,
-    });
+    if review.view == ReviewView::Diff {
+        items.push(PaletteItem {
+            group: "View",
+            title: "Switch between split and unified diff".to_owned(),
+            detail: None,
+            action: PaletteAction::ToggleSplit,
+        });
+    }
     items.extend(review.findings.iter().map(|finding| {
         let disposition = match finding.disposition {
             Disposition::NeedsInvestigation => "needs investigation",
@@ -288,6 +295,20 @@ fn review_items(review: &ReviewScreen) -> Vec<PaletteItem> {
             Command::SelectFinding(finding.id.clone()),
         )
     }));
+    if let BreakdownView::Ready { sections, .. } = &review.breakdown {
+        // The files are listed below, so what is left of them would be there twice.
+        let listed = sections
+            .iter()
+            .filter(|(section, _)| *section != Section::Other);
+        items.extend(listed.flat_map(|(_, rows)| rows).map(|row| {
+            run(
+                "Changes",
+                row.name.clone(),
+                Some(row.what.clone()),
+                Command::OpenItem(row.position),
+            )
+        }));
+    }
     items.extend(review.files.iter().enumerate().map(|(position, file)| {
         run(
             "Files",

@@ -44,6 +44,7 @@ use support::{docket, has_key, tree};
 fn every_scene_draws_its_own_content() {
     for (scene, key) in [
         ("inbox", "inbox/list"),
+        ("breakdown", "breakdown/item-0"),
         ("diff", "diff"),
         ("analyzing", "review/progress"),
         ("finding", "finding-card"),

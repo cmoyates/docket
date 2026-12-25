@@ -2,7 +2,7 @@
 //! screen is never ahead of what a restart would bring back.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use docket_analysis::{AnalysisProvider, AnalysisRequest, IntakeStep, RunIntake, SessionEvent};
 use docket_domain::decision::{DecisionAction, ReviewDecision};
@@ -20,6 +20,7 @@ use docket_store::{
 };
 use docket_surfaces::SurfaceError;
 
+use crate::breakdown::Reading;
 use crate::open_review::{ActiveRun, Ending, NewReview, OpenReview, Sources};
 
 /// How long a provider may stay silent, in milliseconds.
@@ -173,10 +174,12 @@ impl Workspace {
         self.store.create_review(&review, &snapshot, &audit)?;
         log(&review.id, &audit);
         self.close();
+        let sources = Sources::Loaded(sources);
         self.open = Some(OpenReview {
             review,
+            reading: Reading::start(&snapshot, &sources),
             snapshot,
-            sources: Sources::Loaded(sources),
+            sources,
             runs: Vec::new(),
             active: None,
             decisions: Vec::new(),
@@ -207,6 +210,7 @@ impl Workspace {
             .map_or(Sources::Missing, |loaded| Sources::Loaded(loaded.sources));
         self.open = Some(OpenReview {
             review: stored.review,
+            reading: Reading::start(&stored.snapshot, &sources),
             snapshot: stored.snapshot,
             sources,
             runs: stored.runs,
@@ -310,6 +314,7 @@ impl Workspace {
         open.review.status = status;
         open.snapshot = snapshot;
         open.sources = Sources::Loaded(sources);
+        open.reading = Reading::start(&open.snapshot, &open.sources);
         open.runs.clear();
         open.audit.push(audit);
         Ok(())
@@ -387,8 +392,13 @@ impl Workspace {
         }
     }
 
-    /// Takes in what the provider has sent. Returns whether anything changed.
+    /// Takes in what other threads and the provider have sent. Returns whether anything changed.
     pub fn poll(&mut self, now: UnixMillis) -> Result<bool> {
+        let read = self.open.as_mut().is_some_and(|open| open.reading.poll());
+        Ok(self.poll_run(now)? || read)
+    }
+
+    fn poll_run(&mut self, now: UnixMillis) -> Result<bool> {
         let Some(open) = &mut self.open else {
             return Ok(false);
         };
@@ -486,6 +496,20 @@ impl Workspace {
     }
 
     /// Whether a run is in progress, so that [`Self::poll`] is worth calling.
+    /// Whether the breakdown of the open review isn't there yet.
+    pub fn is_reading(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| matches!(open.reading, Reading::Underway(_)))
+    }
+
+    /// Waits for the breakdown, but no longer than `limit`.
+    pub(crate) fn finish_reading(&mut self, limit: Duration) {
+        if let Some(open) = &mut self.open {
+            open.reading.wait(limit);
+        }
+    }
+
     pub fn is_analyzing(&self) -> bool {
         self.open.as_ref().is_some_and(|open| open.active.is_some())
     }

@@ -1,6 +1,7 @@
 //! What the reviewer is looking at, and what each command does to it.
 
 use std::path::Path;
+use std::time::Duration;
 
 use docket_analysis::AnalysisProvider;
 use docket_domain::anchor::{LineRange, Side};
@@ -34,6 +35,14 @@ pub enum Command {
     SelectNext,
     SelectPrevious,
     ShowTab(ReviewTab),
+    ShowBreakdown,
+    /// Show the code of what is selected.
+    ShowDiff,
+    /// Move the selection through the items of the breakdown.
+    SelectNextItem,
+    SelectPreviousItem,
+    /// Show the code of an item of the breakdown, by its position.
+    OpenItem(usize),
     SelectFinding(FindingId),
     /// Show the first evidence of the selected finding in the diff.
     GoToFirstEvidence,
@@ -55,7 +64,17 @@ pub enum Command {
     DismissNotice,
 }
 
-/// The panels beside the diff.
+/// What the middle of a review shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReviewView {
+    /// What changed, item by item.
+    #[default]
+    Breakdown,
+    /// The lines behind it.
+    Diff,
+}
+
+/// The panels beside the breakdown and the diff.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReviewTab {
     Summary,
@@ -95,6 +114,9 @@ pub struct Model {
     pub(crate) reviews: Vec<ReviewSummary>,
     pub(crate) damaged_reviews: usize,
     pub(crate) inbox_selection: usize,
+    pub(crate) view: ReviewView,
+    /// The selected item of the breakdown.
+    pub(crate) selected_item: Option<usize>,
     pub(crate) tab: ReviewTab,
     pub(crate) selected_finding: Option<FindingId>,
     pub(crate) target: Option<Target>,
@@ -119,6 +141,8 @@ impl Model {
             reviews: Vec::new(),
             damaged_reviews: 0,
             inbox_selection: 0,
+            view: ReviewView::default(),
+            selected_item: None,
             tab: ReviewTab::default(),
             selected_finding: None,
             target: None,
@@ -135,6 +159,19 @@ impl Model {
 
     pub const fn workspace(&self) -> &Workspace {
         &self.workspace
+    }
+
+    pub const fn view(&self) -> ReviewView {
+        self.view
+    }
+
+    pub const fn selected_item(&self) -> Option<usize> {
+        self.selected_item
+    }
+
+    /// Waits for the breakdown of the open review, for callers without a window to keep alive.
+    pub fn finish_reading(&mut self) {
+        self.workspace.finish_reading(Duration::from_secs(20));
     }
 
     pub const fn target(&self) -> Option<&Target> {
@@ -189,6 +226,8 @@ impl Model {
 
     fn enter_review(&mut self) {
         self.deleting = None;
+        self.view = ReviewView::default();
+        self.selected_item = None;
         self.tab = ReviewTab::default();
         self.selected_finding = None;
         self.target = None;
@@ -219,6 +258,13 @@ impl Model {
         {
             self.selected_finding = ids.into_iter().next();
             self.comment_open = false;
+            // The reviewer's own place in the breakdown stays.
+            if self.selected_item.is_none() {
+                self.selected_item = self
+                    .workspace
+                    .current()
+                    .and_then(|open| open.item_of(open.finding(self.selected_finding.as_ref()?)?));
+            }
         }
     }
 
@@ -249,8 +295,63 @@ impl Model {
     fn select_finding(&mut self, id: FindingId) {
         self.tab = ReviewTab::Findings;
         self.comment_open = false;
+        self.selected_item = self
+            .workspace
+            .current()
+            .and_then(|open| open.item_of(open.finding(&id)?));
         self.selected_finding = Some(id);
         self.go_to_first_evidence();
+    }
+
+    fn select_item(&mut self, position: usize) {
+        let Some(open) = self.workspace.current() else {
+            return;
+        };
+        let Some(item) = open
+            .reading
+            .done()
+            .and_then(|breakdown| breakdown.items.get(position))
+        else {
+            return;
+        };
+        let target = item.target().cloned();
+        // The panel beside it shows what was found there.
+        let finding = open
+            .shown_run()
+            .into_iter()
+            .flat_map(|run| &run.findings)
+            .find(|finding| open.item_of(finding) == Some(position))
+            .map(|finding| finding.id.clone());
+        if finding.is_some() && finding != self.selected_finding {
+            self.selected_finding = finding;
+            self.comment_open = false;
+        }
+        self.selected_item = Some(position);
+        self.show(target);
+    }
+
+    fn move_item(&mut self, forward: bool) {
+        let count = self
+            .workspace
+            .current()
+            .and_then(|open| open.reading.done())
+            .map_or(0, |breakdown| breakdown.items.len());
+        let next = match self.selected_item {
+            None => 0,
+            Some(position) if forward => (position + 1).min(count.saturating_sub(1)),
+            Some(position) => position.saturating_sub(1),
+        };
+        self.select_item(next);
+    }
+
+    fn show_diff(&mut self) {
+        if self.view == ReviewView::Diff || self.target.is_none() {
+            self.go_to_first_evidence();
+        } else {
+            // The same place again, because the diff wasn't on screen.
+            self.target_revision += 1;
+        }
+        self.view = ReviewView::Diff;
     }
 
     fn go_to_first_evidence(&mut self) {
@@ -273,6 +374,24 @@ impl Model {
             })
         });
         self.show(target);
+    }
+
+    fn go_to_file(&mut self, position: usize) {
+        let target = self.workspace.current().and_then(|open| {
+            let file = open.snapshot().files.get(position)?;
+            let side = if file.new_path.is_some() {
+                Side::New
+            } else {
+                Side::Old
+            };
+            Some(Target {
+                path: file.path(side)?.clone(),
+                side,
+                lines: None,
+            })
+        });
+        self.show(target);
+        self.view = ReviewView::Diff;
     }
 
     fn show(&mut self, target: Option<Target>) {
@@ -338,24 +457,23 @@ impl Model {
             Command::SelectPrevious => self.move_selection(false),
             Command::ShowTab(tab) => self.tab = tab,
             Command::SelectFinding(id) => self.select_finding(id),
-            Command::GoToFirstEvidence => self.go_to_first_evidence(),
-            Command::GoToEvidence(id) => self.go_to_evidence(&id),
-            Command::GoToFile(position) => {
-                let target = self.workspace.current().and_then(|open| {
-                    let file = open.snapshot().files.get(position)?;
-                    let side = if file.new_path.is_some() {
-                        Side::New
-                    } else {
-                        Side::Old
-                    };
-                    Some(Target {
-                        path: file.path(side)?.clone(),
-                        side,
-                        lines: None,
-                    })
-                });
-                self.show(target);
+            Command::ShowBreakdown => self.view = ReviewView::Breakdown,
+            Command::ShowDiff => self.show_diff(),
+            Command::SelectNextItem => self.move_item(true),
+            Command::SelectPreviousItem => self.move_item(false),
+            Command::OpenItem(position) => {
+                self.select_item(position);
+                self.view = ReviewView::Diff;
             }
+            Command::GoToFirstEvidence => {
+                self.go_to_first_evidence();
+                self.view = ReviewView::Diff;
+            }
+            Command::GoToEvidence(id) => {
+                self.go_to_evidence(&id);
+                self.view = ReviewView::Diff;
+            }
+            Command::GoToFile(position) => self.go_to_file(position),
             Command::StartAnalysis => self.workspace.start_analysis(now)?,
             Command::CancelAnalysis => {
                 self.workspace.cancel_analysis(now)?;

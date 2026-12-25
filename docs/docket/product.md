@@ -2,6 +2,8 @@
 
 Docket helps one developer understand a change faster, with every claim traceable to the exact code it is about. The master plan has the full vision; this page fixes the terms and the promises.
 
+A review opens on what changed, item by item, and not on the diff. The diff is the evidence behind it (ADR 0011).
+
 ## Promises
 
 1. **A claim is never shown as a fact.** A finding is what a provider says. Docket adds how well its evidence resolved. Only a person decides.
@@ -10,6 +12,7 @@ Docket helps one developer understand a change faster, with every claim traceabl
 4. **Decisions are kept.** Analyzing again, restarting or a force-push never removes one.
 5. **It works offline.** Reading the diff, deciding and completing a review need no provider and no network.
 6. **Nothing is published.** A comment can be previewed. There is no code that sends one.
+7. **The breakdown leaves nothing out silently.** What Docket can't tie to a function, type or test is listed as that.
 
 The words used here and in the code are defined in the root `GLOSSARY.md`.
 

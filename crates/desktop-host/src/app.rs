@@ -7,7 +7,7 @@ use docket_analysis::{
 };
 use docket_domain::decision::Disposition;
 use docket_domain::time::UnixMillis;
-use docket_workspace::{Command, Model, PaletteAction, ReviewTab, Screen};
+use docket_workspace::{Command, Model, PaletteAction, ReviewTab, ReviewView, Screen};
 use rune::{App, AppSpec, Key, KeyEvent, TextEdit, Tx};
 
 use crate::diff::ReviewDiff;
@@ -22,6 +22,26 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The element that holds the note field.
 pub(crate) const NOTE_FIELD: &str = "note-field";
+/// The element that scrolls the breakdown.
+pub(crate) const BREAKDOWN: &str = "breakdown";
+
+/// The element that shows an item of the breakdown.
+pub(crate) fn item_key(position: usize) -> String {
+    format!("breakdown/item-{position}")
+}
+
+/// The element that holds an item and what was found there.
+pub(crate) fn card_key(position: usize) -> String {
+    format!("breakdown/card-{position}")
+}
+
+/// What the shortcuts apply to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Inbox,
+    Breakdown,
+    Diff,
+}
 
 /// Everything the window owns.
 pub struct HostState {
@@ -37,6 +57,8 @@ pub struct HostState {
     started_at: UnixMillis,
     /// The last jump the diff has made.
     followed: u64,
+    /// The item that the breakdown has scrolled to, while it is on screen.
+    followed_item: Option<usize>,
 }
 
 impl std::fmt::Debug for HostState {
@@ -88,6 +110,7 @@ impl HostState {
             dark: options.dark,
             started_at,
             followed: 0,
+            followed_item: None,
         };
         state.follow_model();
         state
@@ -126,6 +149,23 @@ impl HostState {
             .is_ok_and(|model| model.workspace().is_analyzing())
     }
 
+    /// Waits until the open review is broken down. A window never does; tests and scenes do.
+    pub fn finish_reading(&mut self) {
+        if let Ok(model) = &mut self.docket {
+            model.finish_reading();
+        }
+    }
+
+    fn place(&self) -> Place {
+        match &self.docket {
+            Ok(model) if model.workspace().current().is_some() => match model.view() {
+                ReviewView::Breakdown => Place::Breakdown,
+                ReviewView::Diff => Place::Diff,
+            },
+            _ => Place::Inbox,
+        }
+    }
+
     fn follow_model(&mut self) -> bool {
         self.docket
             .as_ref()
@@ -140,11 +180,23 @@ impl HostState {
         let elapsed = Duration::try_from_secs_f64(clock).unwrap_or_default();
         let elapsed = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
         let mut changed = model.tick(UnixMillis(self.started_at.0.saturating_add(elapsed)));
-        if model.workspace().is_analyzing() {
+        if model.workspace().is_analyzing() || model.workspace().is_reading() {
             tx.wake_after(POLL_INTERVAL);
+        }
+        let item = model
+            .selected_item()
+            .filter(|_| model.view() == ReviewView::Breakdown);
+        if item != self.followed_item {
+            self.followed_item = item;
+            if let Some(position) = item {
+                tx.scroll_into_view_in(BREAKDOWN, card_key(position));
+                changed = true;
+            }
         }
         changed |= self.follow_model();
         if let Ok(model) = &self.docket
+            // Only a diff that is on screen can scroll.
+            && model.view() == ReviewView::Diff
             && model.target_revision() != self.followed
             && let (Some(target), Some(open)) = (model.target(), model.workspace().current())
         {
@@ -162,6 +214,7 @@ impl HostState {
         let until = UnixMillis(self.started_at.0 + milliseconds);
         if let Ok(model) = &mut self.docket {
             model.tick(until);
+            model.finish_reading();
         }
         self.follow_model();
     }
@@ -175,20 +228,20 @@ impl HostState {
         {
             return false;
         }
-        let in_review = matches!(self.screen(), Ok(Screen::Review(_)));
+        let place = self.place();
         let comment_open =
             matches!(self.screen(), Ok(Screen::Review(review)) if review.comment.is_some());
-        let Some(command) = command_for(&event.key, in_review, comment_open) else {
+        let Some(command) = command_for(&event.key, place, comment_open) else {
             return match &event.key {
-                Key::Text(text) if in_review && text == "n" => {
+                Key::Text(text) if place != Place::Inbox && text == "n" => {
                     self.write_note(tx);
                     true
                 }
-                Key::Text(text) if in_review && text == "v" => {
+                Key::Text(text) if place == Place::Diff && text == "v" => {
                     self.diff.toggle_split();
                     true
                 }
-                _ => in_review && self.diff.key(event, tx),
+                _ => place == Place::Diff && self.diff.key(event, tx),
             };
         };
         self.dispatch(command);
@@ -197,7 +250,8 @@ impl HostState {
 }
 
 /// The keyboard shortcuts, as `docs/docket/keyboard.md` lists them.
-fn command_for(key: &Key, in_review: bool, comment_open: bool) -> Option<Command> {
+fn command_for(key: &Key, place: Place, comment_open: bool) -> Option<Command> {
+    let in_review = place != Place::Inbox;
     let command = match key {
         Key::Text(text) => match (text.as_str(), in_review) {
             ("j", _) => Command::SelectNext,
@@ -211,6 +265,7 @@ fn command_for(key: &Key, in_review: bool, comment_open: bool) -> Option<Command
             ("c", true) if comment_open => Command::CloseComment,
             ("c", true) => Command::PreviewComment,
             ("s", true) => Command::StartAnalysis,
+            ("b", true) => Command::ShowBreakdown,
             ("1", true) => Command::ShowTab(ReviewTab::Summary),
             ("2", true) => Command::ShowTab(ReviewTab::Findings),
             ("3", true) => Command::ShowTab(ReviewTab::Panel),
@@ -219,10 +274,13 @@ fn command_for(key: &Key, in_review: bool, comment_open: bool) -> Option<Command
         },
         Key::Down if !in_review => Command::SelectNext,
         Key::Up if !in_review => Command::SelectPrevious,
-        Key::Enter if in_review => Command::GoToFirstEvidence,
+        Key::Down if place == Place::Breakdown => Command::SelectNextItem,
+        Key::Up if place == Place::Breakdown => Command::SelectPreviousItem,
+        Key::Enter if in_review => Command::ShowDiff,
         Key::Enter => Command::OpenSelected,
         Key::Escape if !in_review => Command::KeepReview,
         Key::Escape if comment_open => Command::CloseComment,
+        Key::Escape if place == Place::Diff => Command::ShowBreakdown,
         Key::Escape => Command::CloseReview,
         _ => return None,
     };
@@ -240,7 +298,8 @@ pub(crate) const fn shortcut_for(action: &PaletteAction) -> Option<&'static str>
         Command::OpenDemo => "d",
         Command::AskToDelete => "x",
         Command::StartAnalysis => "s",
-        Command::GoToFirstEvidence => "Return",
+        Command::ShowDiff => "Return",
+        Command::ShowBreakdown => "b",
         Command::PreviewComment | Command::CloseComment => "c",
         Command::Decide(Disposition::Accepted) => "a",
         Command::Decide(Disposition::Rejected) => "r",
@@ -266,8 +325,12 @@ pub fn spec(options: Options) -> App<HostState> {
                 state.dispatch(Command::CloseReview);
                 state.follow_model();
             }),
+            ("breakdown", |state: &mut HostState| {
+                state.analyze_demo(60_000);
+            }),
             ("diff", |state: &mut HostState| {
                 state.dispatch(Command::OpenDemo);
+                state.dispatch(Command::ShowDiff);
                 state.dispatch(Command::ShowTab(ReviewTab::Summary));
                 state.follow_model();
             }),
@@ -318,11 +381,11 @@ mod tests {
             diagnostics: false,
         });
         let mut checked = 0;
-        for in_review in [true, false] {
-            if in_review {
-                state.analyze_demo(60_000);
-            } else {
-                state.dispatch(Command::CloseReview);
+        for place in [Place::Breakdown, Place::Diff, Place::Inbox] {
+            match place {
+                Place::Breakdown => state.analyze_demo(60_000),
+                Place::Diff => state.dispatch(Command::ShowDiff),
+                Place::Inbox => state.dispatch(Command::CloseReview),
             }
             let screen = state.screen().expect("opens");
             for item in PaletteResults::search(&screen, "").items {
@@ -335,10 +398,10 @@ mod tests {
                     "Return" => Key::Enter,
                     letter => Key::Text(letter.to_owned()),
                 };
-                assert_eq!(command_for(&key, in_review, false).as_ref(), Some(command));
+                assert_eq!(command_for(&key, place, false).as_ref(), Some(command));
                 checked += 1;
             }
         }
-        assert_eq!(checked, 12);
+        assert_eq!(checked, 22);
     }
 }

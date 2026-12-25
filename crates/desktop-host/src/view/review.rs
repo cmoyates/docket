@@ -1,13 +1,15 @@
 //! The review workspace: files, diff, and what was found.
 
-use docket_workspace::{Command, EvidenceCard, FileRow, FindingCard, ReviewScreen, ReviewTab};
+use docket_workspace::{
+    Command, EvidenceCard, FileRow, FindingCard, ReviewScreen, ReviewTab, ReviewView,
+};
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit_core::{Button, ButtonVariant, Kit, TextInput};
 
-use super::panel;
 use super::widgets::{
     badge, command_button, detail, evidence_link, finding_row, heading, key_hints, notice, prose,
 };
+use super::{breakdown, panel};
 use crate::app::{HostState, NOTE_FIELD};
 use crate::diff;
 
@@ -35,27 +37,51 @@ pub(crate) fn view(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
                 ),
         );
     }
-    let workspace = row()
-        .key("workspace")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(files(&review.files, kit))
-        .child(
-            col()
-                .key("diff-pane")
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .fill(kit.c.bg_base)
-                .child(diff::view(state, kit)),
+    let workspace = row().key("workspace").w_full().grow(1.0).min_h(0.0);
+    let middle = |key: &str| col().key(key).grow(1.0).min_w(0.0).h_full();
+    let (workspace, hints) = match review.view {
+        ReviewView::Breakdown => (
+            workspace.child(middle("breakdown-pane").child(breakdown::view(review, kit))),
+            "⌘/Ctrl+K commands · ↑/↓ change · j/k finding · Return code · a accept · r reject · \
+             i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · Esc reviews",
+        ),
+        ReviewView::Diff => (
+            workspace.child(files(&review.files, kit)).child(
+                middle("diff-pane")
+                    .fill(kit.c.bg_base)
+                    .child(diff::view(state, kit)),
+            ),
+            "⌘/Ctrl+K commands · Esc breakdown · j/k finding · Return evidence · a accept · \
+             r reject · i investigate · u undo · n note · c comment · [ ] files · v split",
+        ),
+    };
+    screen
+        .child(workspace.child(side_panel(state, review, kit)))
+        .child(key_hints(hints, kit))
+}
+
+/// Switches between the breakdown and the diff.
+fn views(review: &ReviewScreen, kit: &Kit) -> El {
+    row()
+        .key("views")
+        .role("tablist")
+        .label("View")
+        .gap(4.0)
+        .children(
+            [
+                ("Breakdown", ReviewView::Breakdown, Command::ShowBreakdown),
+                ("Diff", ReviewView::Diff, Command::ShowDiff),
+            ]
+            .map(|(label, view, command)| {
+                tab(
+                    format!("view/{label}"),
+                    label,
+                    review.view == view,
+                    command,
+                    kit,
+                )
+            }),
         )
-        .child(side_panel(state, review, kit));
-    screen.child(workspace).child(key_hints(
-        "⌘/Ctrl+K commands · j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · \
-         c comment · s analyze · 1–4 tabs · [ ] files · v split · Esc back",
-        kit,
-    ))
 }
 
 fn header(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
@@ -105,18 +131,21 @@ fn header(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
             .role("status"),
         );
     }
-    let split = if state.diff.is_split() {
-        "Unified"
-    } else {
-        "Split"
-    };
-    bar = bar.child(
-        Button::new(split)
-            .variant(ButtonVariant::Ghost)
-            .on_press(|state: &mut HostState| state.diff.toggle_split())
-            .build(kit)
-            .key("toggle-split"),
-    );
+    if review.view == ReviewView::Diff {
+        let split = if state.diff.is_split() {
+            "Unified"
+        } else {
+            "Split"
+        };
+        bar = bar.child(
+            Button::new(split)
+                .variant(ButtonVariant::Ghost)
+                .on_press(|state: &mut HostState| state.diff.toggle_split())
+                .build(kit)
+                .key("toggle-split"),
+        );
+    }
+    bar = bar.child(views(review, kit));
     bar.children(
         review
             .actions
@@ -209,6 +238,26 @@ fn file_row(position: usize, file: &FileRow, kit: &Kit) -> El {
         .child(detail(facts, kit).truncate())
 }
 
+fn tab(key: String, label: &'static str, selected: bool, command: Command, kit: &Kit) -> El {
+    row()
+        .key(key)
+        .role("tab")
+        .label(label)
+        .checked(selected)
+        .focusable(true)
+        .px(10.0)
+        .py(5.0)
+        .radius(6.0)
+        .fill(if selected {
+            kit.c.layer_03
+        } else {
+            kit.c.layer_01
+        })
+        .hover(kit.c.hover)
+        .on_press(move |state: &mut HostState| state.dispatch(command.clone()))
+        .child(text(label).font(kit.ty.ui_medium).color(kit.c.text_base))
+}
+
 fn side_panel(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
     let tabs = row()
         .key("tabs")
@@ -219,28 +268,15 @@ fn side_panel(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
         .py(6.0)
         .gap(4.0)
         .children(ReviewTab::ALL.into_iter().map(|tab| {
+            let label = tab.label();
             let selected = tab == review.tab;
-            row()
-                .key(format!("tab/{}", tab.label()))
-                .role("tab")
-                .label(tab.label())
-                .checked(selected)
-                .focusable(true)
-                .px(10.0)
-                .py(5.0)
-                .radius(6.0)
-                .fill(if selected {
-                    kit.c.layer_03
-                } else {
-                    kit.c.layer_01
-                })
-                .hover(kit.c.hover)
-                .on_press(move |state: &mut HostState| state.dispatch(Command::ShowTab(tab)))
-                .child(
-                    text(tab.label())
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base),
-                )
+            self::tab(
+                format!("tab/{label}"),
+                label,
+                selected,
+                Command::ShowTab(tab),
+                kit,
+            )
         }));
     let content = match review.tab {
         ReviewTab::Summary => summary(review, kit),
@@ -297,7 +333,7 @@ fn findings(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
         let explanation = if review.progress.is_some() {
             "The analysis is running. Findings appear as they come in."
         } else {
-            "Nothing has been analyzed. You can read the diff, or start the analysis."
+            "Nothing has been analyzed. You can read what changed, or start the analysis."
         };
         return list.child(prose(explanation, kit).key("findings/empty"));
     }
