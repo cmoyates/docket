@@ -16,7 +16,7 @@ use docket_domain::source::SourceText;
 use docket_domain::text::Title;
 use docket_domain::time::UnixMillis;
 use docket_evidence::EvidenceSource;
-use docket_store::{AuditEntry, ReviewRecord, RunRecord};
+use docket_store::{AuditEntry, ReviewRecord, ReviewSummary, RunRecord};
 
 use crate::breakdown::Reading;
 
@@ -110,6 +110,17 @@ impl OpenReview {
             .find(|record| matches!(record.run.status, RunStatus::Completed { .. }))
             .or_else(|| self.active_run())
             .or_else(|| self.runs.last())
+    }
+
+    /// What the inbox and the queue say about the review, as it is now.
+    pub(crate) fn summary(&self) -> ReviewSummary {
+        let mut summary =
+            ReviewSummary::new(&self.review, &self.snapshot, &self.runs, &self.decisions);
+        // The store notes the time of each change. The record here is as it was opened.
+        if let Some(last) = self.audit.last() {
+            summary.review.updated_at = summary.review.updated_at.max(last.recorded_at);
+        }
+        summary
     }
 
     pub fn finding(&self, id: &FindingId) -> Option<&Finding> {

@@ -1,13 +1,14 @@
 //! What the store takes and gives back.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use docket_domain::decision::ReviewDecision;
+use docket_domain::decision::{Disposition, ReviewDecision, current_disposition};
 use docket_domain::evidence::Evidence;
-use docket_domain::finding::Finding;
+use docket_domain::finding::{Finding, Severity};
 use docket_domain::id::{EvidenceId, FindingId, ReviewId, SurfaceId};
 use docket_domain::review::ReviewStatus;
-use docket_domain::run::AnalysisRun;
+use docket_domain::run::{AnalysisRun, RunStatus};
 use docket_domain::snapshot::ReviewSnapshot;
 use docket_domain::text::Title;
 use docket_domain::time::UnixMillis;
@@ -35,8 +36,46 @@ pub struct ReviewSummary {
     pub review: ReviewRecord,
     pub repository_name: String,
     pub changed_files: usize,
-    /// The findings of the latest completed run that nobody has decided on.
-    pub undecided_findings: usize,
+    /// How severe each finding of the latest completed run is that nobody has decided on, the
+    /// most severe first.
+    pub undecided_findings: Vec<Severity>,
+}
+
+impl ReviewSummary {
+    #[must_use]
+    pub fn new(
+        review: &ReviewRecord,
+        snapshot: &ReviewSnapshot,
+        runs: &[RunRecord],
+        decisions: &[ReviewDecision],
+    ) -> Self {
+        let latest = runs
+            .iter()
+            .rev()
+            .find(|record| matches!(record.run.status, RunStatus::Completed { .. }));
+        let findings: BTreeMap<&FindingId, Severity> = latest
+            .iter()
+            .flat_map(|record| &record.findings)
+            .map(|finding| (&finding.id, finding.severity))
+            .collect();
+        let mut undecided: Vec<Severity> = findings
+            .into_iter()
+            .filter(|(id, _)| {
+                let about = decisions
+                    .iter()
+                    .filter(|decision| decision.finding_id == **id);
+                current_disposition(about) == Disposition::Undecided
+            })
+            .map(|(_, severity)| severity)
+            .collect();
+        undecided.sort_unstable_by(|left, right| right.cmp(left));
+        Self {
+            review: review.clone(),
+            repository_name: snapshot.repository.display_name.to_string(),
+            changed_files: snapshot.files.len(),
+            undecided_findings: undecided,
+        }
+    }
 }
 
 /// What came of one proposed panel.

@@ -245,7 +245,7 @@ pub struct Link {
 }
 
 /// Untrusted text, with nothing in it hidden.
-fn shown(text: impl AsRef<str>) -> String {
+pub(crate) fn shown(text: impl AsRef<str>) -> String {
     reveal_hidden_characters(text.as_ref()).into_owned()
 }
 
@@ -266,7 +266,7 @@ fn lines_of(path: &RepoPath, side: Side, lines: LineRange) -> String {
     format!("{}:{range} ({side})", shown(path.as_str()))
 }
 
-const fn status_label(status: ReviewStatus) -> &'static str {
+pub(crate) const fn status_label(status: ReviewStatus) -> &'static str {
     match status {
         ReviewStatus::Draft => "Draft",
         ReviewStatus::InputsLocked => "New",
@@ -355,7 +355,7 @@ impl Model {
             detail: format!(
                 "{} · {}",
                 plural(summary.changed_files, "file", "files"),
-                match summary.undecided_findings {
+                match summary.undecided_findings.len() {
                     0 => "nothing undecided".to_owned(),
                     count => format!("{count} undecided"),
                 }

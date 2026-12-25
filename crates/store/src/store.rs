@@ -1,15 +1,14 @@
 //! The single writer.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use docket_domain::decision::{Disposition, ReviewDecision, current_disposition};
+use docket_domain::decision::ReviewDecision;
 use docket_domain::evidence::Evidence;
 use docket_domain::finding::Finding;
-use docket_domain::id::{FindingId, ReviewId, RunId};
+use docket_domain::id::{ReviewId, RunId};
 use docket_domain::review::ReviewStatus;
-use docket_domain::run::{AnalysisRun, RunStatus};
+use docket_domain::run::AnalysisRun;
 use docket_domain::snapshot::ReviewSnapshot;
 use docket_domain::text::Title;
 use docket_domain::time::UnixMillis;
@@ -250,7 +249,14 @@ impl Store {
             .into_iter()
             .map(|id| {
                 let id = ReviewId::new(id).map_err(|_| StoreError::Damaged("review"))?;
-                self.load_review(&id).map(|stored| summarize(&stored))
+                self.load_review(&id).map(|stored| {
+                    ReviewSummary::new(
+                        &stored.review,
+                        &stored.snapshot,
+                        &stored.runs,
+                        &stored.decisions,
+                    )
+                })
             })
             .collect())
     }
@@ -447,32 +453,6 @@ fn read_review(row: &Row<'_>) -> rusqlite::Result<Result<ReviewRecord>> {
         })
     };
     Ok(build())
-}
-
-fn summarize(stored: &StoredReview) -> ReviewSummary {
-    let latest = stored
-        .runs
-        .iter()
-        .rev()
-        .find(|record| matches!(record.run.status, RunStatus::Completed { .. }));
-    let findings: BTreeSet<&FindingId> = latest
-        .iter()
-        .flat_map(|record| &record.findings)
-        .map(|finding| &finding.id)
-        .collect();
-    let undecided = |id: &&FindingId| {
-        let decisions = stored
-            .decisions
-            .iter()
-            .filter(|decision| decision.finding_id == **id);
-        current_disposition(decisions) == Disposition::Undecided
-    };
-    ReviewSummary {
-        review: stored.review.clone(),
-        repository_name: stored.snapshot.repository.display_name.to_string(),
-        changed_files: stored.snapshot.files.len(),
-        undecided_findings: findings.into_iter().filter(undecided).count(),
-    }
 }
 
 /// Creates `folder` so that only its owner can look inside: it will name private repositories.

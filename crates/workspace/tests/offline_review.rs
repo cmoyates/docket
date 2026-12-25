@@ -442,7 +442,7 @@ fn the_palette_offers_what_the_review_allows_now() {
     let folder = tempfile::tempdir().expect("temporary directory");
     let mut model = support::model(folder.path(), MockBehavior::Normal, 0);
     let titles = |model: &Model, query: &str| -> Vec<String> {
-        PaletteResults::search(&model.screen(), query)
+        PaletteResults::search(&model.screen(), &model.queue(), query)
             .items
             .into_iter()
             .map(|item| item.title)
@@ -465,7 +465,7 @@ fn the_palette_offers_what_the_review_allows_now() {
 fn choosing_a_file_in_the_palette_shows_it() {
     let folder = tempfile::tempdir().expect("temporary directory");
     let mut model = support::analyzed(folder.path(), MockBehavior::Normal);
-    let results = PaletteResults::search(&model.screen(), "projects.test.ts");
+    let results = PaletteResults::search(&model.screen(), &model.queue(), "projects.test.ts");
     let Some(PaletteAction::Run(command)) =
         results.items.into_iter().next().map(|item| item.action)
     else {
