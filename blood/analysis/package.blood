@@ -1,0 +1,15 @@
+/// Runs an analysis: what a provider gets to see, which providers there are, and the checks that
+/// everything they say has to pass.
+Package {
+    name: "analysis"
+    caps: [.Fs, .Process, .Env]
+    deps: [
+        Dep { name: "domain" },
+        Dep { name: "evidence" },
+        Dep { name: "repo", caps: [.Fs, .Process, .Env] },
+        Dep { name: "semantic", allow_ffi: true },
+        Dep { name: "surfaces" },
+    ]
+    test_deps: [Dep { name: "fixtures", caps: [.Fs, .Process, .Env] }]
+    test_caps: [.Fs, .Process, .Env, .Clock]
+}

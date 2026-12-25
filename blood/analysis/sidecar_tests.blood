@@ -1,0 +1,126 @@
+/// The supervisor against processes that behave badly, and against the real orchestrator.
+namespace analysis
+
+const GREETING: str = r#"{"protocolVersion":"1.0","provider":"fake","sendsCodeElsewhere":false}"#
+
+priv fn orchestrator(program: str, arguments: [str]) -> Provider {
+    Provider {
+        source: .Orchestrator(SidecarCommand {
+            program: program.clone()
+            arguments: arguments.to_vec()
+            greeting_limit: 1_500
+            exit_limit: 200
+        })
+        sends_code_elsewhere: false
+    }
+}
+
+priv fn milliseconds(start: u64) -> domain.UnixMillis needs { std.sys.Clock } {
+    domain.UnixMillis { value: ((std.sys.Clock.now() - start) / 1_000_000).to_i64() }
+}
+
+/// Everything a session with this shell script produces until it closes.
+priv fn drain(provider: Provider) -> Vec<SessionEvent>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError, domain.InvalidIdentifier } {
+    let change = demo_change(fixtures.auth_regression.HEAD_BRANCH)?
+    let start = std.sys.Clock.now()
+    let session = provider.start(change, domain.ReviewId.new("review_1")?, domain.RunId.new("run_1")?, milliseconds(start))
+    defer session.close()
+    let events: Vec<SessionEvent> = []
+    while milliseconds(start).value < 20_000 {
+        events.append_move(session.poll(change, milliseconds(start)))
+        if events.len() > 0 && events[events.len() - 1] is .Closed(_) { break }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    // It is reported once.
+    assert session.poll(change, milliseconds(start)).is_empty()
+    events
+}
+
+priv fn shell(script: str) -> Vec<SessionEvent>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
+    fails { std.sys.IoError, fixtures.FixtureError, repo.GitError, domain.InvalidIdentifier } {
+    drain(orchestrator("sh", ["-c", script.clone()]))?
+}
+
+test "a missing program is unavailable" {
+    provide { std.sys.Host, semantic.Grammars } {
+        assert drain(orchestrator("/no/such/orchestrator", []))? == [.Closed(.Unavailable)]
+    }
+}
+
+test "a process must greet in time and in the protocol" {
+    provide { std.sys.Host, semantic.Grammars } {
+        assert shell("exec sleep 30")? == [.Closed(.Timeout)]
+        assert shell("exit 0")? == [.Closed(.Unavailable)]
+        assert shell("echo hello; exec sleep 30")? == [.Closed(.Protocol)]
+        assert shell("echo '${GREETING.replace("1.0", "2.0")}'; exec sleep 30")? == [.Closed(.Protocol)]
+    }
+}
+
+test "a provider that would send code away gets nothing" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let received = "${folder.path()}/received"
+        let events = shell("echo '${GREETING.replace("false", "true")}'; cat > $received; sleep 0.1")?
+        assert events == [.Closed(.Rejected)]
+        // The process may not have got as far as making the file.
+        assert !std.sys.Fs.exists(received)? || std.sys.Fs.read(received)?.is_empty()
+    }
+}
+
+test "a crash ends the session" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let events = shell("echo '$GREETING'; read request; echo one; kill -9 $$$$")?
+        assert events == [.Message(std.bytes.of_str("one")), .Closed(.Unavailable)]
+    }
+}
+
+test "an endless line is cut off at the limit" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let events = shell("echo '$GREETING'; read request; exec tr '\\0' x < /dev/zero")?
+        assert events.len() == 2 && events[1] == .Closed(.Unavailable)
+        let .Message(flood) = events[0] else { fail std.NotFound {} }
+        assert flood.len() == domain.MAX_MESSAGE_BYTES + 1
+    }
+}
+
+test "a process that ignores everything is killed" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let pid_file = "${folder.path()}/pid"
+        let script = "trap '' TERM HUP INT; echo $$$$ > $pid_file; echo '$GREETING'; while :; do sleep 0.05; done"
+        let change = demo_change(fixtures.auth_regression.HEAD_BRANCH)?
+        let provider = orchestrator("sh", ["-c", script])
+        let (review_id, run_id) = (domain.ReviewId.new("review_1")?, domain.RunId.new("run_1")?)
+        let start = std.sys.Clock.now()
+        let session = provider.start(change, review_id, run_id, milliseconds(start))
+        while !(std.sys.Fs.exists(pid_file) ?? false) && milliseconds(start).value < 5_000 { std.sys.Clock.sleep(std.time.millis(5)) }
+        let _ = session.poll(change, milliseconds(start))
+        let cancelled = milliseconds(start)
+        session.cancel(cancelled)
+        let in_time = milliseconds(start).value - cancelled.value < 100
+        let was_leaving = session.is_leaving(cancelled)
+        while session.is_leaving(milliseconds(start)) { std.sys.Clock.sleep(std.time.millis(5)) }
+        session.close()
+        // Cancelling doesn't wait for the process, which gets its time and is then killed.
+        assert in_time && was_leaving
+        let command = std.sys.command("kill")
+        command.args = ["-0", std.sys.Fs.read_text(pid_file)?.trim()]
+        command.stderr = .Null
+        assert std.sys.run_bytes(command, 100)?.status != .Code(0)
+    }
+}
+
+/// The whole way: Blood supervisor, Bun, Effect, and back through the intake.
+test "the real orchestrator reviews the demo" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let provider = orchestrator("bun", ["../packages/orchestrator/src/main.ts"])
+        let outcome = run_to_the_end(provider, demo_change(fixtures.auth_regression.HEAD_BRANCH)?, "run_1")?
+        assert outcome.violation == .None
+        assert outcome.findings.len() == 4 && outcome.ending is .Some(.Completed(_))
+    }
+}

@@ -8,7 +8,7 @@ priv fn load(head: str) -> repo.LoadedSnapshot
     fails { std.sys.IoError, fixtures.FixtureError, repo.GitError } {
     let directory = std.test.TempDir.with_prefix("docket")?
     defer std.test.TempDir.close_quiet(move directory)
-    fixtures.auth_regression.build("../fixtures", directory.path())?
+    fixtures.auth_regression.build(directory.path())?
     repo.Repository.open(directory.path())?.snapshot("main", head, domain.UnixMillis { value: 0 })?
 }
 

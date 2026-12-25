@@ -1,12 +1,10 @@
 /// Snapshots of real repositories, with the expectations of the Rust version.
 namespace repo
 
-const FIXTURES: str = "../fixtures"
-
 priv fn open_fixture(directory: std.test.TempDir) -> Repository
     needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { fixtures.FixtureError, GitError } {
-    fixtures.auth_regression.build(FIXTURES, directory.path())?
+    fixtures.auth_regression.build(directory.path())?
     Repository.open(directory.path())?
 }
 

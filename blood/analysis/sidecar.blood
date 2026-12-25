@@ -1,0 +1,204 @@
+/// A provider in another process: the Effect orchestrator, on bounded pipes (ADR 0006).
+///
+/// Each run gets a fresh process, so a crash or a leak can't reach the next run, and there is
+/// nothing to restart. Reading and writing never wait: what doesn't fit in the pipe is sent at the
+/// next poll.
+namespace analysis
+
+/// How to start the orchestrator, and how long Docket waits.
+@derive(Eq, Show)
+pub struct SidecarCommand {
+    pub program: str
+    pub arguments: Vec<str>
+    /// How long to wait for the greeting, in milliseconds.
+    pub greeting_limit: i64
+    /// How long the process may take to leave after it was asked to, in milliseconds.
+    pub exit_limit: i64
+}
+
+/// The most messages one poll takes in.
+const MAX_MESSAGES_PER_POLL: u64 = 64
+/// How much one poll reads, in bytes, before it lets the window have its turn.
+const MAX_BYTES_PER_POLL: u64 = 1_048_576
+
+@derive(Copy, Eq)
+priv enum SidecarState { Greeting, Running, Over }
+
+/// A process that is analysing, or that was asked to leave.
+linear struct Sidecar {
+    child: std.sys.IoChild
+    state: SidecarState
+    /// When the process has to have greeted, or left if it is over.
+    deadline: i64
+    exit_limit: i64
+    /// Sent once the greeting has been checked.
+    request: Vec<u8>
+    outgoing: Vec<u8>
+    incoming: Vec<u8>
+}
+
+/// Starts the process. Nothing of the change is sent yet.
+fn Sidecar.start(command: SidecarCommand, change: repo.LoadedSnapshot, review_id: domain.ReviewId, run_id: domain.RunId, now: domain.UnixMillis) -> Sidecar
+    needs { std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError } {
+    let request: domain.HostMessage = .Analyze {
+        review_id: review_id.clone()
+        run_id: run_id.clone()
+        snapshot: domain.SnapshotRef { base_sha: change.snapshot.base.clone(), head_sha: change.snapshot.head.clone() }
+        files: select(change).files
+    }
+    let process = std.sys.command(command.program)
+    process.args = command.arguments.clone()
+    // Nothing else of the environment, which may hold credentials.
+    let environment: Vec<str> = []
+    for variable in ["PATH", "HOME", "TMPDIR"] {
+        if std.sys.Env.var(variable) is .Some(value) { environment.push("$variable=$value") }
+    }
+    process.env = .Some(move environment)
+    let options = std.sys.SpawnOptions.piped()
+    // So that what the process started ends with it.
+    options.own_group = true
+    options.stderr = .Null
+    let child = std.sys.spawn_io(process, options)?
+    Sidecar {
+        child: move child
+        state: .Greeting
+        deadline: now.value + command.greeting_limit
+        exit_limit: command.exit_limit
+        request: std.bytes.of_str("${std.json.encode(request)}\n")
+        outgoing: []
+        incoming: []
+    }
+}
+
+/// Sends as much as the pipe takes. A process that is gone is reported by the reader.
+priv fn Sidecar.flush(mut sidecar: Sidecar) {
+    while !sidecar.outgoing.is_empty() {
+        match (try sidecar.child.write_some(sidecar.outgoing)) {
+            .Ok(count) => {
+                if count == 0 { return }
+                sidecar.outgoing.drop_front(count)
+            }
+            .Err(_) => return
+        }
+    }
+}
+
+/// Checks the first line. The text of a refused greeting is not kept.
+priv fn greeting_problem(line: [u8]) -> Option<domain.FailureCategory> {
+    let .Ok(greeting) = try std.json.decode_bytes<domain.Greeting>(line) else { return .Some(.Protocol) }
+    if !domain.PROTOCOL_VERSION.accepts(greeting.protocol_version) { return .Some(.Protocol) }
+    // There is no way yet to ask the reviewer for consent.
+    if greeting.sends_code_elsewhere { return .Some(.Rejected) }
+    .None
+}
+
+/// Ends the conversation, which tells the process to leave.
+fn Sidecar.end(mut sidecar: Sidecar, now: domain.UnixMillis) needs { std.sys.Process } {
+    if sidecar.state == .Over { return }
+    sidecar.state = .Over
+    sidecar.deadline = now.value + sidecar.exit_limit
+    sidecar.child.close_stdin()
+}
+
+/// Asks the process to stop, and ends the conversation.
+fn Sidecar.cancel(mut sidecar: Sidecar, now: domain.UnixMillis) needs { std.sys.Process } {
+    if sidecar.state == .Running {
+        let cancel: domain.HostMessage = .Cancel
+        sidecar.outgoing.append_move(std.bytes.of_str("${std.json.encode(cancel)}\n"))
+        sidecar.flush()
+    }
+    sidecar.end(now)
+}
+
+/// Whether a process that was told to leave is gone, or has had its time.
+fn Sidecar.may_be_reaped(mut sidecar: Sidecar, now: domain.UnixMillis) -> bool {
+    if now.value >= sidecar.deadline { return true }
+    match (try sidecar.child.try_wait()) {
+        .Ok(exit) => exit.is_some()
+        .Err(_) => true
+    }
+}
+
+/// Kills the process if it is still there.
+fn Sidecar.reap(move sidecar: Sidecar) needs { std.sys.Process } {
+    let Sidecar { child, .. } = move sidecar
+    child.abort()
+}
+
+/// Takes in one line. Returns what it means for the session.
+priv fn Sidecar.take_line(mut sidecar: Sidecar, move line: Vec<u8>, now: domain.UnixMillis) -> Option<SessionEvent>
+    needs { std.sys.Process } {
+    if sidecar.state == .Running { return .Some(.Message(move line)) }
+    if greeting_problem(line) is .Some(category) {
+        sidecar.end(now)
+        return .Some(.Closed(category))
+    }
+    sidecar.state = .Running
+    let request: Vec<u8> = []
+    std.mem.swap(mut request, mut sidecar.request)
+    sidecar.outgoing.append_move(move request)
+    sidecar.flush()
+    .None
+}
+
+/// What the process said since the last call.
+fn Sidecar.poll(mut sidecar: Sidecar, now: domain.UnixMillis) -> Vec<SessionEvent> needs { std.sys.Process } {
+    let events: Vec<SessionEvent> = []
+    if sidecar.state == .Over { return events }
+    sidecar.flush()
+    let at_end = false
+    let taken: u64 = 0
+    while taken < MAX_BYTES_PER_POLL {
+        let chunk = std.bytes.Bytes.new()
+        match (try sidecar.child.read_stdout_within(mut chunk, 0)) {
+            .Ok(count) => {
+                if count == 0 {
+                    at_end = true
+                    break
+                }
+            }
+            .Err(error) => {
+                if error.kind != .TimedOut { at_end = true }
+                break
+            }
+        }
+        taken += chunk.len()
+        sidecar.incoming.push_bytes(chunk.view_of())
+        // A line that is too long doesn't get longer.
+        if sidecar.incoming.len() > domain.MAX_MESSAGE_BYTES + 1 { break }
+    }
+    let start: u64 = 0
+    let scan: u64 = 0
+    while scan < sidecar.incoming.len() && events.len() < MAX_MESSAGES_PER_POLL {
+        if sidecar.incoming[scan] != '\n' {
+            scan += 1
+            continue
+        }
+        let line = sidecar.incoming[start..scan].to_vec()
+        scan += 1
+        start = scan
+        if sidecar.take_line(move line, now) is .Some(event) { events.push(event.clone()) }
+        if sidecar.state == .Over { return events }
+    }
+    let full = events.len() == MAX_MESSAGES_PER_POLL
+    sidecar.incoming.drop_front(start)
+    if full { return events }
+    if sidecar.incoming.len() > domain.MAX_MESSAGE_BYTES {
+        // The intake refuses it, with the right message.
+        if sidecar.state == .Running {
+            events.push(.Message(sidecar.incoming[0..domain.MAX_MESSAGE_BYTES + 1].to_vec()))
+            events.push(.Closed(.Unavailable))
+        } else {
+            events.push(.Closed(.Protocol))
+        }
+        sidecar.end(now)
+    } else if at_end {
+        events.push(.Closed(.Unavailable))
+        sidecar.end(now)
+    } else if sidecar.state == .Greeting && now.value >= sidecar.deadline {
+        events.push(.Closed(.Timeout))
+        sidecar.end(now)
+    }
+    events
+}

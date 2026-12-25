@@ -1,0 +1,161 @@
+/// What Docket's own checks have to say about a change, as the proposals any provider would make.
+namespace analysis
+
+/// The most changed symbols that the panel lists.
+const MAX_LISTED: u64 = 40
+/// The most findings one run proposes. With two pieces of evidence each and the panel's own, a run
+/// stays far below the number of events it may send.
+const MAX_FINDINGS: u64 = 200
+
+/// One of Docket's own texts broke a text rule. Text from the change is made presentable first, so
+/// it can't.
+struct Unusable {}
+
+fn reference(text: str) -> domain.ProviderRef fails { Unusable } {
+    try { domain.ProviderRef.new(text)? } catch { _ => fail Unusable {} }
+}
+
+fn prose(text: str) -> domain.Prose fails { Unusable } { try { domain.Prose.new(text)? } catch { _ => fail Unusable {} } }
+
+fn label(text: str) -> domain.Label fails { Unusable } { try { domain.Label.new(text)? } catch { _ => fail Unusable {} } }
+
+fn name(text: str) -> domain.Name fails { Unusable } { try { domain.Name.new(text)? } catch { _ => fail Unusable {} } }
+
+fn line_range(first: u32, last: u32) -> domain.LineRange fails { Unusable } {
+    try { domain.LineRange.new(first, last)? } catch { _ => fail Unusable {} }
+}
+
+struct Report {
+    evidence: Vec<domain.EvidenceProposal>
+    /// How many pieces of evidence there have been, to name the next one.
+    cited: u64
+    /// How many findings were left out.
+    omitted: u64
+    findings: Vec<domain.FindingProposal>
+    surface: Option<domain.SurfaceProposal>
+    /// The names of symbols that a finding is about.
+    suspects: Set<str>
+}
+
+struct Observation {
+    title: str
+    category: domain.FindingCategory
+    severity: domain.Severity
+    confidence: domain.ConfidencePercent
+    claim: str
+    verification: str
+    evidence: Vec<domain.ProviderRef>
+}
+
+fn Report.new() -> Report {
+    Report { evidence: [], cited: 0, omitted: 0, findings: [], surface: .None, suspects: Set.new() }
+}
+
+fn Report.cite(mut report: Report, path: domain.RepoPath, side: domain.Side, lines: domain.LineRange, note: str) -> domain.ProviderRef
+    fails { Unusable } {
+    // A long function is cited by its beginning.
+    let last = lines.end()
+    if lines.line_count() > evidence.MAX_EVIDENCE_LINES { last = lines.start() + evidence.MAX_EVIDENCE_LINES.to_u32() - 1 }
+    let cited = reference("e${report.cited}")?
+    report.cited += 1
+    report.evidence.push(domain.EvidenceProposal {
+        evidence_ref: cited.clone()
+        path: path.clone()
+        side: side
+        lines: line_range(lines.start(), last)?
+        quote: .None
+        note: .Some(prose(note)?)
+    })
+    cited
+}
+
+fn Report.cite_line(mut report: Report, path: domain.RepoPath, side: domain.Side, line: u32, note: str) -> domain.ProviderRef
+    fails { Unusable } {
+    report.cite(path, side, line_range(line, line)?, note)?
+}
+
+fn Report.cite_symbol(mut report: Report, place: semantic.Located, side: domain.Side, note: str) -> domain.ProviderRef
+    fails { Unusable } {
+    report.cite(place.path, side, place.symbol.lines, note)?
+}
+
+fn Report.observe(mut report: Report, observation: Observation) fails { Unusable } {
+    let title = try { domain.Title.new(presentable(observation.title, 200))? } catch { _ => fail Unusable {} }
+    report.findings.push(domain.FindingProposal {
+        finding_ref: reference("f${report.findings.len()}")?
+        title: move title
+        category: observation.category
+        severity: observation.severity
+        confidence: observation.confidence
+        claim: prose(presentable(observation.claim, 4_000))?
+        hypothesis: .None
+        evidence_refs: observation.evidence.clone()
+        suggested_verification: .Some(prose(observation.verification)?)
+    })
+}
+
+/// Leaves out the least severe findings above the limit, and the evidence only they cite.
+fn Report.limit(mut report: Report) {
+    if report.findings.len() <= MAX_FINDINGS { return }
+    report.omitted = report.findings.len() - MAX_FINDINGS
+    report.findings.sort_by(|one, other| other.severity.cmp(one.severity))
+    report.findings.truncate(MAX_FINDINGS)
+    let cited: Set<str> = Set.new()
+    for finding in report.findings {
+        for evidence_ref in finding.evidence_refs { cited.insert(evidence_ref.as_str().to_owned()) }
+    }
+    let kept: Vec<domain.EvidenceProposal> = []
+    for proposal in report.evidence {
+        if cited.contains(proposal.evidence_ref.as_str().to_owned()) { kept.push(proposal.clone()) }
+    }
+    report.evidence = move kept
+}
+
+/// Text that may hold names from the change, without the characters that a title can't have.
+/// Otherwise a strange name would end the run, and with it every other check.
+fn presentable(text: str, limit: u64) -> str { shorten(domain.reveal_hidden_characters(text), limit) }
+
+fn shorten(text: str, limit: u64) -> str {
+    let short = ""
+    let count: u64 = 0
+    for character in text.chars() {
+        if count == limit { break }
+        std.text.push_scalar(mut short, character)
+        count += 1
+    }
+    short
+}
+
+/// The run's events, encoded and in their envelopes.
+fn Report.encode(report: Report, change: repo.LoadedSnapshot, review_id: domain.ReviewId, run_id: domain.RunId) -> Vec<Vec<u8>>
+    fails { Unusable } {
+    let bodies: Vec<domain.EventBody> = [.RunStarted(domain.ProviderIdentity {
+        name: name("Docket checks")?
+        version: name("1")?
+        model: .None
+        prompt_version: name("none")?
+    })]
+    for proposal in report.evidence { bodies.push(.EvidenceProposed(proposal.clone())) }
+    for proposal in report.findings { bodies.push(.FindingProposed(proposal.clone())) }
+    if report.surface is .Some(proposal) { bodies.push(.SurfaceProposed(proposal.clone())) }
+    bodies.push(.RunCompleted(domain.Completion { usage: .None }))
+    let messages: Vec<Vec<u8>> = []
+    for body in bodies {
+        let sequence = messages.len().to_u32()
+        let event_id = try { domain.EventId.new("checks:$sequence")? } catch { _ => fail Unusable {} }
+        let event = domain.ProviderEvent {
+            protocol_version: domain.PROTOCOL_VERSION
+            event_id: move event_id
+            review_id: review_id.clone()
+            run_id: run_id.clone()
+            sequence: sequence
+            snapshot: domain.SnapshotRef {
+                base_sha: change.snapshot.base.clone()
+                head_sha: change.snapshot.head.clone()
+            }
+            body: body.clone()
+        }
+        messages.push(std.bytes.of_str(event.encode()))
+    }
+    messages
+}

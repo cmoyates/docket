@@ -1,0 +1,303 @@
+/// Chooses what a provider gets to see: the changed regions and nothing else, without anything
+/// that looks like a secret.
+namespace analysis
+
+/// The most source text one request holds, in bytes.
+pub const MAX_CONTEXT_BYTES: u64 = 524_288
+
+/// What replaces a line that looks like it holds a secret.
+pub const REDACTED: str = "[redacted by Docket: looks like a secret]"
+
+/// How many lines are hidden after the beginning of a private key that has no end. The limit keeps
+/// a mere mention of a key from hiding the rest of the file.
+const MAX_UNENDED_KEY_LINES: u32 = 400
+
+/// What will be sent, and what was held back.
+@derive(Eq, Show)
+pub struct ProviderContext { pub files: Vec<domain.FileContext>, pub redacted_lines: u64 }
+
+/// How much more may be sent, and how many lines were replaced so far.
+priv struct Allowance { bytes: u64, redacted: u64 }
+
+/// Selects the context for a change.
+pub fn select(change: repo.LoadedSnapshot) -> ProviderContext {
+    let files = change.snapshot.files
+    let allowance = Allowance { bytes: MAX_CONTEXT_BYTES, redacted: 0 }
+    let selected: Vec<Option<domain.FileContext>> = []
+    for _ in files { selected.push(.None) }
+    // Whitespace can change what code does, so it is shared, but it matters least if space is short.
+    for whitespace_only in [false, true] {
+        for i in 0..files.len() {
+            if files[i].whitespace_only != whitespace_only { continue }
+            selected[i] = .Some(file_context(change, files[i], mut allowance))
+        }
+    }
+    let contexts: Vec<domain.FileContext> = []
+    for context in selected {
+        if context is .Some(present) { contexts.push(present.clone()) }
+    }
+    ProviderContext { files: move contexts, redacted_lines: allowance.redacted }
+}
+
+priv fn file_context(change: repo.LoadedSnapshot, file: domain.ChangedFile, mut allowance: Allowance) -> domain.FileContext {
+    let withheld = reason_to_withhold(file)
+    let hunks: Vec<domain.HunkContext> = []
+    if withheld.is_none() {
+        // Only a file that fits counts.
+        let after = Allowance { bytes: allowance.bytes, redacted: allowance.redacted }
+        match read_hunks(change, file, mut after) {
+            .Some(read) => {
+                hunks = read.clone()
+                allowance.bytes = after.bytes
+                allowance.redacted = after.redacted
+            }
+            .None => withheld = .Some(.OverLimit)
+        }
+    }
+    domain.FileContext {
+        old_path: file.old_path.clone()
+        new_path: file.new_path.clone()
+        status: file.status
+        hunks: move hunks
+        withheld: withheld
+    }
+}
+
+priv fn reason_to_withhold(file: domain.ChangedFile) -> Option<domain.Withheld> {
+    if file.binary { return .Some(.Binary) }
+    for side in [domain.Side.Old, domain.Side.New] {
+        if file.path(side) is .Some(path) && holds_credentials(path.file_name()) { return .Some(.Credentials) }
+    }
+    .None
+}
+
+priv fn holds_credentials(file_name: str) -> bool {
+    let name = std.text.ascii_lower_str(file_name)
+    if name == ".env" { return true }
+    if name.starts_with(".env.") && !name.ends_with(".example") && !name.ends_with(".sample") { return true }
+    for extension in [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"] {
+        if name.ends_with(extension) { return true }
+    }
+    for known in ["id_rsa", "id_ed25519", "id_ecdsa", ".netrc", ".npmrc", ".pypirc", "credentials"] {
+        if name == known { return true }
+    }
+    false
+}
+
+/// The file's hunks, or `None` if they don't fit.
+priv fn read_hunks(change: repo.LoadedSnapshot, file: domain.ChangedFile, mut allowance: Allowance) -> Option<Vec<domain.HunkContext>> {
+    let old_keys: Set<u32> = Set.new()
+    let new_keys: Set<u32> = Set.new()
+    if change.source(file, .Old) is .Some(source) { old_keys = private_key_lines(source) }
+    if change.source(file, .New) is .Some(source) { new_keys = private_key_lines(source) }
+    let hunks: Vec<domain.HunkContext> = []
+    for range in file.hunks {
+        let old_lines: Vec<str> = []
+        let new_lines: Vec<str> = []
+        if change.source(file, .Old) is .Some(source) {
+            old_lines = safe_lines(source, range.old_start, range.old_count, old_keys, mut allowance.redacted)
+        }
+        if change.source(file, .New) is .Some(source) {
+            new_lines = safe_lines(source, range.new_start, range.new_count, new_keys, mut allowance.redacted)
+        }
+        let size: u64 = 0
+        for line in old_lines { size += line.len() + 1 }
+        for line in new_lines { size += line.len() + 1 }
+        if size > allowance.bytes { return .None }
+        allowance.bytes -= size
+        hunks.push(domain.HunkContext { range: range, old_lines: move old_lines, new_lines: move new_lines })
+    }
+    .Some(hunks)
+}
+
+priv fn safe_lines(source: domain.SourceText, start: u32, count: u32, private_keys: Set<u32>, mut redacted: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for offset in 0..count {
+        let number = start + offset
+        let .Ok(range) = try domain.LineRange.new(number, number) else { continue }
+        let .Some(line) = source.excerpt(range) else { continue }
+        if private_keys.contains(number) || looks_secret(line) {
+            redacted += 1
+            lines.push(REDACTED.clone())
+        } else {
+            lines.push(move line)
+        }
+    }
+    lines
+}
+
+/// Where the last `marker` for a private key is in a line, such as `-----BEGIN RSA PRIVATE KEY`.
+priv fn key_marker(line: str, marker: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    let from: u64 = 0
+    while (try line.find_from(marker, from)) is .Ok(position) {
+        from = position + marker.len()
+        let end = line.find_from("-----", from) ?? line.len()
+        let label = line[from..end].clone()
+        if label.contains("PRIVATE KEY") { found = .Some(position) }
+    }
+    found
+}
+
+/// The lines of every private key in the file. A key has no telling words after its first line,
+/// and a hunk can start below that, so this reads the whole file.
+priv fn private_key_lines(source: domain.SourceText) -> Set<u32> {
+    let found: Set<u32> = Set.new()
+    let text = source.to_text()
+    if !text.contains("PRIVATE KEY") { return found }
+    let open: Option<u32> = .None
+    let line: u32 = 0
+    for content in text.split("\n") {
+        line += 1
+        let begin = key_marker(content, "-----BEGIN")
+        let end = key_marker(content, "-----END")
+        if begin.is_some() {
+            if open is .Some(start) { hide(mut found, start, line, true) }
+            found.insert(line)
+            open = .Some(line)
+        }
+        if open is .Some(start) && end is .Some(end_at) {
+            hide(mut found, start, line, false)
+            // One line can end a key and begin the next.
+            open = match begin {
+                .Some(begin_at) => if begin_at > end_at { .Some(line) } else { .None }
+                .None => .None
+            }
+        }
+    }
+    if open is .Some(start) { hide(mut found, start, line, true) }
+    found
+}
+
+/// Adds the lines from `start` to `last`, but only so many if the key has no end.
+priv fn hide(mut found: Set<u32>, start: u32, last: u32, unended: bool) {
+    let final = last
+    if unended && last - start >= MAX_UNENDED_KEY_LINES { final = start + MAX_UNENDED_KEY_LINES - 1 }
+    for line in start..final + 1 { found.insert(line) }
+}
+
+/// A prefix of well-known tokens, with the fewest characters that follow in a real one.
+priv struct TokenPrefix { text: str, rest: u64 }
+
+priv fn token_prefixes() -> Vec<TokenPrefix> {
+    [
+        TokenPrefix { text: "ghp_", rest: 30 },
+        TokenPrefix { text: "gho_", rest: 30 },
+        TokenPrefix { text: "ghs_", rest: 30 },
+        TokenPrefix { text: "github_pat_", rest: 30 },
+        TokenPrefix { text: "glpat-", rest: 16 },
+        TokenPrefix { text: "sk-", rest: 20 },
+        TokenPrefix { text: "xoxb-", rest: 16 },
+        TokenPrefix { text: "xoxp-", rest: 16 },
+        TokenPrefix { text: "AKIA", rest: 16 },
+        TokenPrefix { text: "ASIA", rest: 16 },
+        TokenPrefix { text: "AIza", rest: 30 },
+        TokenPrefix { text: "eyJ", rest: 40 },
+    ]
+}
+
+priv fn is_token_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte == '-' || byte == '.' }
+
+/// Whether a line probably holds a secret. It errs towards yes: a false alarm costs a provider
+/// one line of context.
+priv fn looks_secret(line: str) -> bool {
+    let prefixes = token_prefixes()
+    let at: u64 = 0
+    while at < line.len() {
+        if !is_token_byte(line.byte(at)) {
+            at += 1
+            continue
+        }
+        let end = at
+        while end < line.len() && is_token_byte(line.byte(end)) { end += 1 }
+        for prefix in prefixes {
+            if line.matches_at(at, prefix.text) && end - at >= prefix.text.len() + prefix.rest { return true }
+        }
+        at = end
+    }
+    assigns_secret(line)
+}
+
+/// Names that a secret's value is usually assigned to.
+priv fn secret_names() -> Vec<str> {
+    ["password", "passwd", "secret", "api_key", "apikey", "access_token", "auth_token", "private_key"]
+}
+
+/// Whether the line gives a quoted or bare literal of eight characters or more to a name like
+/// `password`.
+priv fn assigns_secret(line: str) -> bool {
+    let lower = std.text.ascii_lower_str(line).replace("-", "_")
+    for name in secret_names() {
+        let from: u64 = 0
+        while (try lower.find_from(name, from)) is .Ok(position) {
+            from = position + name.len()
+            if is_given_a_secret(lower, from) { return true }
+        }
+    }
+    false
+}
+
+/// Whether a literal is assigned to the name that ends at `from`.
+priv fn is_given_a_secret(line: str, from: u64) -> bool {
+    let at = from
+    while at < line.len() && line.byte(at) != '=' && line.byte(at) != ':' {
+        let byte = line.byte(at)
+        // Something else in between means that the name isn't what is assigned to.
+        if !(std.text.is_ascii_alnum(byte) || byte == '_' || byte == '"' || byte == '\'' || byte == ' ') { return false }
+        at += 1
+    }
+    if at == line.len() { return false }
+    at += 1
+    while at < line.len() && (line.byte(at) == '=' || line.byte(at) == ' ' || line.byte(at) == '>') { at += 1 }
+    let quoted = at < line.len() && is_quote(line.byte(at))
+    while at < line.len() && is_quote(line.byte(at)) { at += 1 }
+    let length: u64 = 0
+    let has_digit = false
+    while at < line.len() {
+        let byte = line.byte(at)
+        if is_quote(byte) || byte == ';' || byte == ',' || std.text.is_ascii_space(byte) { break }
+        // An expression, and not a literal.
+        if byte == '(' || byte == '{' || byte == '[' || byte == '<' || byte == '$' { return false }
+        if std.text.is_ascii_digit(byte) { has_digit = true }
+        length += 1
+        at += 1
+    }
+    length >= 8 && (quoted || has_digit)
+}
+
+priv fn is_quote(byte: u8) -> bool { byte == '"' || byte == '\'' || byte == '`' }
+
+test "finds tokens and assigned secrets" {
+    // Assembled here so that this file doesn't hold what secret scanners look for.
+    let token = "ghp_${std.text.repeat("a1B2", 9)}"
+    let key = "AKIA${"ABCDEFGH12345678"}"
+    for line in [
+        "const t = \"$token\";",
+        "aws $key",
+        "password: 'correct-horse'",
+        "DB_PASSWORD=hunter2hunter2",
+        "\"api-key\": \"0123456789\"",
+    ] {
+        assert looks_secret(line)
+    }
+}
+
+test "leaves ordinary code alone" {
+    for line in [
+        "requireSession(context.session, context.now);",
+        "const password = readPassword(prompt);",
+        "interface Login { password: string; secret?: string }",
+        "// The secret is short: one line",
+        "let api_key = env.get(\"KEY\");",
+        "",
+        "password:",
+        "é secret = é",
+    ] {
+        assert !looks_secret(line)
+    }
+}
+
+test "withholds files that hold credentials" {
+    for name in [".env", ".env.production", "server.pem", "id_ed25519", ".npmrc"] { assert holds_credentials(name) }
+    for name in [".env.example", "keys.ts", "environment.ts"] { assert !holds_credentials(name) }
+}

@@ -22,42 +22,50 @@ priv fn logo(tail: [u8]) -> fixtures.TreeFile {
     fixtures.TreeFile { path: "assets/logo.bin", content: move content }
 }
 
-priv fn source(folder: str, version: str, path: str) -> fixtures.TreeFile
-    needs { std.sys.Fs }
-    fails { fixtures.FixtureError } {
-    let file = "$folder/repositories/auth-regression/$version/${path}.fixture"
-    let content = try { std.sys.Fs.read(file)? } catch { std.sys.IoError { path, .. } => fail .Io(path) }
-    fixtures.TreeFile { path: path.clone(), content: move content }
+priv fn source(version: str, path: str) -> fixtures.TreeFile fails { fixtures.FixtureError } {
+    let .Some(text) = embedded("$version/${path}.fixture") else { fail .Io(path.clone()) }
+    fixtures.TreeFile.text(path, text)
 }
 
-/// Builds the repository at `git_dir` from the `fixtures` folder. Building it again changes nothing.
-pub fn build(folder: str, git_dir: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
-    fails { fixtures.FixtureError } {
+/// Builds the repository at `git_dir`. Building it again changes nothing.
+pub fn build(git_dir: str) needs { std.sys.Process, std.sys.Env } fails { fixtures.FixtureError } {
     let repository = fixtures.Builder.create(git_dir)?
     let base = repository.commit("Projects API with ownership checks", .None, [
         logo([1, 2, 3]),
-        source(folder, "base", "docs/api.md")?,
-        source(folder, "base", "src/api/legacy.ts")?,
-        source(folder, "base", "src/api/projects.ts")?,
-        source(folder, "base", "src/api/store.ts")?,
-        source(folder, "base", "src/auth/ownership.ts")?,
-        source(folder, "base", "src/auth/session.ts")?,
-        source(folder, "base", "src/util/format.ts")?,
-        source(folder, "base", "test/projects.test.ts")?,
+        source("base", "docs/api.md")?,
+        source("base", "src/api/legacy.ts")?,
+        source("base", "src/api/projects.ts")?,
+        source("base", "src/api/store.ts")?,
+        source("base", "src/auth/ownership.ts")?,
+        source("base", "src/auth/session.ts")?,
+        source("base", "src/util/format.ts")?,
+        source("base", "test/projects.test.ts")?,
     ])?
     repository.set_branch(BASE_BRANCH, base)?
     for (version, branch) in [("head", HEAD_BRANCH), ("rewritten", REWRITTEN_BRANCH)] {
         let commit = repository.commit("Let updateProject change the description", .Some(base.clone()), [
             logo([4, 5, 6, 7]),
-            source(folder, "head", "docs/projects-api.md")?,
-            source(folder, version, "src/api/projects.ts")?,
-            source(folder, "base", "src/api/store.ts")?,
-            source(folder, "base", "src/auth/ownership.ts")?,
-            source(folder, "head", "src/auth/session.ts")?,
-            source(folder, "head", "src/util/format.ts")?,
-            source(folder, "head", "test/projects.test.ts")?,
+            source("head", "docs/projects-api.md")?,
+            source(version, "src/api/projects.ts")?,
+            source("base", "src/api/store.ts")?,
+            source("base", "src/auth/ownership.ts")?,
+            source("head", "src/auth/session.ts")?,
+            source("head", "src/util/format.ts")?,
+            source("head", "test/projects.test.ts")?,
         ])?
         repository.set_branch(branch, commit)?
+    }
+}
+
+test "the embedded files are the fixtures" {
+    provide { std.sys.Host } {
+        for version in ["base", "head", "rewritten"] {
+            for path in ["docs/api.md", "docs/projects-api.md", "src/api/projects.ts", "src/auth/session.ts", "test/projects.test.ts"] {
+                let name = "$version/${path}.fixture"
+                let file = "../fixtures/repositories/auth-regression/$name"
+                if !std.sys.Fs.exists(file)? { continue }
+                assert embedded(name) == .Some(std.sys.Fs.read_text(file)?)
+            }
+        }
     }
 }

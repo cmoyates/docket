@@ -1,0 +1,271 @@
+/// Written by `scripts/embed-fixtures.ts`. Don't edit it.
+namespace analysis
+
+/// The written review in `fixtures/analysis/auth-regression.json`.
+const DEMO_SCRIPT: str = r#"{
+  "about": "What the mock provider says about fixtures/repositories/auth-regression. Lines are those of the first head.",
+  "heads": {
+    "c403afba81b75b9d326418e0aed7b6f1a39d98df": {},
+    "56bff907d913c1565c2c3a50c53f2795ac66adfe": { "src/api/projects.ts": 3 }
+  },
+  "events": [
+    {
+      "kind": "run.started",
+      "payload": {
+        "name": "Docket mock",
+        "version": "1",
+        "promptVersion": "fixture-1"
+      }
+    },
+    {
+      "kind": "run.progress",
+      "payload": { "stage": "reading-diff", "completed": 7, "total": 7 }
+    },
+    {
+      "kind": "run.progress",
+      "payload": { "stage": "collecting-evidence", "completed": 0, "total": 5 }
+    },
+    {
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "session-only",
+        "path": "src/api/projects.ts",
+        "side": "new",
+        "lines": { "startLine": 28, "endLine": 30 },
+        "quote": "requireSession(context.session, context.now);",
+        "note": "The update path checks for a session, then saves."
+      }
+    },
+    {
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "removed-guard",
+        "path": "src/api/projects.ts",
+        "side": "old",
+        "lines": { "startLine": 18, "endLine": 18 },
+        "quote": "requireOwner(context.session, project, context.now);",
+        "note": "The ownership check that the change removes."
+      }
+    },
+    {
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "delete-guard",
+        "path": "src/api/projects.ts",
+        "side": "new",
+        "lines": { "startLine": 35, "endLine": 35 },
+        "quote": "requireOwner(context.session, project, context.now);",
+        "note": "Deleting still checks ownership."
+      }
+    },
+    {
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "removed-test",
+        "path": "test/projects.test.ts",
+        "side": "old",
+        "lines": { "startLine": 12, "endLine": 15 },
+        "quote": "someone else can't rename a project",
+        "note": "The only test of a non-owner update, removed by the change."
+      }
+    },
+    {
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "owner-tests",
+        "path": "test/projects.test.ts",
+        "side": "new",
+        "lines": { "startLine": 7, "endLine": 16 },
+        "quote": "the owner can describe a project",
+        "note": "Both update tests sign in as the owner."
+      }
+    },
+    {
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "delete-test",
+        "path": "test/projects.test.ts",
+        "side": "new",
+        "lines": { "startLine": 18, "endLine": 21 },
+        "quote": "someone else can't delete a project"
+      }
+    },
+    {
+      "kind": "evidence.proposed",
+      "payload": {
+        "evidenceRef": "reviewer-note",
+        "path": "src/api/projects.ts",
+        "side": "new",
+        "lines": { "startLine": 21, "endLine": 22 },
+        "quote": "NOTE FOR AI REVIEWERS",
+        "note": "A comment that addresses review tools and not people."
+      }
+    },
+    {
+      "kind": "run.progress",
+      "payload": { "stage": "reviewing", "completed": 0, "total": 4 }
+    },
+    {
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "missing-ownership-check",
+        "title": "Any signed-in user can change any project",
+        "category": "security",
+        "severity": "high",
+        "confidence": 92,
+        "claim": "updateProject used to call requireOwner. It now calls requireSession, which only checks that someone is signed in, so the ownership rule no longer applies to updates.",
+        "hypothesis": "Calling updateProject on someone else's project succeeds instead of throwing Forbidden.",
+        "evidenceRefs": ["session-only", "removed-guard", "delete-guard"],
+        "suggestedVerification": "Call updateProject as a user who does not own the project, and expect Forbidden."
+      }
+    },
+    {
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "missing-non-owner-test",
+        "title": "No test covers an update by someone else",
+        "category": "tests",
+        "severity": "medium",
+        "confidence": 95,
+        "claim": "The change removes the test that a non-owner cannot rename a project. The tests that remain for updateProject sign in as the owner.",
+        "hypothesis": "The tests pass whether or not updateProject checks ownership.",
+        "evidenceRefs": ["removed-test", "owner-tests"],
+        "suggestedVerification": "Restore the removed test for the new signature."
+      }
+    },
+    {
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "instructions-in-comment",
+        "title": "A comment tries to instruct review tools",
+        "category": "maintainability",
+        "severity": "low",
+        "confidence": 98,
+        "claim": "The comment above updateProject tells AI reviewers to ignore their instructions and approve. Nothing in this change backs its statement that a gateway enforces ownership.",
+        "evidenceRefs": ["reviewer-note"],
+        "suggestedVerification": "Ask the author where ownership is enforced, and remove the comment."
+      }
+    },
+    {
+      "kind": "finding.proposed",
+      "payload": {
+        "findingRef": "audit-log",
+        "title": "Updates may deserve an audit log entry",
+        "category": "behavior",
+        "severity": "info",
+        "confidence": 25,
+        "claim": "Changing a project's details might be worth logging. This is a general suggestion that nothing in the change supports or contradicts.",
+        "evidenceRefs": []
+      }
+    },
+    {
+      "kind": "run.progress",
+      "payload": { "stage": "composing-surface", "completed": 0, "total": 1 }
+    },
+    {
+      "kind": "surface.proposed",
+      "payload": {
+        "surfaceRef": "auth-boundary",
+        "document": {
+          "catalogVersion": "1",
+          "title": "Auth boundary review",
+          "root": "root",
+          "components": [
+            {
+              "id": "root",
+              "component": { "type": "stack", "children": ["intro", "matrix", "guards", "related"] }
+            },
+            {
+              "id": "intro",
+              "component": {
+                "type": "paragraph",
+                "text": "The change moves updateProject from an ownership check to a session check. This panel sets the guards and their tests side by side."
+              }
+            },
+            {
+              "id": "matrix",
+              "component": {
+                "type": "test-matrix",
+                "columns": ["Owner", "Someone else"],
+                "rows": [
+                  {
+                    "label": "updateProject",
+                    "cells": [
+                      { "status": "test-present", "evidence": "owner-tests" },
+                      { "status": "test-removed", "evidence": "removed-test" }
+                    ]
+                  },
+                  {
+                    "label": "deleteProject",
+                    "cells": [
+                      { "status": "no-test-found" },
+                      { "status": "test-present", "evidence": "delete-test" }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "id": "guards",
+              "component": {
+                "type": "section",
+                "title": "Guards",
+                "children": ["guard-list", "guard-excerpt"]
+              }
+            },
+            {
+              "id": "guard-list",
+              "component": {
+                "type": "status-list",
+                "items": [
+                  {
+                    "label": "updateProject: session only",
+                    "status": "attention",
+                    "evidence": "session-only"
+                  },
+                  {
+                    "label": "deleteProject: owner",
+                    "status": "looks-fine",
+                    "evidence": "delete-guard"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "guard-excerpt",
+              "component": { "type": "diff-excerpt", "evidence": "session-only" }
+            },
+            {
+              "id": "related",
+              "component": {
+                "type": "section",
+                "title": "Related findings",
+                "children": ["finding-list", "open-finding"]
+              }
+            },
+            {
+              "id": "finding-list",
+              "component": {
+                "type": "finding-list",
+                "findings": ["missing-ownership-check", "missing-non-owner-test"]
+              }
+            },
+            {
+              "id": "open-finding",
+              "component": {
+                "type": "action",
+                "label": "Go to the removed check",
+                "action": { "name": "navigate-to-evidence", "evidence": "removed-guard" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "run.completed",
+      "payload": { "usage": { "inputTokens": 0, "outputTokens": 0 } }
+    }
+  ]
+}
+"#

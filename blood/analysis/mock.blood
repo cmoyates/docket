@@ -1,0 +1,148 @@
+/// A provider that replays a written review of the demo change: no model, no network, and the same
+/// result every time. It can also misbehave on request.
+namespace analysis
+
+/// How the mock plays its script. The numbers count events from the start of the run.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(tag: "type", rename_all: "kebab-case")
+pub enum MockBehavior {
+    Normal
+    /// Reports a retryable failure in place of this event.
+    FailsAt { index: u64 }
+    /// Goes silent before this event, and ignores a cancellation.
+    StallsAt { index: u64 }
+    /// Ends without a word before this event, as a crash would.
+    CrashesAt { index: u64 }
+    /// Sends something that isn't the protocol in place of this event.
+    TalksNonsenseAt { index: u64 }
+    /// Sends a message over the size limit in place of this event.
+    FloodsAt { index: u64 }
+    /// Delivers every message twice.
+    RepeatsItself
+    /// Proposes a panel with a component that isn't in the catalog.
+    BreaksItsPanel
+}
+
+/// The deterministic provider.
+@derive(Copy, Eq, Show)
+pub struct Mock {
+    pub behavior: MockBehavior
+    /// The pause before each event, in milliseconds.
+    pub pace: i64
+}
+
+@derive(std.Json)
+priv struct Script {
+    /// For each head the script fits, how far down each file's lines have moved.
+    heads: Map<str, Map<str, u32>>
+    events: Vec<ScriptedEvent>
+}
+
+@derive(std.Json)
+priv struct ScriptedEvent { kind: str, @std.Json(raw) payload: str }
+
+/// An event as it is sent, with a payload that may be anything.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Envelope {
+    protocol_version: domain.ProtocolVersion
+    event_id: str
+    review_id: domain.ReviewId
+    run_id: domain.RunId
+    sequence: u64
+    snapshot: domain.SnapshotRef
+    kind: str
+    @std.Json(raw) payload: str
+}
+
+/// Whether the script is about this change.
+pub fn Mock.knows(head: domain.ObjectId) -> bool {
+    let .Ok(script) = try std.json.decode<Script>(DEMO_SCRIPT) else { return false }
+    script.heads.contains_str(head.as_str())
+}
+
+priv fn failure(message: str, retryable: bool) -> ScriptedEvent {
+    ScriptedEvent {
+        kind: "run.failed"
+        payload: "{\"category\":\"rejected\",\"message\":${std.json.encode(message)},\"retryable\":$retryable}"
+    }
+}
+
+priv fn shifted(event: ScriptedEvent, shifts: Map<str, u32>) -> ScriptedEvent {
+    if event.kind != "evidence.proposed" { return event.clone() }
+    let .Ok(proposal) = try std.json.decode<domain.EvidenceProposal>(event.payload) else { return event.clone() }
+    if proposal.side != .New { return event.clone() }
+    let .Some(shift) = shifts.lookup_str(proposal.path.as_str()) else { return event.clone() }
+    let .Ok(lines) = try domain.LineRange.new(proposal.lines.start() + shift, proposal.lines.end() + shift) else { return event.clone() }
+    proposal.lines = lines
+    ScriptedEvent { kind: event.kind.clone(), payload: std.json.encode(proposal) }
+}
+
+/// The script's events for this change.
+priv fn Mock.script(mock: Mock, head: domain.ObjectId) -> Vec<ScriptedEvent> {
+    let .Ok(script) = try std.json.decode<Script>(DEMO_SCRIPT) else { return [failure("The demo script is damaged.", false)] }
+    let .Some(shifts) = script.heads.lookup_str(head.as_str()) else {
+        return [failure("The demo provider only knows the demo change. You can still review by hand.", false)]
+    }
+    let events: Vec<ScriptedEvent> = []
+    for event in script.events {
+        let adapted = shifted(event, shifts)
+        if mock.behavior == .BreaksItsPanel && event.kind == "surface.proposed" {
+            adapted.payload = adapted.payload.replace("\"paragraph\"", "\"script\"")
+        }
+        events.push(move adapted)
+    }
+    if mock.behavior is .FailsAt(index) {
+        events.truncate(index)
+        events.push(failure("The demo provider was asked to fail.", true))
+    }
+    events
+}
+
+/// Everything the mock sends about a change, and whether it then goes silent without an end.
+fn Mock.play(mock: Mock, snapshot: domain.ReviewSnapshot, review_id: domain.ReviewId, run_id: domain.RunId) -> (Vec<SessionEvent>, bool) {
+    let events: Vec<SessionEvent> = []
+    for event in mock.script(snapshot.head) {
+        let sequence = events.len()
+        let envelope = Envelope {
+            protocol_version: domain.PROTOCOL_VERSION
+            event_id: "${run_id.as_str()}:$sequence"
+            review_id: review_id.clone()
+            run_id: run_id.clone()
+            sequence: sequence
+            snapshot: domain.SnapshotRef { base_sha: snapshot.base.clone(), head_sha: snapshot.head.clone() }
+            kind: event.kind.clone()
+            payload: event.payload.clone()
+        }
+        events.push(.Message(std.bytes.of_str(std.json.encode(envelope))))
+    }
+    let stalls = false
+    match mock.behavior {
+        .StallsAt(index) => {
+            events.truncate(index)
+            stalls = true
+        }
+        .CrashesAt(index) => {
+            events.truncate(index)
+            events.push(.Closed(.Unavailable))
+        }
+        .TalksNonsenseAt(index) => {
+            events.truncate(index)
+            events.push(.Message(std.bytes.of_str("<html>502</html>")))
+        }
+        .FloodsAt(index) => {
+            events.truncate(index)
+            events.push(.Message(Vec.filled<u8>(domain.MAX_MESSAGE_BYTES + 1, ' ')))
+        }
+        .RepeatsItself => {
+            let twice: Vec<SessionEvent> = []
+            for event in events {
+                twice.push(event.clone())
+                twice.push(event.clone())
+            }
+            events = move twice
+        }
+        .Normal | .FailsAt(_) | .BreaksItsPanel => {}
+    }
+    (events, stalls)
+}
