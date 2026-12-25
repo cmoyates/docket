@@ -22,6 +22,8 @@ pub struct LoadedSnapshot {
 
 /// The text of `file` on `side`, if it exists and was loaded.
 pub fn LoadedSnapshot.source(loaded: LoadedSnapshot, file: domain.ChangedFile, side: domain.Side) -> Option<view domain.SourceText> from { loaded } {
+    // Another file may have the same content on one side, and be text.
+    if file.binary { return .None }
     let .Some(blob) = file.blob(side) else { return .None }
     loaded.sources.get_view_str(blob.as_str())
 }
@@ -39,7 +41,8 @@ pub fn Repository.open(path: str) -> Repository
     needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { GitError } {
     let .Ok(folder) = try std.path.resolve(path) else { fail .NotARepository }
-    // Ask from inside the folder; every later command names the repository outright.
+    // Ask from inside the folder; every later command names the repository outright. This is the
+    // only one with the reviewer's own settings: `safe.directory` decides whether Git trusts it.
     let command = std.sys.command("git")
     command.args = ["-C", folder.clone(), "rev-parse", "--path-format=absolute", "--git-common-dir"]
     command.env = .Some(clean_environment())
@@ -76,8 +79,24 @@ pub fn Repository.instance(repository: Repository) -> Option<domain.ContentDiges
     .Some(domain.ContentDigest.of_fields([repository.git_dir.clone(), "${folder.dev}", "${folder.inode_hi}", "${folder.inode}"]))
 }
 
-/// The commit that `revision` (a branch, tag, SHA or expression) names.
+/// The commit that `revision` (a branch, tag, SHA or expression) names. A branch wins over a tag of
+/// the same name, which Git alone would prefer; `refs/tags/NAME` names the tag.
 pub fn Repository.resolve_commit(repository: Repository, revision: str) -> domain.ObjectId
+    needs { std.sys.Process, std.sys.Env }
+    fails { GitError } {
+    if !revision.starts_with("refs/") && (try domain.ObjectId.new(revision)).is_err() {
+        for kind in ["refs/heads/", "refs/remotes/"] {
+            match (try repository.resolve_exactly("$kind$revision")) {
+                .Ok(commit) => return commit.clone()
+                .Err(.UnknownRevision) => {}
+                .Err(error) => fail error
+            }
+        }
+    }
+    repository.resolve_exactly(revision)?
+}
+
+priv fn Repository.resolve_exactly(repository: Repository, revision: str) -> domain.ObjectId
     needs { std.sys.Process, std.sys.Env }
     fails { GitError } {
     let arguments = ["rev-parse", "--verify", "--quiet", "--end-of-options", "$revision^{commit}"]
@@ -149,13 +168,9 @@ pub fn Repository.snapshot_between(repository: Repository, base: domain.ObjectId
     if changes.len() > MAX_CHANGED_FILES { fail .TooManyFiles { count: changes.len(), limit: MAX_CHANGED_FILES } }
     let format = ["--patch", "--unified=3", "--diff-algorithm=myers", "--full-index"]
     let patches = parse_patch(repository.diff_tree(base, head, format)?)?
+    let read: Vec<FilePatch> = []
+    // Binary content is of no use as text.
     let ids: Vec<domain.ObjectId> = []
-    for change in changes {
-        if change.old_blob is .Some(id) { ids.push(id.clone()) }
-        if change.new_blob is .Some(id) { ids.push(id.clone()) }
-    }
-    let sources = read_blobs(repository.git_dir, ids)?
-    let files: Vec<domain.ChangedFile> = []
     let next: u64 = 0
     for change in changes {
         if next >= patches.len() { fail unexpected_patch() }
@@ -170,6 +185,18 @@ pub fn Repository.snapshot_between(repository: Repository, base: domain.ObjectId
             next += 1
         }
         if change.is_submodule { patch = FilePatch.default() }
+        if !patch.binary {
+            if change.old_blob is .Some(id) { ids.push(id.clone()) }
+            if change.new_blob is .Some(id) { ids.push(id.clone()) }
+        }
+        read.push(move patch)
+    }
+    if next != patches.len() { fail unexpected_patch() }
+    let sources = read_blobs(repository.git_dir, ids)?
+    let files: Vec<domain.ChangedFile> = []
+    for i in 0..changes.len() {
+        let change = changes[i]
+        let patch = read[i]
         let whitespace_only = !patch.hunks.is_empty() && equal_without_whitespace(sources, change.old_blob, change.new_blob)
         files.push(domain.ChangedFile {
             old_path: change.old_path.clone()
@@ -183,14 +210,6 @@ pub fn Repository.snapshot_between(repository: Repository, base: domain.ObjectId
             deletions: patch.deletions
             hunks: patch.hunks.clone()
         })
-    }
-    if next != patches.len() { fail unexpected_patch() }
-    // Binary content is of no use as text.
-    for file in files {
-        if file.binary {
-            if file.old_blob is .Some(id) { sources.remove(id.as_str().to_owned()) }
-            if file.new_blob is .Some(id) { sources.remove(id.as_str().to_owned()) }
-        }
     }
     LoadedSnapshot {
         snapshot: domain.ReviewSnapshot {
@@ -208,7 +227,7 @@ priv fn Repository.diff_tree(repository: Repository, base: domain.ObjectId, head
     needs { std.sys.Process, std.sys.Env }
     fails { GitError } {
     let empty_tree = line(run(repository.git_dir, ["hash-object", "-t", "tree", "/dev/null"], [])?)
-    let arguments: Vec<str> = ["diff-tree", "-r", "--no-ext-diff", "--no-textconv", "--no-color", "--no-abbrev", "--find-renames=50%", "-l1000"]
+    let arguments: Vec<str> = ["diff-tree", "-r", "--no-ext-diff", "--no-textconv", "--no-color", "--no-abbrev", "--ignore-submodules=none", "--find-renames=50%", "-l1000"]
     for flag in format { arguments.push(flag.clone()) }
     arguments.push("--end-of-options")
     arguments.push(base.as_str().to_owned())

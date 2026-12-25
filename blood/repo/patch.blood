@@ -58,8 +58,10 @@ priv fn read_body(output: [u8], hunk: domain.HunkRange, mut at: u64, mut file: F
     let new_left = hunk.new_count
     while old_left > 0 || new_left > 0 {
         let .Some((start, end)) = next_part(output, '\n', mut at) else { fail unexpected_patch() }
-        if start == end { fail unexpected_patch() }
-        let mark = output[start]
+        // The output ended inside the hunk.
+        if start == output.len() { fail unexpected_patch() }
+        // `diff.suppressBlankEmpty` leaves out the space before an unchanged empty line.
+        let mark = if start == end { ' ' } else { output[start] }
         // "\ No newline at end of file"
         if mark == '\\' { continue }
         if mark != ' ' && mark != '-' && mark != '+' { fail unexpected_patch() }

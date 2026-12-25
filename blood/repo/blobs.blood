@@ -1,13 +1,26 @@
-/// Reads many blobs through one `git cat-file --batch`.
+/// Reads many blobs through one `git cat-file --batch-command`.
 namespace repo
 
 /// The largest file version Docket loads. A larger one is listed but not shown.
 pub const MAX_BLOB_BYTES: u64 = 4_194_304
 /// The most source text one snapshot holds in memory.
 const MAX_TOTAL_BYTES: u64 = 134_217_728
-const BLOB_COMMAND: str = "cat-file --batch"
+const BLOB_COMMAND: str = "cat-file --batch-command"
 
 priv fn unexpected_blob() -> GitError { .UnexpectedOutput(BLOB_COMMAND) }
+
+/// Reads a decimal size, or nothing if it isn't one.
+priv fn read_size(text: str) -> Option<u64> {
+    // The longest numbers that always fit.
+    if text.is_empty() || text.len() > 19 { return .None }
+    let size: u64 = 0
+    for i in 0..text.len() {
+        let digit = text.byte(i)
+        if digit < '0' || digit > '9' { return .None }
+        size = size * 10 + (digit - '0').to_u64()
+    }
+    .Some(size)
+}
 
 /// What a process has written and nobody has read yet.
 priv struct Unread { bytes: std.bytes.Bytes, at: u64 }
@@ -38,8 +51,8 @@ priv fn Unread.line(mut unread: Unread, mut child: std.sys.IoChild) -> str fails
     }
 }
 
-/// The next `size` bytes. They are dropped unless `keep` is set.
-priv fn Unread.take(mut unread: Unread, mut child: std.sys.IoChild, size: u64, keep: bool) -> Vec<u8> fails { GitError } {
+/// The next `size` bytes.
+priv fn Unread.take(mut unread: Unread, mut child: std.sys.IoChild, size: u64) -> Vec<u8> fails { GitError } {
     let taken: Vec<u8> = []
     let left = size
     while left > 0 {
@@ -49,11 +62,25 @@ priv fn Unread.take(mut unread: Unread, mut child: std.sys.IoChild, size: u64, k
             continue
         }
         let part = if ready < left { ready } else { left }
-        if keep { taken.append_move(unread.bytes.view_of()[unread.at..unread.at + part].to_vec()) }
+        taken.append_move(unread.bytes.view_of()[unread.at..unread.at + part].to_vec())
         unread.at += part
         left -= part
     }
     taken
+}
+
+/// What Git says about an object. Its content follows if the question was `contents`.
+priv struct Answered { kind: str, size: u64 }
+
+/// Asks one question about one object. `None` if the repository doesn't have it.
+priv fn Unread.ask(mut unread: Unread, mut child: std.sys.IoChild, question: str, id: str) -> Option<Answered> fails { GitError } {
+    // One question, then its whole answer: neither pipe can fill up while the other waits.
+    if (try child.write_all(std.bytes.of_str("$question $id\n"))).is_err() { fail .Unavailable }
+    let parts = unread.line(mut child)?.split(" ")
+    if parts.len() == 2 && parts[1] == "missing" { return .None }
+    if parts.len() != 3 { fail unexpected_blob() }
+    let .Some(size) = read_size(parts[2]) else { fail unexpected_blob() }
+    .Some(Answered { kind: parts[1].clone(), size: size })
 }
 
 priv fn read_answers(mut child: std.sys.IoChild, ids: [domain.ObjectId]) -> Map<str, domain.SourceText> fails { GitError } {
@@ -63,24 +90,16 @@ priv fn read_answers(mut child: std.sys.IoChild, ids: [domain.ObjectId]) -> Map<
     for id in ids {
         let name = id.as_str().to_owned()
         if sources.contains(name) { continue }
-        // One question, then its whole answer: neither pipe can fill up while the other waits.
-        if (try child.write_all(std.bytes.of_str("$name\n"))).is_err() { fail .Unavailable }
-        let parts = unread.line(mut child)?.split(" ")
-        if parts.len() == 2 && parts[1] == "missing" { continue }
-        if parts.len() != 3 { fail unexpected_blob() }
-        let digits = std.bytes.of_str(parts[2])
-        let end: u64 = 0
-        let .Some(size) = read_number(digits, mut end) else { fail unexpected_blob() }
-        if end != digits.len() { fail unexpected_blob() }
-        let length = size.to_u64()
-        let keep = parts[1] == "blob" && length <= MAX_BLOB_BYTES && total + length <= MAX_TOTAL_BYTES
-        let content = unread.take(mut child, length, keep)?
+        // The size first: Git would have to write all of a file that is too large to keep.
+        let .Some(described) = unread.ask(mut child, "info", name)? else { continue }
+        if described.kind != "blob" || described.size > MAX_BLOB_BYTES || total + described.size > MAX_TOTAL_BYTES { continue }
+        let .Some(answered) = unread.ask(mut child, "contents", name)? else { fail unexpected_blob() }
+        if answered.size != described.size { fail unexpected_blob() }
+        let content = unread.take(mut child, answered.size)?
         // The content, then a line break.
         if !unread.line(mut child)?.is_empty() { fail unexpected_blob() }
-        if keep {
-            total += length
-            sources.insert(name, domain.SourceText.new(move content))
-        }
+        total += answered.size
+        sources.insert(name, domain.SourceText.new(move content))
     }
     sources
 }
@@ -89,10 +108,9 @@ priv fn read_answers(mut child: std.sys.IoChild, ids: [domain.ObjectId]) -> Map<
 priv fn read_blobs(git_dir: str, ids: [domain.ObjectId]) -> Map<str, domain.SourceText>
     needs { std.sys.Process, std.sys.Env }
     fails { GitError } {
-    let command = git(git_dir, ["cat-file", "--batch"], [])
+    let command = git(git_dir, ["cat-file", "--batch-command"], [])
     // Each answer has its own time limit.
     command.timeout_ns = 0
-    command.stderr = .Capture
     let child = try { std.sys.spawn_io(command, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail .Unavailable }
     let answers = try read_answers(mut child, ids)
     // Also ends the process when reading stopped early.
