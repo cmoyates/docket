@@ -37,6 +37,8 @@ pub fn resolve(
     let .Some(index) = snapshot.file_index(side, proposal.path) else { fail .UnknownFile }
     let file = snapshot.files[index]
     let .Some(blob) = file.blob(side) else { fail .UnreadableFile }
+    // Another file may have the same content on this side, and be text.
+    if file.binary { fail .UnreadableFile }
     let .Some(text) = texts.get_view_str(blob.as_str()) else { fail .UnreadableFile }
     if lines.line_count() > MAX_EVIDENCE_LINES { fail .TooManyLines }
     let .Some(excerpt) = text.excerpt(lines) else { fail .LinesOutsideFile }

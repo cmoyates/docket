@@ -42,7 +42,7 @@ Events come in this order: `run.started`; then any number of `run.progress`, `ev
 - **References.** `evidenceRef`, `findingRef` and `surfaceRef` are names within one run. Docket assigns the lasting identifiers.
 - **Evidence.** Docket reads the lines itself. A quote that doesn't match makes the evidence approximate. A place that doesn't exist is refused, and the run goes on.
 - **Findings.** A finding may cite only evidence from earlier in the run. Citations that were refused are dropped. With none left, the finding is an unsupported suggestion.
-- **Identity.** A finding is the same finding in the next run if its category and the text of its first cited lines are the same, whatever its title says.
+- **Identity.** A finding is the same finding in the next run if its category and the text of its first cited lines are the same, whatever its title says. If the file has that text more than once, the three lines before and after it count too, and then the order of the places that still look alike. A second finding of the same category about the same lines is also known by its title.
 - **Gaps.** A run that reviewed what it could says in the `gaps` of `run.completed` what it left out, such as a line too long to show a model. Docket shows that above the findings. A run that reviewed nothing, or stopped on the way, fails.
 - **Panels.** See ADR 0007. A panel that breaks a rule is refused whole, and the run goes on.
 

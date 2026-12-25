@@ -1,0 +1,65 @@
+/// Which findings are the same one in the next run.
+namespace analysis
+
+/// A finding as a provider would propose it: a title, and the line of `a.ts` it cites.
+priv struct Proposed { title: str, line: u32 }
+
+/// The identifiers that one run over `change` gives to `proposals`, in their order.
+priv fn identified(change: repo.LoadedSnapshot, proposals: [Proposed]) -> Vec<str>
+    fails { Unusable, ProtocolViolation, domain.InvalidIdentifier, domain.InvalidRepoPath } {
+    let path = domain.RepoPath.new("a.ts")?
+    let report = Report.new()
+    for proposed in proposals {
+        let cited = report.cite_line(path, .New, proposed.line, "The line")?
+        report.observe(Observation {
+            title: proposed.title.clone()
+            category: .Behavior
+            severity: .Low
+            confidence: 50
+            claim: "A claim."
+            verification: "Run it."
+            evidence: [cited]
+        })?
+    }
+    let review_id = domain.ReviewId.new("review_1")?
+    let run_id = domain.RunId.new("run_1")?
+    let intake = RunIntake.new(review_id, run_id, change.snapshot)
+    let ids: Vec<str> = []
+    for message in report.encode(change, review_id, run_id)? {
+        if intake.accept(message, change, domain.UnixMillis { value: 0 })? is .Finding(finding) { ids.push(finding.id.as_str().to_owned()) }
+    }
+    ids
+}
+
+priv fn about(title: str, line: u32) -> Proposed { Proposed { title: title.clone(), line: line } }
+
+const CODE: str = "// 1\n// 2\n// 3\nfunction first() {\n  check();\n}\n\nfunction second() {\n  check();\n}\n"
+
+test "the same line in two places is two findings, whichever comes first" {
+    provide { std.sys.Host } {
+        let change = change_between([], [fixtures.TreeFile.text("a.ts", CODE)])?
+        let first = "The first is wrong"
+        let second = "The second is wrong"
+        let both = identified(change, [about(first, 5), about(second, 9)])?
+        assert both.len() == 2 && both[0] != both[1]
+        assert identified(change, [about(second, 9), about(first, 5)])? == [both[1].clone(), both[0].clone()]
+        // One of them alone is still the same finding.
+        assert identified(change, [about(second, 9)])? == [both[1].clone()]
+        // Lines above that move both don't change either.
+        let moved = change_between([], [fixtures.TreeFile.text("a.ts", "// A note.\n\n\n\n$CODE")])?
+        assert identified(moved, [about(first, 9), about(second, 13)])? == both
+    }
+}
+
+test "a finding about lines that another one cites is known by its title too" {
+    provide { std.sys.Host } {
+        let change = change_between([], [fixtures.TreeFile.text("a.ts", CODE)])?
+        let early = "It returns early"
+        let silent = "It never logs"
+        let careless = "It ignores the result"
+        let all = identified(change, [about(early, 4), about(silent, 4), about(careless, 4)])?
+        assert all.len() == 3
+        // Without the second, the third is still itself.
+        assert identified(change, [about(early, 4), about(careless, 4)])? == [all[0].clone(), all[2].clone()]
+    }
+}

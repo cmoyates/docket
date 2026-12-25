@@ -176,6 +176,50 @@ pub fn SourceText.excerpt(source: SourceText, lines: LineRange) -> Option<str> {
     .Some(std.text.from_utf8_lossy(source.bytes.view_of()[start..last]))
 }
 
+/// How many lines on each side tell two places with the same text apart.
+const SURROUNDING_LINES: u64 = 3
+
+/// The bytes of the lines from `first` up to `after`, both counted from 0, as far as they exist.
+priv fn SourceText.stretch(source: SourceText, first: u64, after: u64) -> [u8] from { source } {
+    source.bytes.view_of()[source.offset_of(first)..source.offset_of(after)]
+}
+
+priv fn SourceText.offset_of(source: SourceText, line: u64) -> u64 {
+    if line < source.line_count() { source.line_starts[line] } else { source.bytes.len() }
+}
+
+priv fn SourceText.before(source: SourceText, line: u64) -> [u8] from { source } {
+    source.stretch(if line > SURROUNDING_LINES { line - SURROUNDING_LINES } else { 0 }, line)
+}
+
+priv fn SourceText.behind(source: SourceText, line: u64) -> [u8] from { source } {
+    source.stretch(line, line + SURROUNDING_LINES)
+}
+
+/// What tells `lines` apart from other lines of the file with the same text: what surrounds them,
+/// and how many places above are surrounded the same way. `None` if the text is there only once.
+pub fn SourceText.distinction(source: SourceText, lines: LineRange) -> Option<ContentDigest> {
+    if source.span(lines).is_none() { return .None }
+    let cited = lines.start().to_u64() - 1
+    let count = lines.line_count()
+    let text = source.stretch(cited, cited + count)
+    let elsewhere = false
+    let same_above: u64 = 0
+    for at in 0..source.line_count() - count + 1 {
+        if at == cited || source.stretch(at, at + count) != text { continue }
+        elsewhere = true
+        if at < cited && source.before(at) == source.before(cited) && source.behind(at + count) == source.behind(cited + count) {
+            same_above += 1
+        }
+    }
+    if !elsewhere { return .None }
+    .Some(ContentDigest.of_fields([
+        ContentDigest.of_bytes(source.before(cited)).as_str().to_owned(),
+        ContentDigest.of_bytes(source.behind(cited + count)).as_str().to_owned(),
+        "$same_above",
+    ]))
+}
+
 /// The digest of the exact bytes of `lines`.
 pub fn SourceText.line_digest(source: SourceText, lines: LineRange) -> Option<ContentDigest> {
     if source.span(lines) is .Some((start, end)) {
