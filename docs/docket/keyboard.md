@@ -2,10 +2,10 @@
 
 ## Command palette
 
-`⌘K` (`Ctrl+K` outside macOS) opens and closes the command palette, also from a text field. It lists what can be done on the current screen, with the shortcut for each command, and the findings, changes and files of the review or the reviews in the inbox.
+`⌘K` (in the Rust version `Ctrl+K` outside macOS) opens and closes the command palette, also from a text field. It lists what can be done on the current screen, with the shortcut for each command, and the findings, changes and files of the review or the reviews in the inbox.
 
 - Type to search. Every word has to match. Beginnings of words work too: `anag` finds "Analyze again".
-- `↑` / `↓` select, `Return` runs, `Esc` closes and puts the cursor back where it was.
+- `↑` / `↓` select, `Return` runs, `Esc` closes. The Rust version then puts the cursor back where it was.
 - Deleting a review from the palette still asks first.
 
 ## Opening reviews and settings (Blood version)
@@ -18,7 +18,7 @@ A review opens on the breakdown of what changed. `↑` / `↓` move through it, 
 
 ## Shortcuts
 
-Single keys, active unless a text field has focus. Tab and Shift+Tab move through every control, and Return or Space activates one.
+Single keys, active unless a text field has focus or the palette, the settings or the opener is open. Tab and Shift+Tab move through every control, and Return or Space activates one.
 
 | Key                  | In the inbox                           | In a review                                                                                |
 | -------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------ |
@@ -31,9 +31,9 @@ Single keys, active unless a text field has focus. Tab and Shift+Tab move throug
 | `d`                  | Open the demo review                   |                                                                                            |
 | `a` / `r` / `i`      |                                        | Accept, reject, investigate the finding                                                    |
 | `u`                  |                                        | Take the judgement back                                                                    |
-| `n`                  |                                        | Write a note                                                                               |
+| `n`                  |                                        | Write a note. One that was begun waits at its finding (Blood version)                      |
 | `y`                  |                                        | Copy the finding as text (Blood version)                                                   |
-| `⌘C`                 |                                        | Copy the code selected in the diff (Blood version)                                         |
+| `⌘C`                 |                                        | Copy the code selected in the diff, while the diff is on screen (Blood version)            |
 | `c`                  |                                        | Preview a comment, or close the preview                                                    |
 | `s`                  |                                        | Start an analysis                                                                          |
 | `1` – `4`            |                                        | Summary, Findings, Panel, Activity                                                         |

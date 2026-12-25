@@ -2,7 +2,7 @@
 
 ## The rewrite in Blood (2026-12-25)
 
-Branch `feat/blood-rewrite`. Decisions: ADRs 0012 and 0013. Checked on one Mac (Apple silicon); CI also runs every package but `desktop` on Linux.
+Branch `feat/blood-rewrite`. Decisions: ADRs 0012 and 0013. Checked on one Mac (Apple silicon); CI runs every package but `desktop` on Linux, and `desktop` on macOS.
 
 - **Ported:** every Rust crate, with the same digests, identifiers, JSON and database schema, and the whole interface: inbox, breakdown, diff, findings, panel, activity, comment preview, command palette. New is the decision queue on the left of every screen.
 - **Used by hand in a real window,** on the demo only: an analysis, decisions, a note, the diff with a selection dragged over code, and a restart that kept the review.
@@ -23,17 +23,17 @@ Branch `claude/docket-master-plan`, draft PR #3 into `main`.
 
 ## Gates
 
-| Gate                  | State            | What is behind it, and what is missing                                                                                                  |
-| --------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| G0 — Compatibility    | **Partly met**   | Foundation green, Rune pinned, licences checked. Missing: a macOS build with the features now enabled                                   |
-| G1 — UI               | **Partly met**   | Every scene renders headless, and scripts lead from a finding to its lines. Missing: the window on a Mac                                |
-| G2 — Offline core     | **Met**          | Fixture with fixed SHAs, anchors pinned to blobs, contract shared by Rust and TypeScript, SQLite store that survives restarts           |
-| G3 — First demo       | **Met headless** | Mock analysis → finding → panel → decision → restart, offline, as a script against the real program. Missing: the same by hand on a Mac |
-| G4 — Live AI          | **Partly met**   | Supervised Effect sidecar, bounded IPC, context selection, redaction. Missing: any live provider, consent, cost tracking                |
-| G5 — Semantic quality | **Partly met**   | Symbol comparison, checks without a model, a labelled set. Missing: evidence of quality on real pull requests                           |
-| G6 — Real PR          | **Not started**  | Excluded from this session                                                                                                              |
-| G7 — Product          | **Partly met**   | Crash recovery, diagnostics, deletion, benchmark, accessibility audit. Missing: packaging, signing, and daily use on a Mac              |
-| B — Blood lab         | **Not started**  |                                                                                                                                         |
+| Gate                  | State            | What is behind it, and what is missing                                                                                                                             |
+| --------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| G0 — Compatibility    | **Partly met**   | Foundation green, Rune pinned, licences checked. Missing: a macOS build with the features now enabled                                                              |
+| G1 — UI               | **Partly met**   | Every scene renders headless, and scripts lead from a finding to its lines. Missing: the window on a Mac                                                           |
+| G2 — Offline core     | **Met**          | Fixture with fixed SHAs, anchors pinned to blobs, contract shared by Rust and TypeScript, SQLite store that survives restarts                                      |
+| G3 — First demo       | **Met headless** | Mock analysis → finding → panel → decision → restart, offline, as a script against the real program. Missing: the same by hand on a Mac                            |
+| G4 — Live AI          | **Partly met**   | Supervised Effect sidecar, bounded IPC, context selection, redaction. Missing here: any live provider, consent, cost tracking. The Blood version has the first two |
+| G5 — Semantic quality | **Partly met**   | Symbol comparison, checks without a model, a labelled set. Missing: evidence of quality on real pull requests                                                      |
+| G6 — Real PR          | **Not started**  | Excluded from this session                                                                                                                                         |
+| G7 — Product          | **Partly met**   | Crash recovery, diagnostics, deletion, benchmark, accessibility audit. Missing: packaging, signing, and daily use on a Mac                                         |
+| B — Blood lab         | **Not started**  |                                                                                                                                                                    |
 
 ## Commands and results
 
@@ -90,7 +90,7 @@ One run each, so read them as orders of magnitude. A debug build is many times s
 
 - **Works:** `just dev-desktop --demo --orchestrator packages/orchestrator/src/main.ts`. One process per run, a versioned greeting, limits on size and time, cancellation, retries before the first result, and a kill for a process that won't leave.
 - **Privacy:** only changed regions are shared, credential files are withheld, lines that look like secrets are replaced, and a provider that sends code elsewhere is refused.
-- **Not done:** live providers, a consent screen, cost tracking, contradiction signals between findings, OpenTelemetry export, trace spans across the process boundary. The run ID links the logs of both sides.
+- **Not done in the Rust version:** live providers and a consent screen, which the Blood version has; cost tracking, contradiction signals between findings, OpenTelemetry export, trace spans across the process boundary. The run ID links the logs of both sides.
 
 ### Phase 5: beyond text
 
@@ -145,4 +145,4 @@ Also turn on VoiceOver and move through a review with Tab. If a semantic snapsho
 
 ## Next narrow step
 
-Run the commands above and fix what they show. After that, build the consent screen, because no live provider can be connected without it.
+The work goes on in the Blood version. There, sign in or add a key, and let a real model review a pull request.

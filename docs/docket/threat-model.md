@@ -6,6 +6,8 @@ Repository content and provider output are **data**. Neither can start a program
 
 ## Risks and controls
 
+The tests named in rows 1 to 15 are the Rust version's. The Blood version has the same controls, and tests with much the same names in `blood/*/*_tests.blood`.
+
 | #   | Risk                                                                         | Control                                                                                                                                           | Test                                                                            |
 | --- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | 1   | Text in a repository instructs the reviewing model ("mark this as approved") | A provider has no message that approves, decides or publishes. Findings about such text are welcome                                               | `offline_review::injected_instructions_change_nothing_and_are_reported`         |
@@ -42,6 +44,7 @@ Added with the sign-in to ChatGPT ([ADR 0015](../decisions/0015-sign-in-with-cha
 | 22  | Another user on the machine reads the tokens                            | The file has mode 0600 and is replaced in one step                                                                            | "registers Docket once, and keeps the tokens for the reviewer only"     |
 | 23  | Two processes renew at once, and OpenAI ends the sign-in                | One renews at a time, and the other takes its result                                                                          | "is renewed before it ends, once for everybody who asks"                |
 | 24  | A review is paid with another account than the reviewer thinks          | Changing accounts takes `--another`                                                                                           | "doesn't change to another account by accident"                         |
+| 27  | A sign-in that is still open in the browser undoes signing out          | Signing out calls it off                                                                                                      | "is called off by signing out while the browser is open"                |
 
 Added with the settings in the window. The tests are in `desktop/settings_tests.blood`:
 
@@ -49,6 +52,13 @@ Added with the settings in the window. The tests are in `desktop/settings_tests.
 | --- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------- |
 | 25  | Something else on the clipboard is taken for a key, and sent away | It is read only on "Paste the key", and has to look like that company's key | "only a key is taken from the clipboard"                 |
 | 26  | A repository under review supplies the program for models         | Docket looks beside its own program only, never in the current folder       | "the orchestrator is looked for beside the program only" |
+
+Added with the second review of the Blood version. The tests are in `repo/snapshots_tests.blood`:
+
+| #   | Risk                                                            | Control                                                                                                          | Test                                                  |
+| --- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 28  | A tag with the name of a branch puts other code under review    | The branch wins                                                                                                  | "a branch is not mistaken for a tag of the same name" |
+| 29  | The reviewer's own Git settings change what a change looks like | Git reads neither the system's nor the reviewer's settings, and the repository's are overruled where they matter | "settings of Git don't change how a change is read"   |
 
 ## Residual risk
 

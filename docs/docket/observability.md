@@ -4,7 +4,7 @@ Local first. Docket writes a log on this machine and sends nothing anywhere. The
 
 ## The log
 
-`~/.docket/docket.log`, one JSON object a line, written through `tracing`. Above 5 MB it is set aside as `docket.previous.log` at the next start, replacing the one before.
+`~/.docket/docket.log`, one JSON object a line, written through `tracing` (in the Blood version by `blood/desktop/journal.blood`). Above 5 MB it is set aside as `docket.previous.log` at the next start, replacing the one before.
 
 | Event                                                                            | When                                                                                |
 | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
@@ -20,7 +20,7 @@ Local first. Docket writes a log on this machine and sends nothing anywhere. The
 
 Source text, diffs, file paths, repository names, titles, claims, notes, prompts, addresses and tokens. Log identifiers, counts, durations and error classes. `scenes::the_log_names_events_but_nothing_private` checks a whole review.
 
-Error types used in logs must keep to that rule in their messages: `GitError`, `StoreError`, `WorkspaceError`, `DecodeError` and `ProtocolViolation` do.
+Error types used in logs must keep to that rule in their messages: `GitError`, `StoreError`, `WorkspaceError`, `DecodeError` and `ProtocolViolation` do. A failure of the database carries the database engine's own words. They can name Docket's tables and columns, never what is in them.
 
 ## The audit trail
 
