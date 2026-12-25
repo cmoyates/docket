@@ -1,0 +1,5 @@
+/// Docket's review vocabulary. Pure data and rules: it can't touch files, the network or a clock.
+Package {
+    name: "domain"
+    caps: []
+}

@@ -1,0 +1,182 @@
+/// The review lifecycle, source text, findings and decisions.
+namespace domain
+
+/// Every allowed step, as the Rust version records it.
+const WHOLE_MACHINE: str = """
+    draft --InputsLocked--> inputs-locked
+    inputs-locked --AnalysisStarted--> analyzing
+    inputs-locked --Completed--> complete
+    inputs-locked --HeadMoved--> stale
+    inputs-locked --BaseDiverged--> needs-rebase
+    analyzing --AnalysisSucceeded--> ready-for-review
+    analyzing --AnalysisFailed--> failed
+    analyzing --AnalysisCancelled--> cancelled
+    analyzing --HeadMoved--> stale
+    analyzing --BaseDiverged--> needs-rebase
+    ready-for-review --AnalysisStarted--> analyzing
+    ready-for-review --DecisionRecorded--> reviewing
+    ready-for-review --Completed--> complete
+    ready-for-review --HeadMoved--> stale
+    ready-for-review --BaseDiverged--> needs-rebase
+    reviewing --AnalysisStarted--> analyzing
+    reviewing --DecisionRecorded--> reviewing
+    reviewing --Completed--> complete
+    reviewing --HeadMoved--> stale
+    reviewing --BaseDiverged--> needs-rebase
+    complete --Reopened--> reviewing
+    complete --HeadMoved--> stale
+    complete --BaseDiverged--> needs-rebase
+    failed --AnalysisStarted--> analyzing
+    failed --DecisionRecorded--> reviewing
+    failed --Completed--> complete
+    failed --HeadMoved--> stale
+    failed --BaseDiverged--> needs-rebase
+    cancelled --AnalysisStarted--> analyzing
+    cancelled --DecisionRecorded--> reviewing
+    cancelled --Completed--> complete
+    cancelled --HeadMoved--> stale
+    cancelled --BaseDiverged--> needs-rebase
+    stale --InputsLocked--> inputs-locked
+    stale --HeadMoved--> stale
+    stale --BaseDiverged--> needs-rebase
+    needs-rebase --InputsLocked--> inputs-locked
+    needs-rebase --HeadMoved--> stale
+    needs-rebase --BaseDiverged--> needs-rebase
+    """
+
+test "the whole machine takes the same steps as in the Rust version" {
+    let steps: Vec<str> = []
+    for status in ReviewStatus.all() {
+        for event in ReviewEvent.all() {
+            if (try status.after(event)) is .Ok(next) {
+                let name = std.text.show(event).replace("ReviewEvent.", "")
+                steps.push("${status.as_str()} --${name}--> ${next.as_str()}")
+            }
+        }
+    }
+    assert std.text.join(steps, "\n") == WHOLE_MACHINE.trim()
+}
+
+test "outdated reviews take no decisions until inputs are locked again" {
+    let outdated: Vec<ReviewStatus> = [.Stale, .NeedsRebase]
+    for status in outdated {
+        assert !status.allows(.DecisionRecorded)
+        assert !status.allows(.AnalysisStarted)
+        assert status.allows(.InputsLocked)
+    }
+}
+
+test "no sequence of events gets a review stuck" (seed: u64, mut tape: std.Tape) {
+    let events = ReviewEvent.all()
+    let status: ReviewStatus = .Draft
+    for _ in 0..tape.pick(40) {
+        let event = events[tape.pick(events.len())]
+        let ends_analysis = event is .AnalysisSucceeded | .AnalysisFailed | .AnalysisCancelled
+        if ends_analysis && status != .Analyzing { assert !status.allows(event) }
+        status = status.after(event) ?? status
+        let possible = false
+        for candidate in events { if status.allows(candidate) { possible = true } }
+        assert possible
+    }
+}
+
+test "a hunk contains only lines of its side" {
+    let hunk = HunkRange { old_start: 10, old_count: 0, new_start: 11, new_count: 2 }
+    // A pure addition has no old lines.
+    assert !hunk.contains(.Old, 10)
+    assert hunk.contains(.New, 11) && hunk.contains(.New, 12)
+    assert !hunk.contains(.New, 13)
+}
+
+priv fn source(text: str) -> SourceText { SourceText.new(std.bytes.of_str(text)) }
+
+test "a final line break does not add a line" {
+    assert source("a\nb\n").line_count() == 2
+    assert source("a\nb").line_count() == 2
+    assert source("").line_count() == 0
+    assert source("\n\n").line_count() == 2
+}
+
+test "excerpts stop at the end of the file" {
+    let three = source("one\ntwo\nthree")
+    assert three.excerpt(LineRange.new(2, 3)?) == .Some("two\nthree")
+    assert three.excerpt(LineRange.new(1, 1)?) == .Some("one")
+    assert three.excerpt(LineRange.new(3, 4)?) == .None
+}
+
+test "lines partition the bytes" (seed: u64, mut tape: std.Tape) {
+    let bytes: Vec<u8> = []
+    for _ in 0..tape.pick(200) { bytes.push(if tape.pick(4) == 0 { '\n' } else { tape.pick(256).to_u8() }) }
+    let text = SourceText.new(bytes.clone())
+    let joined: Vec<u8> = []
+    for line in 1..=text.line_count() {
+        let range = LineRange.new(line.to_u32(), line.to_u32())?
+        for byte in text.line_bytes(range) ?? [] { joined.push(byte) }
+    }
+    assert joined == bytes
+}
+
+priv fn anchor_at(start: u32) -> CodeAnchor fails { InvalidRepoPath, InvalidObjectId, InvalidLineRange } {
+    CodeAnchor {
+        path: RepoPath.new("src/a.ts")?
+        side: .New
+        commit: ObjectId.new(std.text.repeat("a", 40))?
+        blob: ObjectId.new(std.text.repeat("b", 40))?
+        lines: LineRange.new(start, start + 1)?
+        precision: .Exact
+    }
+}
+
+test "a finding's identity survives rewording and moved lines but not changed code" {
+    let original = FindingFingerprint {
+        review_id: ReviewId.new("review_1")?
+        category: .Security
+        primary: .Some(PrimaryEvidence { anchor: anchor_at(3)?, digest: ContentDigest.of_bytes("code") })
+        title: Title.new("Missing guard")?
+        ordinal: 0
+    }
+    let id = original.finding_id()
+    // The Rust version gives the same identifier, so decisions made there still apply.
+    assert id.as_str() == "finding_bc0f69bf2a36e32c1ddafa64"
+
+    let reworded = FindingFingerprint { title: Title.new("Guard is missing")?, ..original.clone() }
+    assert reworded.finding_id() == id
+    let moved = PrimaryEvidence { anchor: anchor_at(9)?, digest: ContentDigest.of_bytes("code") }
+    assert FindingFingerprint { primary: .Some(move moved), ..original.clone() }.finding_id() == id
+    let changed = PrimaryEvidence { anchor: anchor_at(3)?, digest: ContentDigest.of_bytes("other") }
+    assert FindingFingerprint { primary: .Some(move changed), ..original.clone() }.finding_id() != id
+    assert FindingFingerprint { ordinal: 1, ..original.clone() }.finding_id() != id
+}
+
+test "support is as good as the best evidence" {
+    assert Support.from_precisions([]) == .Unsupported
+    assert Support.from_precisions([.Approximate]) == .Approximate
+    assert Support.from_precisions([.Approximate, .Exact]) == .Linked
+}
+
+test "the last judgement counts and notes don't" {
+    assert current_disposition([]) == .Undecided
+    assert current_disposition([.SetDisposition(.Accepted), .AddNote]) == .Accepted
+    assert current_disposition([.SetDisposition(.Accepted), .SetDisposition(.Undecided)]) == .Undecided
+}
+
+test "JSON has the shape the Rust version writes" {
+    assert std.json.encode(anchor_at(3)?) == "{\"path\":\"src/a.ts\",\"side\":\"new\",\"commit\":\"${std.text.repeat("a", 40)}\",\"blob\":\"${std.text.repeat("b", 40)}\",\"lines\":{\"startLine\":3,\"endLine\":4},\"precision\":\"exact\"}"
+    let human: Provenance = .Human
+    assert std.json.encode(human) == "{\"source\":\"human\"}"
+    let provider: Provenance = .Provider { run_id: RunId.new("run_1")?, provider: Name.new("mock")? }
+    assert std.json.encode(provider) == "{\"source\":\"provider\",\"runId\":\"run_1\",\"provider\":\"mock\"}"
+    let failed: RunStatus = .Failed { category: .RateLimited, message: Prose.new("Slow down")?, retryable: true }
+    assert std.json.encode(failed)
+        == "{\"state\":\"failed\",\"category\":\"rate-limited\",\"message\":\"Slow down\",\"retryable\":true}"
+    let judged: DecisionAction = .SetDisposition(.NeedsInvestigation)
+    assert std.json.encode(judged) == "{\"type\":\"set-disposition\",\"disposition\":\"needs-investigation\"}"
+}
+
+@derive(Copy, std.Json)
+priv struct Claim { confidence: ConfidencePercent }
+
+test "a confidence over one hundred percent is refused when decoding" {
+    assert (try std.json.decode<Claim>("{\"confidence\":100}")).is_ok()
+    assert (try std.json.decode<Claim>("{\"confidence\":101}")).is_err()
+}

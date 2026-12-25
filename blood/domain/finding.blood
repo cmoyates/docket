@@ -1,0 +1,244 @@
+/// Findings: claims about a change, never facts. Support comes from evidence, verdicts from people.
+namespace domain
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum FindingCategory {
+    Security
+    Behavior
+    Contract
+    ErrorHandling
+    Concurrency
+    DataMigration
+    Configuration
+    Tests
+    Maintainability
+}
+
+pub fn FindingCategory.as_str(category: FindingCategory) -> str {
+    match category {
+        .Security => "security"
+        .Behavior => "behavior"
+        .Contract => "contract"
+        .ErrorHandling => "error-handling"
+        .Concurrency => "concurrency"
+        .DataMigration => "data-migration"
+        .Configuration => "configuration"
+        .Tests => "tests"
+        .Maintainability => "maintainability"
+    }
+}
+
+/// How bad it would be if the claim holds. Ordered from least to most severe.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Severity { Info, Low, Medium, High, Critical }
+
+pub fn Severity.as_str(severity: Severity) -> str {
+    match severity {
+        .Info => "info"
+        .Low => "low"
+        .Medium => "medium"
+        .High => "high"
+        .Critical => "critical"
+    }
+}
+
+/// The producer's estimate that the claim holds, as a whole percentage. It is not calibrated.
+pub type ConfidencePercent = u8 where self <= 100
+
+/// What kind of thing the evidence is. A provider can claim only the first two; the others record
+/// something Docket or a person did.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum EvidenceKind {
+    /// Lines the change added, removed or shows as context.
+    Diff
+    /// Lines of a changed file outside its hunks.
+    Source
+    /// The result of a deterministic tool Docket ran itself.
+    StaticAnalysis
+    /// The outcome of a test that really ran, with a receipt.
+    Test
+    /// Something a person wrote.
+    HumanNote
+}
+
+/// Who or what produced a piece of evidence.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "source", rename_all: "kebab-case", rename_all_fields: "camelCase", deny_unknown_fields)
+pub enum Provenance {
+    /// Selected by a provider; Docket read the bytes itself.
+    Provider { run_id: RunId, provider: Name }
+    /// Produced by Docket's own deterministic analysis.
+    Docket { tool: Name }
+    Human
+}
+
+/// Proof that a command ran: what it was, how it ended, and a digest of its redacted output.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct ToolReceipt {
+    pub command: Name
+    pub exit_code: i32
+    pub output_digest: ContentDigest
+}
+
+/// Evidence Docket resolved against a snapshot. The digest covers the anchored lines as Docket read
+/// them from Git, not as a provider quoted them.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Evidence {
+    pub id: EvidenceId
+    pub kind: EvidenceKind
+    pub anchor: CodeAnchor
+    pub content_digest: ContentDigest
+    /// Why the lines matter, in the producer's words. A claim, not a fact.
+    @std.Json(omit_empty) pub note: Option<Prose>
+    pub provenance: Provenance
+    pub recorded_at: UnixMillis
+    @std.Json(omit_empty) pub receipt: Option<ToolReceipt>
+}
+
+/// How well evidence backs a finding. It says the cited code exists, not that the claim is true.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Support {
+    /// At least one piece of evidence points at exactly the cited lines.
+    Linked
+    /// Every cited place exists, but none matches what was quoted from it.
+    Approximate
+    /// Nothing resolvable was cited: show it as a suggestion only.
+    Unsupported
+}
+
+/// The support that evidence with these precisions gives.
+pub fn Support.from_precisions(precisions: Vec<AnchorPrecision>) -> Support {
+    let support: Support = .Unsupported
+    for precision in precisions {
+        match precision {
+            .Exact => return .Linked
+            .Approximate => support = .Approximate
+        }
+    }
+    support
+}
+
+/// One run's version of a finding.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Finding {
+    pub id: FindingId
+    pub run_id: RunId
+    pub title: Title
+    pub category: FindingCategory
+    pub severity: Severity
+    pub confidence: ConfidencePercent
+    /// What the producer says is true of the code.
+    pub claim: Prose
+    /// What should happen if the claim is right, so it can be tested.
+    @std.Json(omit_empty) pub hypothesis: Option<Prose>
+    pub evidence_ids: Vec<EvidenceId>
+    pub support: Support
+    @std.Json(omit_empty) pub suggested_verification: Option<Prose>
+}
+
+/// Identifies this wording. A decision remembers it, so Docket can say when a later run changed
+/// what the reviewer had judged.
+pub fn Finding.revision(finding: Finding) -> ContentDigest {
+    let fields: Vec<str> = [
+        finding.title.as_str().to_owned(),
+        finding.category.as_str(),
+        finding.severity.as_str(),
+        finding.claim.as_str().to_owned(),
+    ]
+    for evidence_id in finding.evidence_ids { fields.push(evidence_id.as_str().to_owned()) }
+    ContentDigest.of_fields(fields)
+}
+
+/// Where a finding's first cited lines are, and the digest of those lines.
+pub struct PrimaryEvidence { pub anchor: CodeAnchor, pub digest: ContentDigest }
+
+/// What makes two runs' findings "the same finding": the review, the category, and the content of
+/// the first cited lines. Rewording a title keeps the identity; changed code does not.
+pub struct FindingFingerprint {
+    pub review_id: ReviewId
+    pub category: FindingCategory
+    /// `None` for an unsupported finding.
+    pub primary: Option<PrimaryEvidence>
+    pub title: Title
+    /// Which finding this is among those of one run that share everything above, from 0.
+    pub ordinal: u64
+}
+
+pub fn FindingFingerprint.finding_id(fingerprint: FindingFingerprint) -> FindingId {
+    let fields: Vec<str> = [
+        fingerprint.review_id.as_str().to_owned(),
+        fingerprint.category.as_str(),
+        "${fingerprint.ordinal}",
+    ]
+    match fingerprint.primary {
+        .Some(primary) => {
+            fields.push("anchored")
+            fields.push(primary.anchor.path.as_str().to_owned())
+            fields.push(primary.anchor.side.as_str())
+            fields.push(primary.digest.as_str().to_owned())
+        }
+        .None => {
+            fields.push("unanchored")
+            fields.push(fingerprint.title.as_str().to_owned())
+        }
+    }
+    FindingId.from_digest("finding", ContentDigest.of_fields(fields))
+}
+
+/// What a reviewer currently thinks of a finding.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Disposition { Undecided, Accepted, Rejected, NeedsInvestigation }
+
+pub fn Disposition.as_str(disposition: Disposition) -> str {
+    match disposition {
+        .Undecided => "undecided"
+        .Accepted => "accepted"
+        .Rejected => "rejected"
+        .NeedsInvestigation => "needs-investigation"
+    }
+}
+
+/// What the reviewer did.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(tag: "type", rename_all: "kebab-case")
+pub enum DecisionAction {
+    /// Judge the finding, or take a judgement back with [[Disposition.Undecided]].
+    SetDisposition { disposition: Disposition }
+    /// Write a note without changing the judgement.
+    AddNote
+}
+
+/// One entry of the append-only log. Entries are never edited or removed.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ReviewDecision {
+    pub id: DecisionId
+    pub review_id: ReviewId
+    pub finding_id: FindingId
+    /// The run whose version of the finding was on screen.
+    pub run_id: RunId
+    /// The wording that was judged (see [[Finding.revision]]).
+    pub finding_revision: ContentDigest
+    pub action: DecisionAction
+    pub rationale: Option<Prose>
+    pub prior: Disposition
+    pub decided_at: UnixMillis
+}
+
+/// The disposition that a finding's decisions, oldest first, add up to. It is always computed from
+/// the log, never stored.
+pub fn current_disposition(actions: Vec<DecisionAction>) -> Disposition {
+    let current: Disposition = .Undecided
+    for action in actions {
+        if action is .SetDisposition(disposition) { current = disposition }
+    }
+    current
+}

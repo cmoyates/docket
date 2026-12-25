@@ -1,0 +1,23 @@
+namespace domain
+
+test "digests known bytes" {
+    assert ContentDigest.of_bytes("abc").as_str()
+        == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "field boundaries change the digest" {
+    assert ContentDigest.of_fields(["ab", "c"]) != ContentDigest.of_fields(["a", "bc"])
+}
+
+/// The Rust version's digest of the same fields. Stored reviews are found by such digests.
+test "fields digest to the same value as in the Rust version" {
+    assert ContentDigest.of_fields(["ab", "c"]).as_str()
+        == "601d5476e2ccfe2c87a2bba7a322659734a05749d5b5aa781f513e4912db0d5f"
+}
+
+test "refuses text that is not a digest" {
+    assert (try ContentDigest.new("ABC")).is_err()
+    // Uppercase is not canonical.
+    assert (try ContentDigest.new(std.text.repeat("A", 64))).is_err()
+    assert (try ContentDigest.new(std.text.repeat("a", 64))).is_ok()
+}

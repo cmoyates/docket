@@ -1,0 +1,59 @@
+/// Content digests: how evidence proves which bytes it was taken from.
+namespace domain
+
+/// Lends a checked text as plain text.
+priv fn lend(text: str) -> view str from { text } { text }
+
+priv fn is_lower_hex(byte: u8) -> bool { (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') }
+
+/// Whether `text` is `length` lowercase hexadecimal characters.
+priv fn is_hex_of_length(text: str, length: u64) -> bool {
+    if text.len() != length { return false }
+    for i in 0..text.len() {
+        if !is_lower_hex(text.byte(i)) { return false }
+    }
+    true
+}
+
+/// The text is not a lowercase hexadecimal SHA-256 digest.
+@derive(Copy, Eq, Show)
+pub struct InvalidDigest {}
+
+priv fn is_digest(text: str) -> bool { is_hex_of_length(text, 64) }
+
+type DigestText = str where is_digest(self)
+
+/// A lowercase hexadecimal SHA-256 digest.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct ContentDigest { priv text: DigestText }
+
+pub fn ContentDigest.new(text: str) -> ContentDigest fails { InvalidDigest } {
+    if !is_digest(text) { fail InvalidDigest {} }
+    ContentDigest { text: DigestText(text.clone()) }
+}
+
+pub fn ContentDigest.of_bytes(bytes: [u8]) -> ContentDigest {
+    ContentDigest { text: DigestText(std.enc.hex_32(std.crypto.sha256(bytes))) }
+}
+
+/// Digests a sequence of fields. Each is length-prefixed, so moving a character from one field to
+/// the next always changes the result.
+pub fn ContentDigest.of_fields(fields: Vec<str>) -> ContentDigest {
+    let hasher = std.crypto.Sha256.new()
+    for field in fields {
+        let length = std.bytes.Bytes.with_capacity(8)
+        length.push_u64_be(field.len())
+        hasher.update(length)
+        hasher.update(field)
+    }
+    ContentDigest { text: DigestText(std.enc.hex_32(hasher.finish())) }
+}
+
+pub fn ContentDigest.as_str(digest: ContentDigest) -> view str from { digest } { lend(digest.text) }
+
+/// The first `length` characters, for display and derived identifiers.
+pub fn ContentDigest.prefix(digest: ContentDigest, length: u64) -> str {
+    let text = digest.as_str()
+    text[0..std.num.min(length, text.len())].clone()
+}

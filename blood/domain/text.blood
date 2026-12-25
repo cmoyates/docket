@@ -1,0 +1,126 @@
+/// Bounded text from untrusted sources, and how such text is made safe to show.
+namespace domain
+
+/// Why text is not acceptable.
+@derive(Copy, Eq, Show)
+pub enum InvalidText {
+    Blank
+    TooLong { limit: u64 }
+    ControlCharacter
+}
+
+/// Unicode's White_Space property.
+priv fn is_white_space(character: u32) -> bool {
+    (character >= 0x9 && character <= 0xd) || character == 0x20 || character == 0x85 || character == 0xa0
+        || character == 0x1680 || (character >= 0x2000 && character <= 0x200a) || character == 0x2028
+        || character == 0x2029 || character == 0x202f || character == 0x205f || character == 0x3000
+}
+
+/// A control character other than newline and tab.
+priv fn is_unsafe_control(character: u32) -> bool {
+    character <= 0x8 || (character >= 0xb && character <= 0x1f) || (character >= 0x7f && character <= 0x9f)
+}
+
+/// What is wrong with `text` as 1 to `limit` Unicode scalar values, without control characters
+/// other than newline and tab. The limit keeps a provider from flooding the store, and the ban
+/// on control characters keeps it from smuggling terminal escapes.
+priv fn text_problem(text: str, limit: u64) -> Option<InvalidText> {
+    let blank = true
+    let count: u64 = 0
+    let has_control = false
+    // The scalar value being read, and how many of its UTF-8 bytes are still to come. A `where`
+    // rule can't use `chars()`, because the compiler has to see that the rule always ends.
+    let character: u32 = 0
+    let pending: u64 = 0
+    for i in 0..text.len() {
+        let byte = text.byte(i).to_u32()
+        if byte < 0x80 {
+            character = byte
+            pending = 0
+        } else if byte >= 0xf0 {
+            character = byte & 0x07
+            pending = 3
+        } else if byte >= 0xe0 {
+            character = byte & 0x0f
+            pending = 2
+        } else if byte >= 0xc0 {
+            character = byte & 0x1f
+            pending = 1
+        } else {
+            character = (character << 6) | (byte & 0x3f)
+            if pending > 0 { pending -= 1 }
+        }
+        if pending == 0 {
+            count += 1
+            if !is_white_space(character) { blank = false }
+            if is_unsafe_control(character) { has_control = true }
+        }
+    }
+    if blank { return .Some(.Blank) }
+    if count > limit { return .Some(.TooLong(limit)) }
+    if has_control { return .Some(.ControlCharacter) }
+    .None
+}
+
+priv fn is_bounded_text(text: str, limit: u64) -> bool { match text_problem(text, limit) { .None => true, .Some(_) => false } }
+
+type TitleText = str where is_bounded_text(self, 200)
+
+/// A heading, such as a finding's title. At most 200 characters.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct Title { priv text: TitleText }
+pub fn Title.new(text: str) -> Title fails { InvalidText } {
+    if text_problem(text, 200) is .Some(problem) { fail problem }
+    Title { text: TitleText(text.clone()) }
+}
+pub fn Title.as_str(value: Title) -> view str from { value } { lend(value.text) }
+
+type ProseText = str where is_bounded_text(self, 4000)
+
+/// A paragraph or a few, such as a claim or a rationale. At most 4000 characters.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct Prose { priv text: ProseText }
+pub fn Prose.new(text: str) -> Prose fails { InvalidText } {
+    if text_problem(text, 4000) is .Some(problem) { fail problem }
+    Prose { text: ProseText(text.clone()) }
+}
+pub fn Prose.as_str(value: Prose) -> view str from { value } { lend(value.text) }
+
+type NameText = str where is_bounded_text(self, 100)
+
+/// A short machine-chosen name, such as a provider or a model. At most 100 characters.
+@derive(Eq, Ord, Hash, Show, std.Json)
+@std.Json(transparent)
+pub struct Name { priv text: NameText }
+pub fn Name.new(text: str) -> Name fails { InvalidText } {
+    if text_problem(text, 100) is .Some(problem) { fail problem }
+    Name { text: NameText(text.clone()) }
+}
+pub fn Name.as_str(value: Name) -> view str from { value } { lend(value.text) }
+
+/// Characters that reorder or hide text ("Trojan Source"), and control characters other than
+/// newline and tab.
+priv fn is_deceptive(character: u32) -> bool {
+    is_unsafe_control(character) || character == 0xad || character == 0x61c
+        || (character >= 0x200b && character <= 0x200f) || (character >= 0x202a && character <= 0x202e)
+        || (character >= 0x2060 && character <= 0x2069) || character == 0xfeff
+        || (character >= 0xe0000 && character <= 0xe007f)
+}
+
+/// `text` with every invisible or reordering character spelled out, such as `⟨U+202E⟩`. Use it for
+/// all repository and provider text on screen: what a reviewer reads is what is there.
+pub fn reveal_hidden_characters(text: str) -> str {
+    let shown = ""
+    for character in text.chars() {
+        if is_deceptive(character) {
+            shown.push("⟨U+")
+            shown.push(std.text.fmt_hex_u64_upper(character.to_u64(), 4))
+            shown.push("⟩")
+        } else {
+            std.text.push_scalar(mut shown, character)
+        }
+    }
+    shown
+}

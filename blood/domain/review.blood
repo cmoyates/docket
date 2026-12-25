@@ -1,0 +1,160 @@
+/// The review lifecycle: which steps are possible from where.
+namespace domain
+
+/// Where a review is.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ReviewStatus {
+    /// Created, with no snapshot yet.
+    Draft
+    /// A snapshot is fixed. The diff can be read; nothing has been analysed.
+    InputsLocked
+    Analyzing
+    ReadyForReview
+    /// At least one decision has been made.
+    Reviewing
+    Complete
+    Failed
+    Cancelled
+    /// The branch moved on. What is here describes an older head.
+    Stale
+    /// The base is no longer an ancestor of the head.
+    NeedsRebase
+}
+
+pub fn ReviewStatus.all() -> Vec<ReviewStatus> {
+    [
+        .Draft, .InputsLocked, .Analyzing, .ReadyForReview, .Reviewing,
+        .Complete, .Failed, .Cancelled, .Stale, .NeedsRebase,
+    ]
+}
+
+pub fn ReviewStatus.as_str(status: ReviewStatus) -> str {
+    match status {
+        .Draft => "draft"
+        .InputsLocked => "inputs-locked"
+        .Analyzing => "analyzing"
+        .ReadyForReview => "ready-for-review"
+        .Reviewing => "reviewing"
+        .Complete => "complete"
+        .Failed => "failed"
+        .Cancelled => "cancelled"
+        .Stale => "stale"
+        .NeedsRebase => "needs-rebase"
+    }
+}
+
+/// Something that happens to a review.
+@derive(Copy, Eq, Hash, Show)
+pub enum ReviewEvent {
+    /// A snapshot was taken, the first one or a newer one.
+    InputsLocked
+    AnalysisStarted
+    AnalysisSucceeded
+    AnalysisFailed
+    AnalysisCancelled
+    DecisionRecorded
+    Completed
+    Reopened
+    /// The head now points at another commit.
+    HeadMoved
+    /// The base stopped being an ancestor of the head.
+    BaseDiverged
+}
+
+pub fn ReviewEvent.all() -> Vec<ReviewEvent> {
+    [
+        .InputsLocked, .AnalysisStarted, .AnalysisSucceeded, .AnalysisFailed, .AnalysisCancelled,
+        .DecisionRecorded, .Completed, .Reopened, .HeadMoved, .BaseDiverged,
+    ]
+}
+
+/// The event can't happen in the review's current status.
+@derive(Copy, Eq, Show)
+pub struct InvalidTransition { pub from_status: ReviewStatus, pub event: ReviewEvent }
+
+/// The status after `event`.
+pub fn ReviewStatus.after(status: ReviewStatus, event: ReviewEvent) -> ReviewStatus fails { InvalidTransition } {
+    // A failed or cancelled run leaves earlier findings on screen, so they stay decidable.
+    let has_findings = status is .ReadyForReview | .Reviewing | .Failed | .Cancelled
+    let next: Option<ReviewStatus> = match event {
+        .InputsLocked => if status is .Draft | .Stale | .NeedsRebase { .Some(.InputsLocked) } else { .None }
+        .AnalysisStarted => if has_findings || status is .InputsLocked { .Some(.Analyzing) } else { .None }
+        .AnalysisSucceeded => if status is .Analyzing { .Some(.ReadyForReview) } else { .None }
+        .AnalysisFailed => if status is .Analyzing { .Some(.Failed) } else { .None }
+        .AnalysisCancelled => if status is .Analyzing { .Some(.Cancelled) } else { .None }
+        .DecisionRecorded => if has_findings { .Some(.Reviewing) } else { .None }
+        // A review by hand needs no analysis.
+        .Completed => if has_findings || status is .InputsLocked { .Some(.Complete) } else { .None }
+        .Reopened => if status is .Complete { .Some(.Reviewing) } else { .None }
+        .HeadMoved => if status is .Draft { .None } else { .Some(.Stale) }
+        .BaseDiverged => if status is .Draft { .None } else { .Some(.NeedsRebase) }
+    }
+    let .Some(reached) = next else { fail InvalidTransition { from_status: status, event } }
+    reached
+}
+
+/// Whether `event` is possible now.
+pub fn ReviewStatus.allows(status: ReviewStatus, event: ReviewEvent) -> bool { (try status.after(event)).is_ok() }
+
+/// Who analysed the change, and with which instructions.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct ProviderIdentity {
+    pub name: Name
+    pub version: Name
+    @std.Json(omit_empty) pub model: Option<Name>
+    pub prompt_version: Name
+}
+
+/// What a run consumed, when the provider says.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Usage {
+    pub input_tokens: u32
+    pub output_tokens: u32
+    /// Millionths of a US dollar.
+    @std.Json(omit_empty) pub cost_micros: Option<u32>
+}
+
+/// Why a run failed.
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum FailureCategory {
+    /// The provider could not be reached, or stopped answering.
+    Unavailable
+    Timeout
+    RateLimited
+    /// The provider refused the request.
+    Rejected
+    /// The provider broke the protocol: a malformed, oversized or out-of-order message.
+    Protocol
+    /// Docket closed while the run was in progress.
+    Interrupted
+    Internal
+}
+
+/// How far a run got.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "state", rename_all: "kebab-case")
+pub enum RunStatus {
+    Running
+    Completed { usage: Option<Usage> }
+    Failed { category: FailureCategory, message: Prose, retryable: bool }
+    Cancelled
+}
+
+/// One analysis of one snapshot.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AnalysisRun {
+    pub id: RunId
+    pub review_id: ReviewId
+    pub base: ObjectId
+    pub head: ObjectId
+    /// Known once the provider introduces itself.
+    pub provider: Option<ProviderIdentity>
+    pub status: RunStatus
+    pub started_at: UnixMillis
+    pub finished_at: Option<UnixMillis>
+}
