@@ -1,0 +1,129 @@
+/// Choosing what to review: a pull request from GitHub, or a branch of a repository on this
+/// computer.
+namespace desktop
+
+/// How many branches are offered. Typing reaches the others.
+const MOST_BRANCHES: u64 = 8
+/// The usual names of the branch that others are meant for, the likeliest first.
+const TARGET_NAMES: [str; 4] = ["main", "master", "trunk", "develop"]
+
+/// What the reviewer did while choosing.
+@derive(Eq)
+pub enum OpenerMsg {
+    /// The fields hold these now.
+    Address(str)
+    Head(str)
+    Target(str)
+    OpenAddress
+    ChooseFolder
+    /// Take this branch as the one to review.
+    PickHead(str)
+    ReviewBranch
+}
+
+@derive(Eq, Show)
+pub struct Opener {
+    address: str
+    /// The repository's folder.
+    folder: Option<str>
+    branches: Vec<str>
+    head: str
+    target: str
+    problem: Option<str>
+}
+
+fn Opener.new() -> Opener { Opener { address: "", folder: .None, branches: [], head: "", target: "", problem: .None } }
+
+/// The branches to offer: those that match what was typed, or all once one was chosen.
+fn Opener.suggestions(opener: Opener) -> Vec<str> {
+    let found: Vec<str> = []
+    let typed = opener.head.trim().lower()
+    let chosen = opener.branches.contains(opener.head)
+    for name in opener.branches {
+        if found.len() == MOST_BRANCHES { break }
+        if name == opener.target { continue }
+        if chosen || name.lower().contains(typed) { found.push(name.clone()) }
+    }
+    found
+}
+
+/// Reads the branches of the repository in `folder`, and guesses which one to review.
+fn Opener.take_folder(mut opener: Opener, folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    opener.folder = .Some(folder.clone())
+    opener.branches = []
+    opener.head = ""
+    opener.target = ""
+    opener.problem = .None
+    let branches = match move (try branches_in(folder)) {
+        .Ok(found) => move found
+        .Err(error) => {
+            opener.problem = .Some(sentence(error.message()))
+            return
+        }
+    }
+    for name in TARGET_NAMES {
+        if branches.names.contains(name) {
+            opener.target = name.clone()
+            break
+        }
+    }
+    opener.branches = branches.names.clone()
+    if branches.current is .Some(name) && name != opener.target {
+        opener.head = name.clone()
+    } else {
+        let others = opener.suggestions()
+        if !others.is_empty() { opener.head = others[0].clone() }
+    }
+}
+
+priv fn branches_in(folder: str) -> repo.Branches needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { repo.GitError } {
+    repo.Repository.open(folder)?.branches()?
+}
+
+/// `words` with a capital at the start and a full stop at the end.
+fn sentence(words: str) -> str {
+    if words.is_empty() { return words.clone() }
+    "${words[0..1].upper()}${words[1..words.len()]}."
+}
+
+/// The review of `head` in the repository at `folder`, or nothing if it can't have a title.
+fn branch_review(folder: str, head: str, target: str) -> Option<workspace.NewReview> {
+    let .Ok(title) = try domain.Title.new("Changes in $head") else { return .None }
+    .Some(workspace.NewReview { title: move title, repository: folder.clone(), target: target.clone(), head: head.clone() })
+}
+
+fn App.open_opener(mut app: App, mut cmds: ui.Cmds<Msg>) {
+    app.palette = .None
+    if app.panel.is_some() { app.close_settings() }
+    app.opener = .Some(Opener.new())
+    cmds.focus(opener_address_id())
+}
+
+/// Does what the reviewer did. Returns the command that opens their choice, once there is one.
+fn App.choose(mut app: App, move msg: OpenerMsg) -> Option<workspace.Command> {
+    let .Some(open) = app.opener else { return .None }
+    let opener = open.clone()
+    opener.problem = .None
+    let command: Option<workspace.Command> = .None
+    match move msg {
+        .Address(text) => opener.address = text
+        .Head(text) => opener.head = text
+        .Target(text) => opener.target = text
+        .PickHead(name) => opener.head = name
+        .ChooseFolder => app.errands.push(.ChooseFolder)
+        .OpenAddress => match move (try domain.PullRequestName.parse(opener.address.trim())) {
+            .Ok(name) => command = .Some(.OpenPullRequest(name))
+            .Err(_) => opener.problem = .Some("That is no pull request. Try owner/repository#12, or its address on GitHub.")
+        }
+        .ReviewBranch => {
+            let head = opener.head.trim()
+            let target = opener.target.trim()
+            if opener.folder is .Some(folder) && !head.is_empty() && !target.is_empty() {
+                if branch_review(folder, head, target) is .Some(change) { command = .Some(.ReviewChange(change)) }
+            }
+            if command.is_none() { opener.problem = .Some("Choose a repository, the branch to review and the branch it is meant for.") }
+        }
+    }
+    app.opener = if command.is_some() { .None } else { .Some(move opener) }
+    command
+}

@@ -17,6 +17,10 @@ pub enum PaletteAction {
     ToggleSplit
     /// Show or hide the decision queue.
     ToggleQueue
+    /// Choose a pull request or a branch to review.
+    ChooseChange
+    /// Choose who reviews, and how Docket looks.
+    OpenSettings
 }
 
 @derive(Eq, Show)
@@ -172,7 +176,14 @@ priv fn local(group: str, title: str, action: PaletteAction) -> PaletteItem {
     PaletteItem { group: group.clone(), title: title.clone(), detail: .None, action: action.clone() }
 }
 
-priv fn toggle_queue() -> PaletteItem { local("View", "Show or hide the decision queue", .ToggleQueue) }
+/// What can be done everywhere.
+priv fn always() -> Vec<PaletteItem> {
+    [
+        local("View", "Show or hide the decision queue", .ToggleQueue),
+        local("Docket", "Open a pull request or a branch…", .ChooseChange),
+        PaletteItem { group: "Docket", title: "Settings…", detail: .Some("Model, ChatGPT sign-in, API keys, appearance"), action: .OpenSettings },
+    ]
+}
 
 priv fn inbox_items(inbox: InboxScreen) -> Vec<PaletteItem> {
     let found: Vec<PaletteItem> = []
@@ -185,7 +196,7 @@ priv fn inbox_items(inbox: InboxScreen) -> Vec<PaletteItem> {
         // This only asks. The answer is given in the inbox.
         if review.selected { found.push(run("Actions", "Delete the selected review…", .Some(review.title.clone()), .AskToDelete)) }
     }
-    found.push(toggle_queue())
+    found.append_move(always())
     found
 }
 
@@ -222,7 +233,7 @@ priv fn review_items(review: ReviewScreen) -> Vec<PaletteItem> {
     })
     for tab in REVIEW_TABS { found.push(run("View", "Show ${tab.label().lower()}", .None, .ShowTab(tab))) }
     if review.view == .Diff { found.push(local("View", "Switch between split and unified diff", .ToggleSplit)) }
-    found.push(toggle_queue())
+    found.append_move(always())
     for finding in review.findings {
         let disposition = if finding.disposition == .NeedsInvestigation { "needs investigation" } else { finding.disposition.as_str() }
         found.push(run("Findings", finding.title, .Some("${finding.severity.as_str()} · $disposition"), .SelectFinding(finding.id.clone())))

@@ -7,6 +7,12 @@ pub enum Msg {
     Diff(DiffEvent)
     ToggleSplit
     ToggleQueue
+    /// Open or close the settings.
+    ToggleSettings
+    Settings(SettingsMsg)
+    /// Start or stop choosing what to review.
+    ToggleOpener
+    Opener(OpenerMsg)
     NextFile
     PreviousFile
     /// Move the diff by lines, up if negative.

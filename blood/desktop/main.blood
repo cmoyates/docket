@@ -15,7 +15,10 @@ const LEAST_HEIGHT: f32 = 600.0
 priv linear struct Reading { number: u64, thread: std.sys.Thread<workspace.Breakdown> }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, semantic.Grammars } {
+    provide {
+        std.sys.Host, std.sys.Threads.Live, ui.WindowHost, semantic.Grammars, ui.desktop.DesktopSys, ui.desktop.Host.Live
+        ui.desktop.KeychainSys, ui.desktop.CredentialHost.Live
+    } {
         let options = match move (try Options.parse(std.os.args(), std.sys.Env.var("HOME"))) {
             .Ok(options) => move options
             .Err(problem) => {
@@ -26,11 +29,6 @@ pub fn main() -> u8 {
         if options.diagnostics {
             let written = try std.sys.Stdio.write_out(diagnostics(options.data_folder))
             return if written.is_ok() { 0 } else { 1 }
-        }
-        let access = try options.check_access()
-        if access is .Err(problem) {
-            std.sys.Stdio.eprintln(problem.message())
-            return 2
         }
         run(options)
     }
@@ -46,13 +44,18 @@ priv fn system_is_dark() -> bool needs { std.sys.Process } {
     output.is_some()
 }
 
-priv fn provider_for(options: Options) -> analysis.Provider {
-    let source: analysis.ProviderSource = match options.orchestrator {
-        .Some(file) => .Orchestrator(orchestrator_command(file, options.model, options.data_folder))
-        .None => .Local(analysis.Mock { behavior: options.mock, pace: MOCK_PACE })
+/// The colours that the reviewer chose, or the system's.
+fn look_for(dark: Option<bool>) -> Look needs { std.sys.Process } { if dark ?? system_is_dark() { Look.dark() } else { Look.light() } }
+
+priv fn setup_of(options: Options) -> Setup needs { std.sys.Fs, std.sys.Process } {
+    let orchestrator = options.orchestrator.clone()
+    if orchestrator.is_none() {
+        if (try std.sys.Process.self_path()) is .Ok(program) { orchestrator = find_orchestrator(program) }
     }
-    let recipient: Option<str> = if options.model is .Some(model) { .Some(model.recipient()) } else { .None }
-    analysis.Provider { source: move source, sends_code_to: move recipient }
+    Setup {
+        orchestrator: move orchestrator, replays: options.orchestrator.is_some(), mock: options.mock
+        data_folder: options.data_folder.clone()
+    }
 }
 
 priv fn window_spec(look: Look) -> ui.app.WindowSpec {
@@ -67,9 +70,14 @@ priv fn window_spec(look: Look) -> ui.app.WindowSpec {
 priv fn run(options: Options) -> u8
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
-        ui.WindowHost
+        ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost
     } {
-    let look = if options.dark ?? system_is_dark() { Look.dark() } else { Look.light() }
+    let saved = Settings.load(options.data_folder)
+    let settings = saved.clone()
+    if options.model.is_some() { settings.model = options.model.clone() }
+    if options.dark.is_some() { settings.dark = options.dark }
+    let look = look_for(settings.dark)
+    let setup = setup_of(options)
     let journal: Option<Journal> = match move (try Journal.open(options.data_folder)) {
         .Ok(journal) => .Some(move journal)
         .Err(_) => {
@@ -78,7 +86,7 @@ priv fn run(options: Options) -> u8
         }
     }
     record(mut journal, [workspace.LogEntry.new(.Info, "app.start").text("build", BUILD)])
-    match move (try workspace.Model.open(options.data_folder, provider_for(options), now())) {
+    match move (try workspace.Model.open(options.data_folder, setup.provider(.None, .None), now())) {
         .Ok(model) => {
             if options.scene is .Some(scene) { set_scene(mut model, scene, now()) }
             match options.first {
@@ -88,7 +96,18 @@ priv fn run(options: Options) -> u8
                 .None => {}
             }
             let app = App.new(mut model, look)
-            let code = show_window(mut app, mut model, mut journal, options.scene == Option<Scene>.Some(.Palette))
+            app.settings = move settings
+            let stage = Backstage.new(setup, saved)
+            stage.apply(mut app, mut model)
+            // Better now than when the reviewer wants to start.
+            let first: Option<Msg> = match options.scene {
+                .Some(.Palette) => .Some(.TogglePalette)
+                .Some(.Settings) => .Some(.ToggleSettings)
+                .Some(.Opener) => .Some(.ToggleOpener)
+                _ => if options.model.is_some() && app.unready { .Some(.ToggleSettings) } else { .None }
+            }
+            let code = show_window(mut app, mut model, mut stage, mut journal, move first)
+            stage.close()
             model.close()
             code
         }
@@ -106,16 +125,33 @@ priv fn record(mut journal: Option<Journal>, entries: [workspace.LogEntry]) need
     }
 }
 
-priv fn show_window(mut app: App, mut model: workspace.Model, mut journal: Option<Journal>, palette: bool) -> u8
+/// Does what the window left to be done, and hears what became of it. Returns whether to draw again.
+priv fn see_to(mut stage: Backstage, mut app: App, mut model: workspace.Model, clipboard: Option<str>) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.CredentialHost, ui.desktop.Host } {
+    let errands = std.mem.replace(mut app.errands, [])
+    for errand in errands {
+        if errand is .PasteKey(company) {
+            stage.keep_key(mut app, mut model, company, clipboard ?? "")
+        } else {
+            stage.perform(mut app, mut model, errand)
+        }
+    }
+    let heard = stage.listen(mut app, mut model)
+    if !heard && errands.is_empty() { return false }
+    app.follow(mut model)
+    true
+}
+
+priv fn show_window(mut app: App, mut model: workspace.Model, mut stage: Backstage, mut journal: Option<Journal>, move first: Option<Msg>) -> u8
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
-        ui.WindowHost
+        ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost
     } {
     let window = ui.app.Runner.open<ui.app.Main, Msg>()
     defer window.close()
     let readings = Vec.new_linear<Reading>()
     let opened = false
-    let next_message: Option<Msg> = if palette { .Some(.TogglePalette) } else { .None }
+    let next_message: Option<Msg> = move first
     while window.next(
         mut app
         |app, mut shell| {
@@ -131,6 +167,14 @@ priv fn show_window(mut app: App, mut model: workspace.Model, mut journal: Optio
         if read_on(mut readings, mut model) {
             app.follow(mut model)
             window.invalidate(ui.app.MAIN)
+        }
+        let on_clipboard: Option<str> = .None
+        if app.errands.any(|errand| errand is .PasteKey(_)) {
+            let _ = window.with_window(ui.app.MAIN, |mut open| { on_clipboard = ui.engine.host_clipboard_read(open.host_handle()) })
+        }
+        if see_to(mut stage, mut app, mut model, on_clipboard) {
+            window.invalidate(ui.app.MAIN)
+            window.wake_now()
         }
         record(mut journal, model.workspace.take_log())
         if app.clipboard is .Some(text) {

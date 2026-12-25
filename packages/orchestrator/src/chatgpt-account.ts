@@ -66,7 +66,7 @@ const unreachable = new ProviderFailure({
 });
 const unusableFile = rejected("Docket can't use ~/.docket/chatgpt.json, where your sign-in is.");
 const signInFirst = rejected(
-  "Docket isn't signed in to ChatGPT. Run `just sign-in`, and analyze again.",
+  "Docket isn't signed in to ChatGPT. Sign in in its settings, or with `just sign-in`.",
 );
 
 const onFile = <A>(attempt: () => Promise<A>) =>
@@ -153,7 +153,9 @@ export const requestTokens = Effect.fn("ChatGptAccount.requestTokens")(function*
     );
     // Its code is all that is passed on.
     const code = /^[a-z_]{1,60}$/u.test(error) ? error : "unknown";
-    return yield* rejected(`OpenAI ended the sign-in (${code}). Run \`just sign-in\` again.`);
+    return yield* rejected(
+      `OpenAI ended the sign-in (${code}). Sign in again in Docket's settings, or with \`just sign-in\`.`,
+    );
   }
   const answer = yield* Schema.decodeUnknownEffect(TokenAnswer)(body).pipe(
     Effect.mapError(() => rejected("OpenAI's answer to the sign-in can't be read.")),

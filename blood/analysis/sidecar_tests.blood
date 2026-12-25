@@ -5,7 +5,7 @@ const GREETING: str = r#"{"protocolVersion":"1.0","provider":"fake","sendsCodeEl
 
 priv fn orchestrator(program: str, arguments: [str]) -> Provider { orchestrator_with(program, arguments, .None) }
 
-priv fn orchestrator_with(program: str, arguments: [str], secret: Option<str>) -> Provider {
+priv fn orchestrator_with(program: str, arguments: [str], secret: Option<Secret>) -> Provider {
     Provider {
         source: .Orchestrator(SidecarCommand {
             program: program.clone()
@@ -79,12 +79,16 @@ test "a process gets the one secret it needs, and no other" {
         let keys = std.sys.EnvPatch.new().set("ANTHROPIC_API_KEY", "claude's")?.set("OPENAI_API_KEY", "other's")?
         provide { std.sys.Env.Overlay(move keys) } {
             let script = "echo '$GREETING'; read request; echo \"$${ANTHROPIC_API_KEY:-none} $${OPENAI_API_KEY:-none}\""
-            let told = drain(orchestrator_with("sh", ["-c", script.clone()], .Some("ANTHROPIC_API_KEY")))?
+            let told = drain(orchestrator_with("sh", ["-c", script.clone()], .Some(Secret { name: "ANTHROPIC_API_KEY", value: .None })))?
             assert told[0] == .Message(std.bytes.of_str("claude's none"))
+            // One that the reviewer entered in the window.
+            let entered = Secret { name: "OPENAI_API_KEY", value: .Some("entered") }
+            assert !"$entered".contains("entered")
+            assert drain(orchestrator_with("sh", ["-c", script.clone()], .Some(entered)))?[0] == .Message(std.bytes.of_str("none entered"))
             assert drain(orchestrator("sh", ["-c", script]))?[0] == .Message(std.bytes.of_str("none none"))
             // The real one greets with the key, and says that it would send code away.
             let arguments = ["../packages/orchestrator/src/main.ts", "anthropic", "some-model"]
-            assert drain(orchestrator_with("bun", arguments, .Some("ANTHROPIC_API_KEY")))? == [.Closed(.Rejected)]
+            assert drain(orchestrator_with("bun", arguments, .Some(Secret { name: "ANTHROPIC_API_KEY", value: .None })))? == [.Closed(.Rejected)]
             assert drain(orchestrator("bun", arguments))? == [.Closed(.Unavailable)]
         }
     }

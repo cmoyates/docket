@@ -27,8 +27,11 @@ priv fn titles(screen: Screen, queue: Queue, query: str) -> Vec<str> {
 test "without a search everything is listed in order" {
     assert titles(inbox_with(["Beta", "Alpha"])?, no_queue(), "  ") == [
         "Beta", "Alpha", "Open the demo review", "Delete the selected review…", "Show or hide the decision queue",
+        "Open a pull request or a branch…", "Settings…",
     ]
-    assert titles(inbox_with([])?, no_queue(), "") == ["Open the demo review", "Show or hide the decision queue"]
+    assert titles(inbox_with([])?, no_queue(), "") == [
+        "Open the demo review", "Show or hide the decision queue", "Open a pull request or a branch…", "Settings…",
+    ]
 }
 
 test "better matches come first" {
@@ -60,6 +63,8 @@ test "the group of the best match comes first and stays together" {
         "Actions: Open the demo review",
         "Reviews: Undo delete",
         "View: Show or hide the decision queue",
+        // The word is in "model".
+        "Docket: Settings…",
     ]
 }
 
@@ -69,7 +74,7 @@ test "a long list is cut but searched whole" {
     let screen = inbox_with(names)?
     let all = PaletteResults.search(screen, no_queue(), "")
     assert all.items.len() == 100
-    assert all.hidden == 53
+    assert all.hidden == 55
     assert titles(screen, no_queue(), "149") == ["Change 149"]
 }
 

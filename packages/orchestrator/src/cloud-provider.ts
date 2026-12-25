@@ -82,7 +82,7 @@ const MEANINGS: Partial<Record<Reason["_tag"], string>> = {
 /** The same for a ChatGPT plan, where they differ. */
 const PLAN_MEANINGS: typeof MEANINGS = {
   AuthenticationError:
-    "didn't accept your ChatGPT sign-in, or your plan can't be used here. Run `just sign-in` to sign in again.",
+    "didn't accept your ChatGPT sign-in, or your plan can't be used here. Sign in again in Docket's settings, or with `just sign-in`.",
   QuotaExhaustedError:
     "says that your ChatGPT plan, or Docket's share of it, is used up. See https://chatgpt.com/settings/usage.",
 };

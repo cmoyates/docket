@@ -1,0 +1,210 @@
+/// The settings while they are open: whose models the reviewer looks at, and what is known of them.
+namespace desktop
+
+/// What the reviewer did in the settings.
+@derive(Eq)
+pub enum SettingsMsg {
+    /// Look at a company's models, or at Docket's own checks.
+    Browse(Option<Company>)
+    /// `another` changes to another ChatGPT account.
+    SignIn { another: bool }
+    SignOut
+    /// Stop waiting for the browser.
+    StopWaiting
+    /// Take the API key that is on the clipboard.
+    PasteKey
+    ForgetKey
+    /// The field for a model's name holds this now.
+    Type(str)
+    UseTyped
+    Use(str)
+    /// Review without a model.
+    UseChecks
+    /// `None` follows the system.
+    Appearance(Option<bool>)
+    /// Show a page of the company in the browser.
+    Visit(Page)
+}
+
+/// The only pages that the settings open.
+@derive(Copy, Eq, Show)
+pub enum Page { ChatGptUsage, AnthropicKeys, OpenAiKeys }
+
+fn Page.address(page: Page) -> str {
+    match page {
+        .ChatGptUsage => "https://chatgpt.com/settings/usage"
+        .AnthropicKeys => "https://platform.claude.com/settings/keys"
+        .OpenAiKeys => "https://platform.openai.com/api-keys"
+    }
+}
+
+/// Something that takes more than the window's own state.
+@derive(Eq)
+enum Errand {
+    /// Find out whether there is a key or a sign-in, and which models it offers.
+    LookAt(Company)
+    SignIn { another: bool }
+    SignOut
+    StopHelper
+    PasteKey(Company)
+    ForgetKey(Company)
+    UseModel(Option<ChosenModel>)
+    Appearance(Option<bool>)
+    Visit(Page)
+    ChooseFolder
+}
+
+/// Where a company's API key comes from.
+@derive(Copy, Eq, Show)
+enum KeySource { Environment, Keychain }
+
+@derive(Copy, Eq, Show)
+enum Access {
+    Unknown
+    /// There is no sign-in, or no key.
+    Missing
+    Ready
+}
+
+@derive(Eq, Show)
+pub struct SettingsPanel {
+    company: Option<Company>
+    access: Access
+    key_source: Option<KeySource>
+    models: Vec<str>
+    typed: str
+    /// Who has just signed in.
+    account: Option<str>
+    /// What Docket is waiting for.
+    waiting: Option<str>
+    /// Whether the helper has answered, so that it may end.
+    answered: bool
+    problem: Option<str>
+}
+
+fn SettingsPanel.new(company: Option<Company>) -> SettingsPanel {
+    SettingsPanel {
+        company: company, access: .Unknown, key_source: .None, models: [], typed: "", account: .None, waiting: .None
+        answered: false, problem: .None
+    }
+}
+
+/// Takes in what the helper said.
+fn SettingsPanel.hear(mut panel: SettingsPanel, event: AccountEvent) {
+    panel.answered = event.kind is .SignedOut | .Models | .Failed
+    match event.kind {
+        .Open => panel.waiting = .Some("Finish signing in in your browser.")
+        .SignedIn => {
+            panel.access = .Ready
+            panel.account = .Some(event.text.clone())
+            panel.waiting = .Some("Asking for the list of models…")
+        }
+        .SignedOut => {
+            panel.access = .Missing
+            panel.account = .None
+            panel.models = []
+            if !event.text.is_empty() { panel.problem = .Some(event.text.clone()) }
+        }
+        .Models => {
+            panel.access = .Ready
+            panel.models = event.names.clone()
+        }
+        .Failed => {
+            // There is something to use, or it would have said so.
+            if panel.access == .Unknown { panel.access = .Ready }
+            panel.problem = .Some(event.text.clone())
+        }
+    }
+}
+
+/// Notices that the helper is gone.
+fn SettingsPanel.hear_end(mut panel: SettingsPanel) {
+    panel.waiting = .None
+    if panel.answered { return }
+    if panel.access == .Unknown { panel.access = .Missing }
+    panel.problem = .Some("Docket's program for models stopped without an answer. Is Bun installed?")
+}
+
+/// Opens the settings where the reviewer's choice is.
+fn App.open_settings(mut app: App) {
+    app.palette = .None
+    app.opener = .None
+    let company: Option<Company> = if app.settings.model is .Some(model) { .Some(model.company) } else { .None }
+    app.browse(company)
+}
+
+priv fn App.browse(mut app: App, company: Option<Company>) {
+    let panel = SettingsPanel.new(company)
+    app.errands.push(.StopHelper)
+    if company is .Some(chosen) {
+        panel.waiting = .Some("Looking…")
+        app.errands.push(.LookAt(chosen))
+    }
+    app.panel = .Some(move panel)
+}
+
+fn App.close_settings(mut app: App) {
+    app.panel = .None
+    app.errands.push(.StopHelper)
+}
+
+/// Goes back to Docket's own checks if the model can no longer be asked.
+priv fn App.stop_using(mut app: App, company: Company) {
+    if app.settings.model is .Some(model) && model.company == company { app.errands.push(.UseModel(.None)) }
+}
+
+priv fn App.use_model(mut app: App, mut panel: SettingsPanel, name: str) {
+    let .Some(company) = panel.company else { return }
+    let wanted = name.trim()
+    if !is_model_name(wanted) {
+        panel.problem = .Some("That is no model's name.")
+        return
+    }
+    panel.problem = .None
+    app.errands.push(.UseModel(.Some(ChosenModel { name: move wanted, company: company })))
+}
+
+/// Does what the reviewer did in the settings, or leaves it as an errand.
+fn App.change_settings(mut app: App, move msg: SettingsMsg) {
+    let .Some(open) = app.panel else { return }
+    let panel = open.clone()
+    match move msg {
+        .Browse(company) => {
+            if company != panel.company { app.browse(company) }
+            return
+        }
+        .SignIn { another } => {
+            panel.waiting = .Some("Opening your browser…")
+            panel.problem = .None
+            app.errands.push(.SignIn { another: another })
+        }
+        .SignOut => {
+            panel.waiting = .Some("Signing out…")
+            panel.problem = .None
+            app.errands.push(.SignOut)
+            app.stop_using(.ChatGpt)
+        }
+        .StopWaiting => {
+            panel.waiting = .None
+            if panel.access == .Unknown { panel.access = .Missing }
+            app.errands.push(.StopHelper)
+        }
+        .PasteKey => if panel.company is .Some(company) { app.errands.push(.PasteKey(company)) }
+        .ForgetKey => {
+            if panel.company is .Some(company) {
+                app.errands.push(.ForgetKey(company))
+                app.stop_using(company)
+            }
+        }
+        .Type(text) => panel.typed = text
+        .UseTyped => {
+            let typed = panel.typed.clone()
+            app.use_model(mut panel, typed)
+        }
+        .Use(name) => app.use_model(mut panel, name)
+        .UseChecks => app.errands.push(.UseModel(.None))
+        .Appearance(dark) => app.errands.push(.Appearance(dark))
+        .Visit(page) => app.errands.push(.Visit(page))
+    }
+    app.panel = .Some(move panel)
+}

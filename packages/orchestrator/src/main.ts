@@ -35,14 +35,18 @@ const keyFor = (access: keyof typeof KEY_NAMES) => {
   return key === "" ? undefined : key;
 };
 
-/** The secret to ask with: the environment's key, or the token of `just sign-in`. */
+/** The secret to ask with: the environment's key, or the token of the ChatGPT account. */
 const secretFor = (access: Access) => {
   if (access === "chatgpt") {
     return Effect.succeed(accessToken(accountPath()));
   }
   const key = keyFor(access);
   return key === undefined
-    ? Effect.fail(rejected(`${access} needs ${KEY_NAMES[access]}`))
+    ? Effect.fail(
+        rejected(
+          `Docket has no API key for this. Add it in its settings, or as ${KEY_NAMES[access]}.`,
+        ),
+      )
     : Effect.succeed(Effect.succeed(Redacted.make(key)));
 };
 

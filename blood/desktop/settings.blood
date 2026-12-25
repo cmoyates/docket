@@ -1,0 +1,148 @@
+/// Who reviews, and how Docket looks. The reviewer's choice is kept for the next start; the command
+/// line can choose otherwise for one.
+namespace desktop
+
+/// Who runs a model, and who pays.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Company {
+    Anthropic
+    OpenAi
+    /// OpenAI too, paid with the reviewer's ChatGPT plan.
+    ChatGpt
+}
+
+/// What the orchestrator and the command line call it.
+fn Company.code(company: Company) -> str {
+    match company {
+        .Anthropic => "anthropic"
+        .OpenAi => "openai"
+        .ChatGpt => "chatgpt"
+    }
+}
+
+/// The environment variable with the key that this company's models need. A ChatGPT plan needs none:
+/// the orchestrator keeps that sign-in itself.
+fn Company.key_name(company: Company) -> Option<str> {
+    match company {
+        .Anthropic => .Some("ANTHROPIC_API_KEY")
+        .OpenAi => .Some("OPENAI_API_KEY")
+        .ChatGpt => .None
+    }
+}
+
+/// The model that reviews.
+@derive(Eq, Show, std.Json)
+pub struct ChosenModel { pub name: str, pub company: Company }
+
+/// Who sees the code that this model is asked about.
+fn ChosenModel.recipient(model: ChosenModel) -> str {
+    match model.company {
+        .Anthropic => "${model.name}, by Anthropic"
+        .OpenAi => "${model.name}, by OpenAI"
+        .ChatGpt => "${model.name}, by OpenAI, on your ChatGPT plan"
+    }
+}
+
+const LONGEST_MODEL_NAME: u64 = 100
+
+/// Whether `name` could be a model's.
+fn is_model_name(name: str) -> bool {
+    if name.is_empty() || name.len() > LONGEST_MODEL_NAME { return false }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        let letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
+        // It must not look like an option.
+        if !letter && (i == 0 || !(byte == '.' || byte == '-' || byte == '_' || byte == ':' || byte == '/')) { return false }
+    }
+    true
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Settings {
+    /// Without one, Docket's own checks review.
+    pub model: Option<ChosenModel>
+    /// `None` follows the system.
+    pub dark: Option<bool>
+}
+
+pub fn Settings.new() -> Settings { Settings { model: .None, dark: .None } }
+
+priv fn settings_path(folder: str) -> str { "$folder/settings.json" }
+
+/// What was chosen last. Settings that can't be read are as good as none.
+pub fn Settings.load(folder: str) -> Settings needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(settings_path(folder))
+    let .Some(text) = read else { return Settings.new() }
+    let .Ok(settings) = try std.json.decode<Settings>(text) else { return Settings.new() }
+    if settings.model is .Some(model) && !is_model_name(model.name) { settings.model = .None }
+    settings
+}
+
+pub fn Settings.save(settings: Settings, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(settings_path(folder), std.bytes.of_str("${std.json.encode(settings)}\n"))?
+}
+
+/// How analyses are run on this computer.
+pub struct Setup {
+    /// The program that talks to models, if it was found.
+    pub orchestrator: Option<str>
+    /// Whether that program also reviews without a model, by replaying the demo's review.
+    pub replays: bool
+    /// How the built-in mock provider behaves.
+    pub mock: analysis.MockBehavior
+    pub data_folder: str
+}
+
+/// Who reviews, if `model` was chosen. `key` is what the reviewer entered for its company.
+fn Setup.provider(setup: Setup, model: Option<ChosenModel>, key: Option<str>) -> analysis.Provider {
+    let recipient: Option<str> = if model is .Some(chosen) { .Some(chosen.recipient()) } else { .None }
+    let source: analysis.ProviderSource = .Local(analysis.Mock { behavior: setup.mock, pace: MOCK_PACE })
+    if setup.orchestrator is .Some(file) && (model.is_some() || setup.replays) {
+        source = .Orchestrator(orchestrator_command(file, model, key, setup.data_folder))
+    }
+    analysis.Provider { source: move source, sends_code_to: move recipient }
+}
+
+/// Bun obeys settings in the folder it starts in, which can be the repository under review. There
+/// they could run code, with the key at hand.
+const BUN_ALONE: [str; 2] = ["--no-env-file", "--config=/dev/null"]
+
+/// The program and the first arguments that start the orchestrator in `file`: a TypeScript file
+/// needs Bun, anything else is a program.
+fn orchestrator_start(file: str) -> (str, Vec<str>) {
+    if !file.ends_with(".ts") { return (file.clone(), []) }
+    let arguments: Vec<str> = []
+    for flag in BUN_ALONE { arguments.push(flag.clone()) }
+    arguments.push(file.clone())
+    ("bun", move arguments)
+}
+
+/// It remembers the model's answers in `data_folder`.
+fn orchestrator_command(file: str, model: Option<ChosenModel>, key: Option<str>, data_folder: str) -> analysis.SidecarCommand {
+    let (program, arguments) = orchestrator_start(file)
+    let secret: Option<analysis.Secret> = .None
+    if model is .Some(chosen) {
+        for argument in [chosen.company.code(), chosen.name.clone(), store.answers_path(data_folder)] { arguments.push(argument.clone()) }
+        if chosen.company.key_name() is .Some(name) { secret = .Some(analysis.Secret { name: name.clone(), value: key.clone() }) }
+    }
+    analysis.SidecarCommand { program: program, arguments: arguments, secret: move secret, greeting_limit: 10_000, exit_limit: 2_000 }
+}
+
+/// Where the orchestrator is in a checkout, seen from the folder with Docket's program. The current
+/// folder has no say, because it can be somebody else's repository.
+const ORCHESTRATOR_PLACES: [str; 2] = ["../../packages/orchestrator/src/main.ts", "docket-orchestrator"]
+
+/// The orchestrator that belongs to this Docket, whose own program is `program`.
+fn find_orchestrator(program: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(resolved) = try std.sys.Fs.resolve(program) else { return .None }
+    let end: u64 = 0
+    for i in 0..resolved.len() {
+        if resolved.byte(i) == '/' { end = i }
+    }
+    for place in ORCHESTRATOR_PLACES {
+        let .Ok(found) = try std.sys.Fs.resolve("${resolved[0..end]}/$place") else { continue }
+        if std.sys.Fs.exists(found) ?? false { return .Some(found) }
+    }
+    .None
+}

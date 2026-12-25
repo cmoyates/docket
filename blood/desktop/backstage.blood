@@ -1,0 +1,212 @@
+/// Does what the window asks for and can't do itself: it talks to the helper, the keychain, the
+/// system's dialogs and the settings file.
+namespace desktop
+
+/// The name of Docket's entries in the macOS keychain. The account is the company's.
+const KEYCHAIN_SERVICE: str = "Docket API keys"
+const LONGEST_KEY: u64 = 500
+
+pub linear struct Backstage {
+    priv setup: Setup
+    /// The settings as they are kept, which the command line may override.
+    priv saved: Settings
+    /// None or one.
+    priv helpers: Vec<Helper>
+}
+
+pub fn Backstage.new(setup: Setup, saved: Settings) -> Backstage {
+    Backstage { setup: setup.clone(), saved: saved.clone(), helpers: Vec.new_linear<Helper>() }
+}
+
+pub fn Backstage.close(move stage: Backstage) needs { std.sys.Process } {
+    let Backstage { helpers, .. } = move stage
+    helpers.drain_with(|move helper| helper.stop())
+}
+
+priv fn Backstage.stop_helper(mut stage: Backstage) needs { std.sys.Process } {
+    let stopped = std.mem.replace(mut stage.helpers, Vec.new_linear<Helper>())
+    stopped.drain_with(|move helper| helper.stop())
+}
+
+struct Key { value: str, source: KeySource }
+
+/// The API key for `company`: the environment's, or else the one that was entered in the window.
+fn key_for(company: Company) -> Option<Key> needs { std.sys.Env, ui.desktop.CredentialHost } {
+    let .Some(name) = company.key_name() else { return .None }
+    if std.sys.Env.var_non_empty(name) is .Some(value) { return .Some(Key { value: value, source: .Environment }) }
+    let .Ok(kept) = try ui.desktop.CredentialHost.get(KEYCHAIN_SERVICE, company.code()) else { return .None }
+    let .Ok(value) = try std.text.from_utf8(kept) else { return .None }
+    .Some(Key { value: move value, source: .Keychain })
+}
+
+/// Whether `text` looks like a key of `company`. The clipboard can hold anything, and the rest of it
+/// is none of Docket's business.
+fn is_key(company: Company, text: str) -> bool {
+    if text.len() < 20 || text.len() > LONGEST_KEY { return false }
+    for i in 0..text.len() {
+        if text.byte(i) <= ' ' || text.byte(i) > '~' { return false }
+    }
+    match company {
+        .Anthropic => text.starts_with("sk-ant-")
+        .OpenAi => text.starts_with("sk-") && !text.starts_with("sk-ant-")
+        .ChatGpt => false
+    }
+}
+
+/// Whether the reviewer has signed in to ChatGPT before. Only OpenAI can say if that still holds.
+priv fn has_signed_in() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return false }
+    std.sys.Fs.exists("$home/.docket/chatgpt.json") ?? false
+}
+
+/// Has the chosen model do the next analyses, and finds out whether it can.
+pub fn Backstage.apply(mut stage: Backstage, mut app: App, mut model: workspace.Model)
+    needs { std.sys.Fs, std.sys.Env, ui.desktop.CredentialHost } {
+    let entered: Option<str> = .None
+    app.unready = false
+    if app.settings.model is .Some(chosen) {
+        if chosen.company == .ChatGpt {
+            app.unready = !has_signed_in()
+        } else if key_for(chosen.company) is .Some(key) {
+            if key.source == .Keychain { entered = .Some(key.value.clone()) }
+        } else {
+            app.unready = true
+        }
+        if stage.setup.orchestrator.is_none() { app.unready = true }
+    }
+    model.use_provider(stage.setup.provider(app.settings.model, entered))
+}
+
+priv fn Backstage.save(stage: Backstage, mut app: App) needs { std.sys.Fs } {
+    if (try stage.saved.save(stage.setup.data_folder)).is_err() { app.complain("Docket can't write its settings, so this holds until you close it.") }
+}
+
+/// Shows a problem in the settings, if they are open.
+priv fn App.complain(mut app: App, words: str) {
+    let .Some(open) = app.panel else { return }
+    let panel = open.clone()
+    panel.waiting = .None
+    panel.problem = .Some(words.clone())
+    app.panel = .Some(move panel)
+}
+
+/// Starts the helper with `words`, in place of any other.
+priv fn Backstage.ask_helper(mut stage: Backstage, mut app: App, words: [str], secret: Option<analysis.Secret>)
+    needs { std.sys.Process, std.sys.Env } {
+    stage.stop_helper()
+    let .Some(file) = stage.setup.orchestrator else {
+        app.complain("Docket can't find its program for models. Start it with --orchestrator, or from its own folder.")
+        return
+    }
+    match move (try Helper.start(file, words, secret)) {
+        .Ok(helper) => stage.helpers.push_linear(move helper)
+        .Err(_) => app.complain("Docket's program for models doesn't start. Is Bun installed?")
+    }
+}
+
+priv fn Backstage.look_at(mut stage: Backstage, mut app: App, company: Company)
+    needs { std.sys.Process, std.sys.Env, ui.desktop.CredentialHost } {
+    let .Some(open) = app.panel else { return }
+    let panel = open.clone()
+    let secret: Option<analysis.Secret> = .None
+    if company.key_name() is .Some(name) {
+        let .Some(key) = key_for(company) else {
+            panel.access = .Missing
+            panel.waiting = .None
+            app.panel = .Some(move panel)
+            return
+        }
+        panel.access = .Ready
+        panel.key_source = .Some(key.source)
+        secret = .Some(analysis.Secret { name: name.clone(), value: .Some(key.value.clone()) })
+    }
+    panel.waiting = .Some("Asking for the list of models…")
+    app.panel = .Some(move panel)
+    stage.ask_helper(mut app, ["models", company.code()], secret)
+}
+
+/// Keeps `text` in the keychain, if it is a key of `company`.
+pub fn Backstage.keep_key(mut stage: Backstage, mut app: App, mut model: workspace.Model, company: Company, text: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.CredentialHost } {
+    let key = text.trim()
+    if !is_key(company, key) {
+        app.complain("There is no such key on the clipboard. Copy it first.")
+        return
+    }
+    if (try ui.desktop.CredentialHost.set(KEYCHAIN_SERVICE, company.code(), std.bytes.of_str(key))).is_err() {
+        app.complain("The keychain didn't take the key.")
+        return
+    }
+    app.panel = .Some(SettingsPanel.new(.Some(company)))
+    stage.look_at(mut app, company)
+    stage.apply(mut app, mut model)
+}
+
+/// Does `errand`. A key on the clipboard has to be brought to [[Backstage.keep_key]] by the window.
+pub fn Backstage.perform(mut stage: Backstage, mut app: App, mut model: workspace.Model, errand: Errand)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.CredentialHost, ui.desktop.Host } {
+    match errand {
+        .LookAt(company) => stage.look_at(mut app, company)
+        .SignIn { another } => {
+            let words: Vec<str> = ["sign-in"]
+            if another { words.push("--another") }
+            stage.ask_helper(mut app, words, .None)
+        }
+        .SignOut => stage.ask_helper(mut app, ["sign-out"], .None)
+        .StopHelper => stage.stop_helper()
+        .PasteKey(_) => {}
+        .ForgetKey(company) => {
+            let deleted = try ui.desktop.CredentialHost.delete(KEYCHAIN_SERVICE, company.code())
+            app.panel = .Some(SettingsPanel.new(.Some(company)))
+            stage.look_at(mut app, company)
+            if deleted.is_err() { app.complain("The keychain didn't delete the key. Look for “$KEYCHAIN_SERVICE” in Keychain Access.") }
+        }
+        .UseModel(chosen) => {
+            app.settings.model = chosen.clone()
+            stage.saved.model = chosen.clone()
+            stage.save(mut app)
+            stage.apply(mut app, mut model)
+        }
+        .Appearance(dark) => {
+            app.settings.dark = dark
+            app.look = look_for(dark)
+            stage.saved.dark = dark
+            stage.save(mut app)
+        }
+        .Visit(page) => {
+            if (try ui.desktop.open_url(page.address())).is_err() { app.complain("The browser doesn't open. Go to ${page.address()}") }
+        }
+        .ChooseFolder => {
+            let options = ui.desktop.OpenFileOptions {
+                title: .Some("Choose a repository"), prompt: .Some("Choose"), can_choose_files: false, can_choose_directories: true
+            }
+            let answer = try ui.desktop.open_files(options)
+            if move answer is .Ok(.Some(folders)) && !folders.is_empty() && app.opener is .Some(open) {
+                let opener = open.clone()
+                opener.take_folder(folders[0])
+                app.opener = .Some(move opener)
+            }
+        }
+    }
+}
+
+/// Takes in what the helper said. Returns whether anything changed.
+pub fn Backstage.listen(mut stage: Backstage, mut app: App, mut model: workspace.Model) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, ui.desktop.CredentialHost } {
+    if stage.helpers.is_empty_linear() { return false }
+    let news = stage.helpers[0].poll()
+    if news.events.is_empty() && !news.ended { return false }
+    if news.ended { stage.stop_helper() }
+    let accounts_changed = false
+    if app.panel is .Some(open) {
+        let panel = open.clone()
+        for event in news.events {
+            panel.hear(event)
+            if event.kind is .SignedIn | .SignedOut { accounts_changed = true }
+        }
+        if news.ended { panel.hear_end() }
+        app.panel = .Some(move panel)
+    }
+    if accounts_changed { stage.apply(mut app, mut model) }
+    true
+}

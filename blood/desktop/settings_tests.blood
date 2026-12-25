@@ -1,0 +1,267 @@
+/// The settings and the choice of a review, with a pretend orchestrator, keychain and system.
+namespace desktop
+
+const CLAUDE_KEY: str = "sk-ant-0123456789abcdef"
+
+priv fn chosen(name: str, company: Company) -> Option<ChosenModel> { .Some(ChosenModel { name: name.clone(), company: company }) }
+
+priv fn setup(folder: str, orchestrator: Option<str>) -> Setup {
+    Setup { orchestrator: orchestrator.clone(), replays: false, mock: .Normal, data_folder: folder.clone() }
+}
+
+/// A program that answers like the orchestrator: with a list of the key it got, or a sign-in.
+priv fn pretend_orchestrator(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let script = r#"#!/bin/sh
+say() { printf '{"kind":"%s","text":"%s","names":[%s]}\n' "$1" "$2" "$3"; }
+case "$*" in
+  "account-events models anthropic") say models "" "\"model-for-$ANTHROPIC_API_KEY\"" ;;
+  "account-events models chatgpt") say signed-out "" "" ;;
+  "account-events models openai") echo nonsense ;;
+  "account-events sign-in") say open https://example.com ""; say signed-in me@example.com ""; say models "" '"gpt-new","gpt-old"' ;;
+  "account-events sign-in --another") say open https://example.com ""; exec sleep 30 ;;
+  "account-events sign-out") say signed-out "" "" ;;
+esac
+"#
+    let path = "$folder/orchestrator"
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o700)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, script)?
+    path
+}
+
+/// Does all errands, and listens until the helper has said everything.
+priv fn settle(mut stage: Backstage, mut app: App, mut model: workspace.Model)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, ui.desktop.CredentialHost, ui.desktop.Host } {
+    for _ in 0..2_000 {
+        for errand in std.mem.replace(mut app.errands, []) { stage.perform(mut app, mut model, errand) }
+        let _ = stage.listen(mut app, mut model)
+        if app.errands.is_empty() && !app.is_waiting() { return }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    assert false
+}
+
+priv fn panel_of(app: App) -> SettingsPanel { app.panel.clone() ?? SettingsPanel.new(.None) }
+
+priv fn opener_of(app: App) -> Opener { app.opener.clone() ?? Opener.new() }
+
+priv fn model_in(folder: str) -> workspace.Model needs { std.sys.Fs, std.sys.Process } fails { workspace.WorkspaceError } {
+    workspace.Model.open(folder, setup(folder, .None).provider(.None, .None), domain.UnixMillis { value: 0 })?
+}
+
+test "the settings are kept, and damaged ones are as good as none" {
+    provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        assert Settings.load(path) == Settings.new()
+        let settings = Settings { model: chosen("gpt-6.1-sol", .ChatGpt), dark: .Some(true) }
+        settings.save(path)?
+        assert Settings.load(path) == settings
+        for damaged in ["{", "{\"model\":{\"name\":\"--config=x\",\"company\":\"openai\"},\"dark\":null}", "[]"] {
+            std.sys.Fs.write("$path/settings.json", std.bytes.of_str(damaged))?
+            assert Settings.load(path) == Settings.new()
+        }
+    }
+}
+
+test "only names that can be a model's are taken" {
+    for name in ["claude-sonnet-5-6", "gpt-6.1-sol", "ft:gpt-6:me", "org/model_1"] { assert is_model_name(name) }
+    for name in ["", "-m", "a b", "a\nb", "é", "x".repeat(101)] { assert !is_model_name(name) }
+}
+
+test "only a key is taken from the clipboard" {
+    assert is_key(.Anthropic, CLAUDE_KEY) && is_key(.OpenAi, "sk-proj-0123456789abcdef")
+    assert !is_key(.OpenAi, CLAUDE_KEY) && !is_key(.Anthropic, "sk-proj-0123456789abcdef")
+    for text in ["", "sk-ant-short", "a private message that is long", "sk-ant-0123456789 abcdef"] { assert !is_key(.Anthropic, text) }
+}
+
+test "the orchestrator is looked for beside the program only" {
+    provide { std.sys.Host } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let root = std.sys.Fs.resolve(folder.path())?
+        std.sys.Fs.make_dir_all("$root/target/blood")?
+        std.sys.Fs.make_dir_all("$root/packages/orchestrator/src")?
+        let program = "$root/target/blood/docket"
+        assert find_orchestrator(program).is_none()
+        std.sys.Fs.write(program, [])?
+        assert find_orchestrator(program).is_none()
+        std.sys.Fs.write("$root/packages/orchestrator/src/main.ts", [])?
+        assert find_orchestrator(program) == .Some("$root/packages/orchestrator/src/main.ts")
+    }
+}
+
+test "signing in offers the plan's models, and choosing one uses it" {
+    provide { std.sys.Host, semantic.Grammars, ui.desktop.CredentialHost.Memory, ui.desktop.Host.Memory } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let model = model_in("$path/data")?
+        defer model.close()
+        let app = App.new(mut model, Look.dark())
+        let stage = Backstage.new(setup("$path/data", .Some(pretend_orchestrator(path)?)), Settings.new())
+        defer stage.close()
+        app.open_settings()
+        app.change_settings(.Browse(.Some(.ChatGpt)))
+        assert app.is_waiting()
+        settle(mut stage, mut app, mut model)
+        let asked = panel_of(app)
+        assert asked.access == .Missing && asked.problem.is_none()
+        app.change_settings(.SignIn { another: false })
+        settle(mut stage, mut app, mut model)
+        let panel = panel_of(app)
+        assert panel.access == .Ready
+        assert panel.account == .Some("me@example.com") && panel.models == ["gpt-new", "gpt-old"]
+        app.change_settings(.Use("gpt-new"))
+        settle(mut stage, mut app, mut model)
+        assert app.reviewer() == "gpt-new · ChatGPT plan"
+        assert Settings.load("$path/data").model == chosen("gpt-new", .ChatGpt)
+        // Waiting for the browser can be stopped.
+        app.change_settings(.SignIn { another: true })
+        for errand in std.mem.replace(mut app.errands, []) { stage.perform(mut app, mut model, errand) }
+        assert app.is_waiting()
+        app.change_settings(.StopWaiting)
+        settle(mut stage, mut app, mut model)
+        app.change_settings(.SignOut)
+        settle(mut stage, mut app, mut model)
+        let left = panel_of(app)
+        assert left.access == .Missing
+        assert app.reviewer() == "Docket's checks" && Settings.load("$path/data").model.is_none()
+    }
+}
+
+test "a key is kept in the keychain, reaches the helper, and can be forgotten" {
+    provide { std.sys.Host, semantic.Grammars, ui.desktop.CredentialHost.Memory, ui.desktop.Host.Memory } {
+        let nothing = std.sys.EnvPatch.new().unset("ANTHROPIC_API_KEY").unset("OPENAI_API_KEY")
+        provide { std.sys.Env.Overlay(move nothing) } {
+            let folder = std.test.TempDir.with_prefix("docket")?
+            defer std.test.TempDir.close_quiet(move folder)
+            let path = folder.path()
+            let model = model_in("$path/data")?
+            defer model.close()
+            let app = App.new(mut model, Look.dark())
+            let stage = Backstage.new(setup("$path/data", .Some(pretend_orchestrator(path)?)), Settings.new())
+            defer stage.close()
+            app.open_settings()
+            app.change_settings(.Browse(.Some(.Anthropic)))
+            settle(mut stage, mut app, mut model)
+            let asked = panel_of(app)
+            assert asked.access == .Missing
+            stage.keep_key(mut app, mut model, .Anthropic, "something private")
+            let refused = panel_of(app)
+            assert refused.problem.is_some() && refused.access == .Missing
+            assert ui.desktop.MemoryCredentialCtrl.count() == 0
+            stage.keep_key(mut app, mut model, .Anthropic, " $CLAUDE_KEY\n")
+            settle(mut stage, mut app, mut model)
+            let panel = panel_of(app)
+            assert panel.models == ["model-for-$CLAUDE_KEY"]
+            assert panel.key_source == .Some(.Keychain)
+            // It is in no file.
+            app.change_settings(.Use("claude-sonnet-5-6"))
+            settle(mut stage, mut app, mut model)
+            assert !std.sys.Fs.read_text("$path/data/settings.json")?.contains("sk-ant")
+            assert !app.unready
+            app.change_settings(.ForgetKey)
+            settle(mut stage, mut app, mut model)
+            assert ui.desktop.MemoryCredentialCtrl.count() == 0
+            assert app.settings.model.is_none()
+        }
+    }
+}
+
+test "a helper that says nothing useful is a problem with words" {
+    provide { std.sys.Host, semantic.Grammars, ui.desktop.CredentialHost.Memory, ui.desktop.Host.Memory } {
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("OPENAI_API_KEY", "k")?) } {
+            let folder = std.test.TempDir.with_prefix("docket")?
+            defer std.test.TempDir.close_quiet(move folder)
+            let path = folder.path()
+            let model = model_in("$path/data")?
+            defer model.close()
+            let app = App.new(mut model, Look.dark())
+            for orchestrator in [Option<str>.Some(pretend_orchestrator(path)?), .Some("/no/such/program"), .None] {
+                let stage = Backstage.new(setup("$path/data", orchestrator), Settings.new())
+                app.open_settings()
+                app.change_settings(.Browse(.Some(.OpenAi)))
+                settle(mut stage, mut app, mut model)
+                stage.close()
+                let panel = panel_of(app)
+                assert panel.problem.is_some()
+                assert panel.key_source == .Some(.Environment)
+            }
+        }
+    }
+}
+
+test "an analysis without its key or sign-in leads to the settings" {
+    provide { std.sys.Host, semantic.Grammars, ui.desktop.CredentialHost.Memory, ui.desktop.Host.Memory } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let model = model_in("$path/data")?
+        defer model.close()
+        let app = App.new(mut model, Look.dark())
+        let stage = Backstage.new(setup("$path/data", .Some("x")), Settings.new())
+        defer stage.close()
+        let cmds = ui.Cmds.new<Msg>()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty().set("HOME", path)?) } {
+            for company in [Company.ChatGpt, .Anthropic, .OpenAi] {
+                app.settings.model = chosen("m", company)
+                stage.apply(mut app, mut model)
+                assert app.unready
+                assert app.react(.Run(.StartAnalysis), mut cmds).is_none()
+                let panel = panel_of(app)
+                assert panel.company == .Some(company)
+                app.panel = .None
+            }
+            std.sys.Fs.make_dir_all("$path/.docket")?
+            std.sys.Fs.write("$path/.docket/chatgpt.json", std.bytes.of_str("{}"))?
+            app.settings.model = chosen("m", .ChatGpt)
+            stage.apply(mut app, mut model)
+            assert !app.unready && app.react(.Run(.StartAnalysis), mut cmds).is_some()
+        }
+        app.settings.model = .None
+        stage.apply(mut app, mut model)
+        assert !app.unready
+    }
+}
+
+test "a folder offers its branches, and the likely ones are filled in" {
+    provide { std.sys.Host, semantic.Grammars, ui.desktop.CredentialHost.Memory, ui.desktop.Host.Memory } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let model = model_in(path)?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        let repository = if model.workspace.current() is .Some(open) { open.review.repository_path.clone() } else { "" }
+        let app = App.new(mut model, Look.dark())
+        let stage = Backstage.new(setup(path, .None), Settings.new())
+        defer stage.close()
+        let cmds = ui.Cmds.new<Msg>()
+        app.open_opener(mut cmds)
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some([repository.clone()]))
+        assert app.choose(.ChooseFolder).is_none()
+        settle(mut stage, mut app, mut model)
+        let opener = opener_of(app)
+        assert opener.target == "main" && !opener.head.is_empty() && opener.problem.is_none()
+        assert opener.suggestions().contains(opener.head) && !opener.suggestions().contains("main")
+        let head = opener.head.clone()
+        assert app.choose(.ReviewBranch) is .Some(.ReviewChange(change)) && change.head == head && change.repository == repository
+        assert app.opener.is_none()
+        // A folder without a repository says so.
+        app.open_opener(mut cmds)
+        std.sys.Fs.make_dir_all("$path/empty")?
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["$path/empty"]))
+        assert app.choose(.ChooseFolder).is_none()
+        settle(mut stage, mut app, mut model)
+        let empty = opener_of(app)
+        assert empty.branches.is_empty() && empty.problem.is_some()
+        assert app.choose(.ReviewBranch).is_none()
+        assert app.choose(.Address("nonsense")).is_none() && app.choose(.OpenAddress).is_none()
+        let wrong = opener_of(app)
+        assert wrong.problem.is_some()
+        assert app.choose(.Address(" octo/repo#12 ")).is_none()
+        assert app.choose(.OpenAddress) is .Some(.OpenPullRequest(name)) && name.label() == "octo/repo#12"
+    }
+}

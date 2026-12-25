@@ -130,6 +130,17 @@ test "an added file has no old side" {
     }
 }
 
+test "branches are listed with the latest first" {
+    provide { std.sys.Host } {
+        let directory = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move directory)
+        let branches = open_fixture(directory)?.branches()?
+        assert branches.names.contains(fixtures.auth_regression.BASE_BRANCH)
+        assert branches.names.contains(fixtures.auth_regression.HEAD_BRANCH)
+        assert branches.current is .Some(name) && branches.names.contains(name)
+    }
+}
+
 test "errors name the problem" {
     provide { std.sys.Host } {
         let directory = std.test.TempDir.with_prefix("docket")?

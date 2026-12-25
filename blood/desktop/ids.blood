@@ -25,7 +25,11 @@ fn App.note_id(app: App) -> ui.Id {
     workspace_id().child("side").child(app.review_key("Findings")).child("content").child("card").child("note").child("field")
 }
 
-priv fn palette_id() -> ui.Id { ui.key("docket").child("palette").child("center").child("middle").child("panel") }
+priv fn floating_id(name: str) -> ui.Id { ui.key("docket").child(name).child("center").child("middle").child("panel") }
+
+fn opener_address_id() -> ui.Id { floating_id("opener").child("list").child("content").child("pull-request").child("address") }
+
+priv fn palette_id() -> ui.Id { floating_id("palette") }
 
 fn palette_field_id() -> ui.Id { palette_id().child("search") }
 

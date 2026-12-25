@@ -13,46 +13,14 @@ pub struct Options {
     pub dark: Option<bool>
     /// How the built-in mock provider behaves.
     pub mock: analysis.MockBehavior
-    /// The orchestrator to use instead of the built-in mock provider.
+    /// The orchestrator to use instead of the one that belongs to this Docket.
     pub orchestrator: Option<str>
-    /// The model that the orchestrator asks, instead of replaying the demo's review.
+    /// The model that reviews this time, whatever the settings say.
     pub model: Option<ChosenModel>
     /// Print a report about this installation instead of opening a window.
     pub diagnostics: bool
     /// Start with this on screen, for a screenshot.
     pub scene: Option<Scene>
-}
-
-/// Who runs a model, and who pays.
-@derive(Copy, Eq, Show)
-pub enum Company {
-    Anthropic
-    OpenAi
-    /// OpenAI too, paid with the reviewer's ChatGPT plan.
-    ChatGpt
-}
-
-/// The model that reviews.
-@derive(Eq, Show)
-pub struct ChosenModel { pub name: str, pub company: Company }
-
-/// Who sees the code that this model is asked about.
-fn ChosenModel.recipient(model: ChosenModel) -> str {
-    match model.company {
-        .Anthropic => "${model.name}, by Anthropic"
-        .OpenAi => "${model.name}, by OpenAI"
-        .ChatGpt => "${model.name}, by OpenAI, on your ChatGPT plan"
-    }
-}
-
-/// The environment variable with the key that this model needs. A ChatGPT plan needs none: the
-/// orchestrator keeps that sign-in itself.
-fn ChosenModel.key_name(model: ChosenModel) -> Option<str> {
-    match model.company {
-        .Anthropic => .Some("ANTHROPIC_API_KEY")
-        .OpenAi => .Some("OPENAI_API_KEY")
-        .ChatGpt => .None
-    }
 }
 
 /// The command line can't be used.
@@ -62,10 +30,7 @@ pub enum InvalidOptions {
     MissingValue(str)
     InvalidValue { option: str, value: str }
     IncompleteChange
-    ModelWithoutOrchestrator
     ProviderAndModel
-    NoKey(str)
-    NotSignedIn
     NoHome
 }
 
@@ -83,13 +48,13 @@ const USAGE: str = """
       --theme light|dark     instead of the system's
       --mock BEHAVIOR        how the demo's analysis goes: normal, fail, stall,
                              crash, nonsense, flood, repeat or bad-panel
-      --orchestrator FILE    run analyses in this program instead: packages/orchestrator/src/main.ts
-                             (needs bun), or the output of `just build-orchestrator`
-        --provider NAME        ask a model of anthropic or openai, with your key in the environment
-                               as ANTHROPIC_API_KEY or OPENAI_API_KEY, or of chatgpt: OpenAI's, on
-                               your ChatGPT plan, after `just sign-in`. Code is sent only after you
-                               agreed
-        --model NAME           which one, such as claude-sonnet-5-6 or gpt-6-sol
+      --provider NAME        ask a model this time, whatever the settings (Cmd+,) say: of anthropic
+                             or openai, with an API key from the settings or from the environment
+                             as ANTHROPIC_API_KEY or OPENAI_API_KEY, or of chatgpt: OpenAI's, on
+                             your ChatGPT plan. Code is sent only after you agreed
+        --model NAME           which one, such as claude-sonnet-5-6 or gpt-6.1-sol
+      --orchestrator FILE    talk to models with this program, instead of the one beside Docket.
+                             Without a model it replays the demo's review
     """
 
 pub fn InvalidOptions.message(problem: InvalidOptions) -> str {
@@ -98,10 +63,7 @@ pub fn InvalidOptions.message(problem: InvalidOptions) -> str {
         .MissingValue(option) => "$option needs a value\n\n$USAGE"
         .InvalidValue { option, value } => "$value is not a value for $option\n\n$USAGE"
         .IncompleteChange => "--repository and --head go together\n\n$USAGE"
-        .ModelWithoutOrchestrator => "--model needs --orchestrator\n\n$USAGE"
         .ProviderAndModel => "--provider and --model go together\n\n$USAGE"
-        .NoKey(name) => "that model needs your API key in the environment, as $name"
-        .NotSignedIn => "Docket isn't signed in to ChatGPT. Run `just sign-in` first"
         .NoHome => "there is no home folder; pass --data-folder"
     }
 }
@@ -176,7 +138,11 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
             "--theme" => options.dark = .Some(parse_theme(value_after(arguments, at)?)?)
             "--mock" => options.mock = parse_mock(value_after(arguments, at)?)?
             "--orchestrator" => options.orchestrator = .Some(value_after(arguments, at)?)
-            "--model" => model = .Some(value_after(arguments, at)?)
+            "--model" => {
+                let name = value_after(arguments, at)?
+                if !is_model_name(name) { fail .InvalidValue { option: "--model", value: move name } }
+                model = .Some(move name)
+            }
             "--provider" => company = .Some(parse_provider(value_after(arguments, at)?)?)
             "--scene" => options.scene = .Some(parse_scene(value_after(arguments, at)?)?)
             // Blood UI's own: they draw into a file, without a window.
@@ -187,17 +153,12 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
     }
     if model.is_some() != company.is_some() { fail .ProviderAndModel }
     if model is .Some(name) && company is .Some(chosen) {
-        if options.orchestrator.is_none() { fail .ModelWithoutOrchestrator }
         options.model = .Some(ChosenModel { name: name.clone(), company: chosen })
     }
     if repository.is_some() != head.is_some() { fail .IncompleteChange }
     if repository is .Some(folder) && head is .Some(reference) {
-        let .Ok(title) = try domain.Title.new("Changes in $reference") else {
-            fail .InvalidValue { option: "--head", value: reference.clone() }
-        }
-        options.first = .Some(.Change(workspace.NewReview {
-            title: move title, repository: folder.clone(), target: target, head: reference.clone()
-        }))
+        let .Some(change) = branch_review(folder, reference, target) else { fail .InvalidValue { option: "--head", value: reference.clone() } }
+        options.first = .Some(.Change(move change))
     } else if pull_request is .Some(name) {
         options.first = .Some(.PullRequest(name.clone()))
     } else if demo {
@@ -208,49 +169,4 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
         options.data_folder = "$folder/.docket"
     }
     options
-}
-
-/// Refuses to start without the key or the sign-in that the chosen model needs.
-fn Options.check_access(options: Options) needs { std.sys.Env, std.sys.Fs } fails { InvalidOptions } {
-    let .Some(model) = options.model else { return }
-    if model.key_name() is .Some(name) {
-        if std.sys.Env.var_non_empty(name).is_none() { fail .NoKey(name.clone()) }
-        return
-    }
-    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail .NoHome }
-    // Whether it still holds is for OpenAI to say, once there is something to ask.
-    if !(std.sys.Fs.exists("$home/.docket/chatgpt.json") ?? false) { fail .NotSignedIn }
-}
-
-/// Bun obeys settings in the folder it starts in, which can be the repository under review. There
-/// they could run code, with the key at hand.
-const BUN_ALONE: [str; 2] = ["--no-env-file", "--config=/dev/null"]
-
-/// How to start the orchestrator in `file`: a TypeScript file needs Bun, anything else is a
-/// program.
-/// It remembers the model's answers in `data_folder`.
-fn orchestrator_command(file: str, model: Option<ChosenModel>, data_folder: str) -> analysis.SidecarCommand {
-    let script = file.ends_with(".ts")
-    let arguments: Vec<str> = []
-    if script {
-        for flag in BUN_ALONE { arguments.push(flag.clone()) }
-        arguments.push(file.clone())
-    }
-    let secret: Option<str> = .None
-    if model is .Some(chosen) {
-        let mode = match chosen.company {
-            .Anthropic => "anthropic"
-            .OpenAi => "openai"
-            .ChatGpt => "chatgpt"
-        }
-        for argument in [mode, chosen.name.clone(), store.answers_path(data_folder)] { arguments.push(argument.clone()) }
-        secret = chosen.key_name()
-    }
-    analysis.SidecarCommand {
-        program: if script { "bun" } else { file.clone() }
-        arguments: move arguments
-        secret: move secret
-        greeting_limit: 10_000
-        exit_limit: 2_000
-    }
 }

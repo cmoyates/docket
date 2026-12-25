@@ -7,7 +7,7 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
     let ground = v.style(ui.Style { bg: .Some(app.look.base), color: .Some(app.look.text) })
     v.stack("docket", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
         v.row("columns", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if app.columns().queue { draw_queue(ink, mut v, app.queue) }
+            if app.columns().queue { draw_queue(ink, mut v, app.queue, app.reviewer()) }
             v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 match app.screen {
                     .Inbox(inbox) => draw_inbox(ink, mut v, inbox, app.status)
@@ -15,9 +15,13 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        for shortcut in keys { v.key(shortcut.key, shortcut.mods, shortcut.msg.clone()) }
+        // The settings and the opener don't always have the focus, so the keys would reach the screen
+        // behind them.
+        if app.panel.is_none() && app.opener.is_none() { for shortcut in keys { v.key(shortcut.key, shortcut.mods, shortcut.msg.clone()) } }
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .TogglePalette)
         v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyCode)
+        if app.panel is .Some(panel) { draw_settings(ink, mut v, app, panel) }
+        if app.opener is .Some(opener) { draw_opener(ink, mut v, opener) }
         if app.palette is .Some(palette) { draw_palette(ink, mut v, palette, keys) }
     }
 }
