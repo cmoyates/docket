@@ -4,7 +4,9 @@ namespace desktop
 
 const START_WIDTH: f32 = 1440.0
 const START_HEIGHT: f32 = 860.0
-const HEADER_HEIGHT: f32 = 76.0
+/// The buttons that close, hide and enlarge the window lie on top of its first points.
+const WINDOW_BUTTONS_HEIGHT: f32 = 20.0
+const HEADER_HEIGHT: f32 = 88.0
 const HINTS_HEIGHT: f32 = 36.0
 /// Room kept around something that is scrolled into view.
 const REVEAL_MARGIN: f32 = 24.0
@@ -111,7 +113,7 @@ pub fn App.follow(mut app: App, mut model: workspace.Model) {
     if item != app.followed_item {
         app.followed_item = item
         if item is .Some(position) {
-            app.reveals.push(Reveal { container: app.breakdown_id(), child: app.breakdown_id().child("content").child("card-$position") })
+            app.reveals.push(Reveal { container: app.breakdown_id(), child: app.breakdown_id().child("content").child("column").child("card-$position") })
         }
     }
     // Only a diff that is on screen can scroll.
@@ -186,7 +188,6 @@ fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Requ
         }
         .Note(text) => { app.note = text; return .None }
         .LeaveNote => { cmds.focus(ui.NO_KEY); return .None }
-        .ScrollTo { container, offset } => { cmds.animate(container, .Scroll, offset, ui.motion.SNAP); return .None }
         .ForgetStatus(number) => {
             if number == app.statuses { app.status = .None }
             return .None
@@ -258,7 +259,11 @@ pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut c
     needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
     match move app.react(move msg, mut cmds) {
         .None => return
-        .Some(.Do(command)) => model.dispatch(command)
+        .Some(.Do(command)) => {
+            // An idle window looks at the clock once a minute, and a command is recorded with its time.
+            let _ = model.tick(now())
+            model.dispatch(command)
+        }
         .Some(.LetTimePass) => if !model.tick(now()) && !app.busy { return }
     }
     app.follow(mut model)
@@ -267,26 +272,25 @@ pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut c
 /// The time of day, as reviews record it.
 pub fn now() -> domain.UnixMillis needs { std.sys.Clock } { domain.UnixMillis { value: std.sys.Clock.wall().ns / 1_000_000 } }
 
-/// Looks at what was drawn. The message it returns, if any, puts right what only the finished
-/// layout could tell: how tall the diff is, and what is out of view.
-pub fn App.after_drawing(mut app: App, scene: ui.Scene<Msg>) -> Option<Msg> {
-    if scene.rect_of(diff_id()) is .Some(area) {
-        if area.h != app.diff.height {
-            app.diff.resize(area.h)
-            return .Some(.ScrollLines(0.0))
-        }
+/// Looks at what was drawn, and puts right what only the finished layout could tell: how tall the
+/// diff is, and what is out of view. Returns whether to draw again.
+pub fn App.after_drawing(mut app: App, mut scene: ui.Scene<Msg>) -> bool {
+    let again = false
+    if scene.rect_of(diff_id()) is .Some(area) && area.h != app.diff.height {
+        app.diff.resize(area.h)
+        again = true
     }
-    while !app.reveals.is_empty() {
-        let reveal = app.reveals[0]
-        let _ = app.reveals.try_remove(0)
+    for reveal in std.mem.replace(mut app.reveals, []) {
         let .Some(view) = scene.rect_of(reveal.container) else { continue }
-        let .Some(content) = scene.rect_of(reveal.container.child("content")) else { continue }
         let .Some(child) = scene.rect_of(reveal.child) else { continue }
         let above = child.y - REVEAL_MARGIN - view.y
         let below = child.y + child.h + REVEAL_MARGIN - view.y - view.h
-        let offset = view.y - content.y
-        if above < 0.0 { return .Some(.ScrollTo { container: reveal.container, offset: std.num.max(offset + above, 0.0) }) }
-        if below > 0.0 { return .Some(.ScrollTo { container: reveal.container, offset: offset + std.num.min(below, above) }) }
+        let distance = if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { 0.0 }
+        if distance == 0.0 { continue }
+        // The toolkit has no call for this. Turning the wheel over the middle does the same.
+        let turn = ui.Input.Wheel { x: view.x + view.w / 2.0, y: view.y + view.h / 2.0, dy: distance, precise: true }
+        scene.input_with(mut app, turn, |app, mut v| draw(app, mut v), |mut _, move _, move cmds| cmds)
+        again = true
     }
-    .None
+    again
 }

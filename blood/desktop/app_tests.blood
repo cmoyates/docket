@@ -165,10 +165,64 @@ test "every scene has its place in the window, in both themes" {
                 if scene == .Comment { assert window.rect_of(app.note_id()).is_some() }
                 // The diff learns how tall it is once it has been drawn.
                 if scene == .Diff {
-                    let _ = app.after_drawing(window)
+                    let _ = app.after_drawing(mut window)
                     assert window.rect_of(diff_id()) is .Some(area) && area.h > 400.0 && app.diff.height == area.h
                 }
             }
         }
+    }
+}
+
+/// Whether `child` is all inside `container`.
+priv fn is_inside(window: ui.Scene<Msg>, child: ui.Id, container: ui.Id) -> bool {
+    let .Some(inner) = window.rect_of(child) else { return false }
+    let .Some(outer) = window.rect_of(container) else { return false }
+    inner.y >= outer.y && inner.y + inner.h <= outer.y + outer.h
+}
+
+test "the selection stays in view, in the breakdown and in the palette" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path())?
+        defer model.close()
+        set_scene(mut model, .Breakdown, domain.UnixMillis { value: 0 })
+        let app = App.new(mut model, Look.dark())
+        let window = window_of(app)
+        let content = app.breakdown_id().child("content").child("column")
+        for _ in 0..12 {
+            press(mut window, mut app, mut model, .Down, ui.Mods {})
+            if app.after_drawing(mut window) { redraw(mut window, app) }
+            let .Some(position) = app.followed_item else { assert false; return }
+            assert is_inside(window, content.child("card-$position"), app.breakdown_id())
+        }
+        press(mut window, mut app, mut model, .Char { ch: 'k' }, ui.Mods { cmd: true })
+        for _ in 0..12 {
+            press(mut window, mut app, mut model, .Down, ui.Mods {})
+            if app.after_drawing(mut window) { redraw(mut window, app) }
+            let .Some(palette) = app.palette else { assert false; return }
+            assert is_inside(window, palette_list_id().child("content").child("item-${palette.position()}"), palette_list_id())
+        }
+        // Going back up works the same.
+        press(mut window, mut app, mut model, .Escape, ui.Mods {})
+        for _ in 0..12 { press(mut window, mut app, mut model, .Up, ui.Mods {}) }
+        if app.after_drawing(mut window) { redraw(mut window, app) }
+        assert is_inside(window, content.child("card-0"), app.breakdown_id())
+    }
+}
+
+test "what the reviewer does is recorded at the time it is done" {
+    provide { std.sys.Host, semantic.Grammars, store.Sqlite } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        // The model last looked at the clock in 1970.
+        let model = opened(folder.path())?
+        defer model.close()
+        let app = App.new(mut model, Look.dark())
+        let cmds = ui.Cmds.new<Msg>()
+        app.update(mut model, .Run(.OpenDemo), mut cmds)
+        app.update(mut model, .Tick, mut cmds)
+        app.follow(mut model)
+        assert app.queue.sections[0].rows[0].aside == "now"
     }
 }

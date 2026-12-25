@@ -130,9 +130,13 @@ priv fn show_window(mut app: App, mut model: workspace.Model, mut journal: Optio
             let _ = window.with_window(ui.app.MAIN, |mut open| { let _ = ui.engine.host_clipboard_write(open.host_handle(), text) })
             app.clipboard = .None
         }
-        if next_message.is_none() && window.take_slot(0) is .Some(slot) {
-            next_message = app.after_drawing(slot.session.scene)
+        if window.take_slot(0) is .Some(slot) {
+            let again = app.after_drawing(mut slot.session.scene)
             window.restore_slot(0, move slot)
+            if again {
+                window.invalidate(ui.app.MAIN)
+                window.wake_now()
+            }
         }
         if move std.mem.replace(mut next_message, .None) is .Some(msg) {
             let _ = window.send(mut app, ui.app.MAIN, move msg, |mut app, move msg, mut cmds| app.update(mut model, move msg, mut cmds))

@@ -87,7 +87,7 @@ priv fn completed_line(ink: Ink, mut v: ui.View<Msg>, review: workspace.QueueRow
 fn draw_queue(ink: Ink, mut v: ui.View<Msg>, queue: workspace.Queue) {
     let side = v.style(ui.Style { bg: .Some(ink.look.panel) })
     let edge = v.style(ui.Style { bg: .Some(ink.look.line) })
-    let header = v.style(ui.Style { pad: ui.Insets.xy(20.0, 0.0) })
+    let header = v.style(ui.Style { pad: header_insets(20.0) })
     let inside = v.style(ui.Style { pad: ui.Insets { left: 8.0, right: 8.0, top: 0.0, bottom: 16.0 } })
     let label = v.style(ui.Style {
         font: medium(11.5), color: .Some(ink.look.faint), pad: ui.Insets { left: 12.0, right: 12.0, top: 0.0, bottom: 4.0 }

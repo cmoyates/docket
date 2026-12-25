@@ -27,7 +27,7 @@ priv fn review_row(ink: Ink, mut v: ui.View<Msg>, review: workspace.InboxRow) {
 }
 
 fn draw_inbox(ink: Ink, mut v: ui.View<Msg>, inbox: workspace.InboxScreen, status: Option<str>) {
-    let bar = v.style(ui.Style { bg: .Some(ink.look.panel), pad: ui.Insets.xy(28.0, 0.0) })
+    let bar = v.style(ui.Style { bg: .Some(ink.look.panel), pad: header_insets(28.0) })
     let inside = v.style(ui.Style { pad: ui.Insets.xy(28.0, 20.0) })
     v.row("header", ui.Box { h: .Fixed(HEADER_HEIGHT), align: .Center, style: bar }) { mut v =>
         v.text("title", "Reviews", ink.title)

@@ -2,7 +2,7 @@
 namespace desktop
 
 priv fn draw_header(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.ReviewScreen) {
-    let bar = v.style(ui.Style { bg: .Some(ink.look.panel), pad: ui.Insets.xy(20.0, 0.0) })
+    let bar = v.style(ui.Style { bg: .Some(ink.look.panel), pad: header_insets(20.0) })
     v.row("header", ui.Box { h: .Fixed(HEADER_HEIGHT), gap: 10.0, align: .Center, style: bar }) { mut v =>
         button(ink, mut v, "back", "← Reviews", .Quiet, .Run(.CloseReview))
         v.col("words", ui.Box { gap: 4.0, min_w: 120.0 }) { mut v =>

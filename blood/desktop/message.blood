@@ -31,7 +31,5 @@ pub enum Msg {
     /// Take away the word that something was copied, unless a later one is shown.
     ForgetStatus(u64)
     Resized { width: f32, height: f32 }
-    /// Scroll a container to `offset` points.
-    ScrollTo { container: ui.Id, offset: f32 }
     Tick
 }

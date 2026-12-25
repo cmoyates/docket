@@ -27,6 +27,9 @@ fn Ink.new(look: Look, mut v: ui.View<Msg>) -> Ink {
     }
 }
 
+/// Room around the contents of a bar at the top of the window.
+fn header_insets(side: f32) -> ui.Insets { ui.Insets { left: side, right: side, top: WINDOW_BUTTONS_HEIGHT, bottom: 0.0 } }
+
 /// Text on one line, cut short with an ellipsis where there is no room for it.
 fn line(mut v: ui.View<Msg>, key: str, text: str, style: ui.StyleId) { v.text_box(key, text, .Fill, .Fixed(18.0), style) }
 
