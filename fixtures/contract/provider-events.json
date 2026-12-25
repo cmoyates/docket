@@ -255,6 +255,63 @@
     }
   },
   {
+    "name": "completed with gaps",
+    "valid": true,
+    "value": {
+      "protocolVersion": "1.1",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.completed",
+      "payload": {
+        "gaps": "One line was too long."
+      }
+    }
+  },
+  {
+    "name": "completed with empty gaps",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.1",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.completed",
+      "payload": {
+        "gaps": " "
+      }
+    }
+  },
+  {
+    "name": "completed with gaps with a carriage return",
+    "valid": false,
+    "value": {
+      "protocolVersion": "1.1",
+      "eventId": "evt_1",
+      "reviewId": "review_1",
+      "runId": "run_1",
+      "sequence": 0,
+      "snapshot": {
+        "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "kind": "run.completed",
+      "payload": {
+        "gaps": "One.\r\nTwo."
+      }
+    }
+  },
+  {
     "name": "failed",
     "valid": true,
     "value": {
@@ -887,7 +944,7 @@
     "name": "a newer minor version",
     "valid": false,
     "value": {
-      "protocolVersion": "1.1",
+      "protocolVersion": "1.2",
       "eventId": "evt_1",
       "reviewId": "review_1",
       "runId": "run_1",

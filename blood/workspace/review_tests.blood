@@ -539,3 +539,117 @@ test "the log names no path title or source" {
         assert model.workspace.take_log().is_empty()
     }
 }
+
+test "findings from a model that stopped on the way are shown and counted" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let checks = analysis.Provider { source: .Checks, sends_code_to: .None }
+        let model = Model.open(folder.path(), checks, at(0))?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        model.dispatch(.StartAnalysis)
+        let _ = model.tick(at(60_000))
+        assert review(model)?.warnings.is_empty()
+        // Docket's checks don't say what the model found before it failed.
+        let failing = analysis.Mock { behavior: .FailsAt { index: 13 }, pace: PACE }
+        model.use_provider(analysis.Provider { source: .Demo(failing), sends_code_to: .None })
+        model.dispatch(.StartAnalysis)
+        let _ = model.tick(at(120_000))
+        let screen = review(model)?
+        let found = screen.findings.len()
+        assert found > 0
+        assert screen.warnings == ["The demo provider was asked to fail. The findings below are incomplete."]
+        assert model.queue().undecided == found
+        // A complete review by the same model is worth more than a later one that stops.
+        let later: Vec<(analysis.MockBehavior, i64)> = [(.Normal, 180_000), (.FailsAt { index: 13 }, 240_000)]
+        for (behavior, ends_at) in later {
+            let mock = analysis.Mock { behavior: behavior, pace: PACE }
+            model.use_provider(analysis.Provider { source: .Demo(mock), sends_code_to: .None })
+            model.dispatch(.StartAnalysis)
+            let _ = model.tick(at(ends_at))
+        }
+        let after = review(model)?
+        assert after.findings.len() > found
+        assert model.queue().undecided == after.findings.len()
+        assert after.warnings[0].contains("earlier results are still here") && after.warnings[0].contains("not shown")
+    }
+}
+
+test "what an analysis left out is said beside its results" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = analyzed(folder.path(), .Normal)?
+        defer model.close()
+        let gaps = domain.Prose.new("One line was too long to show the model.")?
+        model.workspace.open[0].runs[0].run.status = .Completed { usage: .None, gaps: .Some(gaps.clone()) }
+        let screen = review(model)?
+        assert screen.warnings == ["One line was too long to show the model."]
+        assert !screen.findings.is_empty()
+    }
+}
+
+/// A repository with a change from `main` to `topic`.
+priv fn fill(repository: str, text: str) needs { std.sys.Process, std.sys.Env } fails { fixtures.FixtureError } {
+    let builder = fixtures.Builder.create(repository)?
+    let base = builder.commit("one", .None, [fixtures.TreeFile.text("notes.md", "one\n")])?
+    let head = builder.commit("two", .Some(base.clone()), [fixtures.TreeFile.text("notes.md", text)])?
+    builder.set_branch("main", base)?
+    builder.set_branch("topic", head)?
+}
+
+priv fn remote_checks() -> analysis.Provider { analysis.Provider { source: .Checks, sends_code_to: .Some("a model") } }
+
+test "another repository in the same folder needs its own consent" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let repository = "$path/work.git"
+        fill(repository, "two\n")?
+        let model = Model.open("$path/data", remote_checks(), at(0))?
+        defer model.close()
+        let change = NewReview { title: domain.Title.new("Notes")?, repository: repository.clone(), target: "main", head: "topic" }
+        model.dispatch(.ReviewChange(change.clone()))
+        model.dispatch(.StartAnalysis)
+        model.dispatch(.AllowSending)
+        assert review(model)?.status == "Analyzing"
+        model.dispatch(.CloseReview)
+
+        std.sys.Fs.rename(repository, "$path/first.git")?
+        fill(repository, "secret\n")?
+        model.dispatch(.ReviewChange(change.clone()))
+        model.dispatch(.LoadNewVersion)
+        model.dispatch(.StartAnalysis)
+        assert review(model)?.consent.is_some() && !model.workspace.is_analyzing()
+        model.dispatch(.CloseReview)
+
+        // The first one is still allowed.
+        std.sys.Fs.rename(repository, "$path/second.git")?
+        std.sys.Fs.rename("$path/first.git", repository)?
+        model.dispatch(.ReviewChange(change.clone()))
+        model.dispatch(.LoadNewVersion)
+        model.dispatch(.StartAnalysis)
+        assert review(model)?.consent.is_none() && model.workspace.is_analyzing()
+    }
+}
+
+test "nobody is asked about an analysis that can't start" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = Model.open(folder.path(), remote_checks(), at(0))?
+        defer model.close()
+        model.dispatch(.OpenDemo)
+        model.dispatch(.StartAnalysis)
+        assert review(model)?.consent.is_some()
+        // The repository goes away while the question is open.
+        model.workspace.open[0].has_sources = false
+        model.dispatch(.AllowSending)
+        assert review(model)?.notice.is_some() && model.workspace.needs_consent()
+        model.dispatch(.DismissNotice)
+        model.dispatch(.StartAnalysis)
+        assert review(model)?.consent.is_none() && review(model)?.notice.is_some()
+    }
+}

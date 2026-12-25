@@ -92,7 +92,7 @@ test "every citation in the script is exact in both heads" {
             assert outcome.violation == .None && outcome.refused_evidence == 0
             assert outcome.evidence.len() == 7
             for evidence in outcome.evidence { assert evidence.anchor.precision == .Exact }
-            assert outcome.ending is .Some(.Completed(_))
+            assert outcome.ending is .Some(.Completed { .. })
             assert outcome.panel is .Some(.Ok(_))
         }
     }
@@ -140,7 +140,7 @@ test "a panel outside the catalog is refused without ending the run" {
         let outcome = run_to_the_end(demo(.BreaksItsPanel), demo_change(fixtures.auth_regression.HEAD_BRANCH)?, "run_1")?
         assert outcome.violation == .None
         assert outcome.panel is .Some(.Err(_))
-        assert outcome.ending is .Some(.Completed(_))
+        assert outcome.ending is .Some(.Completed { .. })
     }
 }
 

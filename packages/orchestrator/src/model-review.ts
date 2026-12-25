@@ -5,6 +5,7 @@ import { digestOf } from "./answer-cache.ts";
 import type { AnswerCache } from "./answer-cache.ts";
 import { cutLines, describePart, partsOf } from "./change-parts.ts";
 import type { Part } from "./change-parts.ts";
+import { MAX_PROSE, plainText } from "./plain-text.ts";
 import { ProviderFailure } from "./provider.ts";
 import type { AnalyzeRequest, Proposal } from "./provider.ts";
 
@@ -67,12 +68,12 @@ const evidenceFor = (part: Part, finding: ModelFinding, evidenceRef: string): Pr
 
 const proposalsFor = (part: Part, partIndex: number, findings: readonly ModelFinding[]) =>
   findings.slice(0, MAX_FINDINGS_IN_PART).flatMap((finding, index): Proposal[] => {
-    const title = finding.title.trim().slice(0, 100);
-    const claim = finding.claim.trim().slice(0, 2000);
+    const title = plainText(finding.title, 100);
+    const claim = plainText(finding.claim, 2000);
     if (title === "" || claim === "") {
       return [];
     }
-    const howToCheck = finding.howToCheck.trim().slice(0, 2000);
+    const howToCheck = plainText(finding.howToCheck, 2000);
     const evidence = evidenceFor(part, finding, `evidence-${partIndex}-${index}`);
     return evidence.concat([
       {
@@ -97,6 +98,35 @@ const findingsIn = (answer: string) =>
     Effect.map(({ findings }) => findings),
     Effect.catchTag("SchemaError", () => Effect.undefined),
   );
+
+/** What the model didn't see or say, in words. It must not look like a place without defects. */
+const gapsIn = (
+  files: AnalyzeRequest["files"],
+  parts: readonly Part[],
+  unreadCount: number,
+): string => {
+  const tooLarge = files.filter(({ withheld }) => withheld === "over-limit");
+  const [largeFile] = tooLarge;
+  const cutPlaces = parts.flatMap(cutLines);
+  const gaps = [
+    ...(unreadCount > 0
+      ? [
+          `The model's answer about ${unreadCount} of ${parts.length} parts of the change couldn't be read, so they weren't reviewed.`,
+        ]
+      : []),
+    ...(largeFile === undefined
+      ? []
+      : [
+          `Files too large to send, which weren't reviewed: ${tooLarge.length}. The first is ${(largeFile.newPath ?? largeFile.oldPath ?? "unknown").slice(0, 500)}.`,
+        ]),
+    ...(cutPlaces.length > 0
+      ? [
+          `Lines too long to show the model whole: ${cutPlaces.length}. The first is ${cutPlaces[0]?.slice(0, 500)}. Read them yourself.`,
+        ]
+      : []),
+  ];
+  return plainText(gaps.join(" "), MAX_PROSE);
+};
 
 /** A model that can be asked about a part of a change. */
 interface ModelAccess {
@@ -155,32 +185,18 @@ export const reviewWith = (request: AnalyzeRequest, model: ModelAccess, cache: A
           ),
         ),
       );
-      // A part that was not reviewed must not look like one without findings.
-      const cutPlaces = parts.flatMap(cutLines);
-      const verdict = Stream.unwrap(
+      const verdict = Stream.fromEffect(
         Ref.get(unread).pipe(
-          Effect.map((count) => {
-            const gaps = [
-              ...(count > 0
-                ? [
-                    `The model's answer about ${count} of ${total} parts of the change couldn't be read, so they weren't reviewed.`,
-                  ]
-                : []),
-              ...(cutPlaces.length > 0
-                ? [
-                    `${cutPlaces.length} lines were too long to show the model whole, the first at ${cutPlaces[0]?.slice(0, 500)}. Read them yourself.`,
-                  ]
-                : []),
-            ];
-            return gaps.length === 0
-              ? Stream.empty
-              : Stream.fail(
-                  new ProviderFailure({
-                    category: "protocol",
-                    message: gaps.join(" "),
-                    retryable: false,
-                  }),
-                );
+          Effect.flatMap((count) => {
+            const gaps = gapsIn(request.files, parts, count);
+            return count === total
+              ? Effect.fail(
+                  new ProviderFailure({ category: "protocol", message: gaps, retryable: false }),
+                )
+              : Effect.succeed<Proposal>({
+                  kind: "run.completed",
+                  payload: gaps === "" ? {} : { gaps },
+                });
           }),
         ),
       );

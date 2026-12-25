@@ -18,7 +18,7 @@ pub struct ProtocolVersion { pub major: u16, pub minor: u16 }
 
 /// The protocol this build speaks. A peer must have the same major version, and a minor version
 /// no newer than this one.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 }
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 }
 
 @derive(Copy, Eq, Show)
 pub struct InvalidProtocolVersion {}
@@ -114,9 +114,13 @@ pub struct SurfaceProposal {
     @std.Json(raw) pub document: str
 }
 
-@derive(Copy, Eq, Show, std.Json)
+@derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields)
-pub struct Completion { @std.Json(omit_empty) pub usage: Option<Usage> }
+pub struct Completion {
+    @std.Json(omit_empty) pub usage: Option<Usage>
+    /// What of the change was not analysed, in words. Without it, everything was that was sent.
+    @std.Json(omit_empty) pub gaps: Option<Prose>
+}
 
 @derive(Eq, Show, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields)

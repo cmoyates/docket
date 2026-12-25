@@ -1,4 +1,4 @@
-# Provider protocol 1.0
+# Provider protocol 1.1
 
 What an analysis provider and Docket say to each other. The types in `crates/domain/src/protocol.rs` and `orchestrator.rs` are the authority (ADR 0005). `packages/contracts/schema/contract.schema.json` is generated from them, and the Effect Schemas from that. After a change, run `just update-contract`.
 
@@ -17,7 +17,7 @@ Events come in this order: `run.started`; then any number of `run.progress`, `ev
 
 ```json
 {
-  "protocolVersion": "1.0",
+  "protocolVersion": "1.1",
   "eventId": "run_1:3",
   "reviewId": "review_1",
   "runId": "run_1",
@@ -43,6 +43,7 @@ Events come in this order: `run.started`; then any number of `run.progress`, `ev
 - **Evidence.** Docket reads the lines itself. A quote that doesn't match makes the evidence approximate. A place that doesn't exist is refused, and the run goes on.
 - **Findings.** A finding may cite only evidence from earlier in the run. Citations that were refused are dropped. With none left, the finding is an unsupported suggestion.
 - **Identity.** A finding is the same finding in the next run if its category and the text of its first cited lines are the same, whatever its title says.
+- **Gaps.** A run that reviewed what it could says in the `gaps` of `run.completed` what it left out, such as a line too long to show a model. Docket shows that above the findings. A run that reviewed nothing, or stopped on the way, fails.
 - **Panels.** See ADR 0007. A panel that breaks a rule is refused whole, and the run goes on.
 
 A provider can't say that a test ran, that something is verified, or that a finding is accepted. There is no message for it.

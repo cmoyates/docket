@@ -9,10 +9,10 @@ use docket_domain::finding::{Finding, FindingFingerprint, Support};
 use docket_domain::id::{EventId, EvidenceId, FindingId, ProviderRef, ReviewId, RunId, SurfaceId};
 use docket_domain::path::ObjectId;
 use docket_domain::protocol::{
-    DecodeError, EventBody, EvidenceProposal, FindingProposal, MAX_EVENTS_PER_RUN, Progress,
-    ProviderEvent, SurfaceProposal,
+    Completion, DecodeError, EventBody, EvidenceProposal, FindingProposal, MAX_EVENTS_PER_RUN,
+    Progress, ProviderEvent, SurfaceProposal,
 };
-use docket_domain::run::{ProviderIdentity, RunStatus};
+use docket_domain::run::{FailureCategory, ProviderIdentity, RunStatus};
 use docket_domain::time::UnixMillis;
 use docket_evidence::{EvidenceRejection, EvidenceSource};
 use docket_surfaces::{SurfaceDocument, SurfaceError};
@@ -171,6 +171,14 @@ impl RunIntake {
     fn finish(&mut self, body: EventBody) -> IntakeStep {
         self.finished = true;
         IntakeStep::Finished(match body {
+            // This version can't show a gap beside a finished run, and must not hide it.
+            EventBody::RunCompleted(Completion {
+                gaps: Some(gaps), ..
+            }) => RunStatus::Failed {
+                category: FailureCategory::Protocol,
+                message: gaps,
+                retryable: false,
+            },
             EventBody::RunCompleted(completion) => RunStatus::Completed {
                 usage: completion.usage,
             },

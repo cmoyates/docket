@@ -2,6 +2,7 @@ import { decodeProviderEvent, MAX_MESSAGE_BYTES, PROTOCOL_VERSION } from "@docke
 import type { ProviderEvent } from "@docket/contracts";
 import { Effect, Schedule, Stream } from "effect";
 
+import { MAX_PROSE, plainText } from "./plain-text.ts";
 import { AnalysisProvider, ProviderFailure } from "./provider.ts";
 import type { AnalysisProviderShape, AnalyzeRequest, Proposal } from "./provider.ts";
 
@@ -106,7 +107,7 @@ export const runAnalysis = (
         Stream.catchTag("ProviderFailure", ({ category, message, retryable }) =>
           Stream.succeed<EventBody>({
             kind: "run.failed",
-            payload: { category, message, retryable },
+            payload: { category, message: plainText(message, MAX_PROSE), retryable },
           }),
         ),
       );

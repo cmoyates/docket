@@ -154,7 +154,8 @@ pub enum FailureCategory {
 @std.Json(tag: "state", rename_all: "kebab-case")
 pub enum RunStatus {
     Running
-    Completed { usage: Option<Usage> }
+    /// `gaps` says what of the change was not analysed.
+    Completed { usage: Option<Usage>, gaps: Option<Prose> }
     Failed { category: FailureCategory, message: Prose, retryable: bool }
     Cancelled
 }

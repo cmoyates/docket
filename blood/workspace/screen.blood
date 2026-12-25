@@ -425,7 +425,7 @@ priv fn no_findings(open: OpenReview) -> str {
     if !open.active.is_empty() { return "The analysis is running. Findings appear as they come in." }
     if open.runs.is_empty() { return "Nothing has been analyzed. You can read what changed, or start the analysis." }
     match open.runs[open.runs.len() - 1].run.status {
-        .Completed(_) => "The analysis finished and reported nothing. That doesn't show that the change is right."
+        .Completed { .. } => "The analysis finished and reported nothing. That doesn't show that the change is right."
         .Failed { .. } | .Cancelled | .Running => "The last analysis didn't finish, and reported nothing before it ended."
     }
 }
@@ -768,8 +768,13 @@ priv fn warnings(open: OpenReview) -> Vec<str> {
     if open.runs.is_empty() { return found }
     let last = open.runs[open.runs.len() - 1]
     let kept = false
-    if open.shown_run() is .Some(record) { kept = record.run.id != last.run.id }
-    let results = if kept {
+    if open.shown_run() is .Some(record) {
+        kept = record.run.id != last.run.id
+        if record.run.status is .Completed { gaps: .Some(gaps), .. } { found.push(shown(gaps.as_str())) }
+    }
+    let results = if kept && !last.findings.is_empty() {
+        " The earlier results are still here; ${plural(last.findings.len(), "finding", "findings")} of the last analysis are not shown."
+    } else if kept {
         " The earlier results are still here."
     } else if last.findings.is_empty() {
         ""
@@ -779,7 +784,7 @@ priv fn warnings(open: OpenReview) -> Vec<str> {
     match last.run.status {
         .Failed { message, .. } => found.push("${shown(message.as_str())}$results")
         .Cancelled => found.push("You cancelled the last analysis.$results")
-        .Completed(_) | .Running => {}
+        .Completed { .. } | .Running => {}
     }
     found
 }

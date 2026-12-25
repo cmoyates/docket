@@ -147,7 +147,7 @@ test "the real orchestrator reviews the demo" {
         let provider = orchestrator("bun", ["../packages/orchestrator/src/main.ts"])
         let outcome = run_to_the_end(provider, demo_change(fixtures.auth_regression.HEAD_BRANCH)?, "run_1")?
         assert outcome.violation == .None
-        assert outcome.findings.len() == 4 && outcome.ending is .Some(.Completed(_))
+        assert outcome.findings.len() == 4 && outcome.ending is .Some(.Completed { .. })
     }
 }
 

@@ -152,6 +152,12 @@ const failureOf = (events: Effect.Success<ReturnType<typeof run>>) => {
   return last?.kind === "run.failed" ? last.payload : undefined;
 };
 
+/** What a finished run says that it left out. */
+const gapsOf = (events: Effect.Success<ReturnType<typeof run>>) => {
+  const last = events.at(-1);
+  return last?.kind === "run.completed" ? (last.payload.gaps ?? undefined) : undefined;
+};
+
 const refusal = (type: string, message: string) => ({
   type: "error",
   error: { type, message, code: type, param: null },
@@ -323,6 +329,68 @@ describe("a cloud model", () => {
     }),
   );
 
+  it.live("takes in odd characters, and also does from the cache", () =>
+    Effect.gen(function* () {
+      const cache = yield* openAnswerCache(":memory:");
+      const odd = {
+        ...finding,
+        title: `${"x".repeat(99)}\u{1F600}\u{1F600}`,
+        claim: "One.\r\nTwo.\u001B[31m \uD83D",
+        howToCheck: "\r\n",
+      };
+      const { apiUrl, asked } = yield* standIn({ body: anthropicAnswer(reviewWith([odd])) });
+      for (const attempt of [1, 2]) {
+        const events = yield* run("anthropic", apiUrl, cache);
+        assert.strictEqual(events.at(-1)?.kind, "run.completed", `attempt ${attempt}`);
+        const found = events.find((event) => event.kind === "finding.proposed");
+        assert.strictEqual(found?.payload.title, `${"x".repeat(99)}\u{1F600}`);
+        assert.strictEqual(found?.payload.claim, "One.\nTwo.\uFFFD[31m \uFFFD");
+        assert.isNull(found?.payload.suggestedVerification);
+      }
+      assert.lengthOf(asked, 1);
+    }),
+  );
+
+  it.live("passes on a refusal with odd characters", () =>
+    Effect.gen(function* () {
+      const body = refusal("invalid_request_error", "no\r\nsuch\u0007 model");
+      const { apiUrl } = yield* standIn({ status: 400, body });
+      assert.include(failureOf(yield* run("anthropic", apiUrl))?.message, "no\nsuch\uFFFD model");
+    }),
+  );
+
+  it.live("names the files that were too large to send", () =>
+    Effect.gen(function* () {
+      const { apiUrl } = yield* standIn({ body: anthropicAnswer(review) });
+      const large = {
+        ...file("src/\u0007large.ts", 1),
+        hunks: [],
+        withheld: "over-limit" as const,
+      };
+      const kept = { ...file(".env", 1), hunks: [], withheld: "credentials" as const };
+      const files = [...request.files, large, kept];
+      const events = yield* run("anthropic", apiUrl, noCache, { ...request, files });
+      assert.include(gapsOf(events), "src/\uFFFDlarge.ts");
+      assert.notInclude(gapsOf(events), ".env");
+      assert.include(
+        events.map(({ kind }) => kind),
+        "finding.proposed",
+      );
+    }),
+  );
+
+  it.live("finishes with a gap when only some answers are unreadable", () =>
+    Effect.gen(function* () {
+      const { apiUrl } = yield* standIn(
+        { body: anthropicAnswer("It looks great!") },
+        { body: anthropicAnswer(review) },
+      );
+      const files = [...request.files, file("src/b.ts", 4)];
+      const events = yield* run("anthropic", apiUrl, noCache, { ...request, files });
+      assert.include(gapsOf(events), "1 of 2 parts");
+    }),
+  );
+
   it.live("says which lines were too long to show whole", () =>
     Effect.gen(function* () {
       const { apiUrl, asked } = yield* standIn({ body: anthropicAnswer(reviewWith([])) });
@@ -331,7 +399,7 @@ describe("a cloud model", () => {
       const hunks = long.hunks.map((hunk) => ({ ...hunk, newLines }));
       const files = [{ ...long, hunks }];
       const events = yield* run("anthropic", apiUrl, noCache, { ...request, files });
-      assert.include(failureOf(events)?.message, "src/a.ts:21");
+      assert.include(gapsOf(events), "src/a.ts:21");
       assert.include(asked[0]?.body, "[the rest of this line is not shown]");
     }),
   );

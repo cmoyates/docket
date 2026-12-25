@@ -46,7 +46,7 @@ test "Docket's checks do on the labelled cases what the Rust ones did" {
         for name in names {
             let case = std.json.decode<Case>(std.sys.Fs.read_text("$CASES/$name")?)?
             let outcome = run_to_the_end(checks(), change_between(tree(case.before), tree(case.after))?, "run_1")?
-            assert outcome.ending is .Some(.Completed(_))
+            assert outcome.ending is .Some(.Completed { .. })
             // The checks cite only what is there.
             assert outcome.refused_evidence == 0 && !(outcome.panel is .Some(.Err(_)))
             for evidence in outcome.evidence { assert evidence.anchor.precision == .Exact }
