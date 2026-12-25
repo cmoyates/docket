@@ -102,7 +102,7 @@ const findingsIn = (answer: string) =>
   );
 
 /** A model that can be asked about a part of a change. */
-export interface ModelAccess {
+interface ModelAccess {
   /** About how much of the change it reads at once. */
   readonly partCharacters: number;
   /** Everything that decides the answer about `change`: who is asked, and what. */

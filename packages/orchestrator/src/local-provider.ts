@@ -11,7 +11,7 @@ const PART_CHARACTERS = 8000;
 
 const THIS_COMPUTER = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
-export interface LocalModel {
+interface LocalModel {
   /** A server with the OpenAI chat interface: Ollama, LM Studio or llama.cpp. */
   readonly server: string;
   readonly model: string;

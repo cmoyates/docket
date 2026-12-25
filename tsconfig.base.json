@@ -32,7 +32,13 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        "allowedUnstableApis": ["@effect/vitest"],
+        "allowedUnstableApis": [
+          "@effect/ai-anthropic",
+          "@effect/ai-openai",
+          "@effect/vitest",
+          "effect/ai",
+          "effect/http/FetchHttpClient"
+        ],
         "allowedExperimentalApis": ["effect/Codegen"],
         "overrides": [
           {

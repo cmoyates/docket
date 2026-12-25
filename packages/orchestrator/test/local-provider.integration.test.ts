@@ -10,20 +10,7 @@ import { partsOf } from "../src/change-parts.ts";
 import { layerLocalProvider } from "../src/local-provider.ts";
 import type { AnalyzeRequest } from "../src/provider.ts";
 import { runAnalysis } from "../src/run-analysis.ts";
-import { demoRequest } from "./support.ts";
-
-const file = (path: string, lines: number): AnalyzeRequest["files"][number] => ({
-  oldPath: path,
-  newPath: path,
-  status: "modified",
-  hunks: [
-    {
-      range: { oldStart: 11, oldCount: lines, newStart: 21, newCount: lines },
-      oldLines: Array.from({ length: lines }, (_, index) => `old ${index}`),
-      newLines: Array.from({ length: lines }, (_, index) => `new ${index}`),
-    },
-  ],
-});
+import { demoRequest, file } from "./support.ts";
 
 const request: AnalyzeRequest = { ...demoRequest, files: [file("src/a.ts", 4)] };
 

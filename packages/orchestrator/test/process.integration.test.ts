@@ -15,10 +15,14 @@ import { demoRequest } from "./support.ts";
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
-const start = (fault = "none", options: { more?: string[]; folder?: string } = {}) => {
+const start = (
+  fault = "none",
+  options: { more?: string[]; folder?: string; env?: NodeJS.ProcessEnv } = {},
+) => {
   const child = spawn("bun", [main, fault, ...(options.more ?? [])], {
     stdio: ["pipe", "pipe", "pipe"],
     cwd: options.folder,
+    env: options.env,
   });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let log = "";
@@ -60,6 +64,22 @@ describe("the orchestrator process", () => {
     assert.strictEqual(last, "run.completed");
     assert.strictEqual(await exitCode(orchestrator.exit), 0);
     assert.include(orchestrator.log(), "analysis started");
+  });
+
+  it("says that a cloud model sends code elsewhere, and doesn't start one without its key", async () => {
+    const env = { HOME: process.env["HOME"], PATH: process.env["PATH"] };
+    const more = ["test-model"];
+    const key = "stand-in-that-must-not-leak";
+    const claude = start("anthropic", { more, env: { ...env, ANTHROPIC_API_KEY: key } });
+    const greeting = await Effect.runPromise(decodeGreeting(await claude.next()));
+    assert.isTrue(greeting.sendsCodeElsewhere);
+    claude.close();
+    assert.strictEqual(await exitCode(claude.exit), 0);
+    assert.notInclude(claude.log(), key);
+    // The other company's key is no use.
+    const openAi = start("openai", { more, env: { ...env, ANTHROPIC_API_KEY: key } });
+    assert.isUndefined(await openAi.next());
+    assert.strictEqual(await exitCode(openAi.exit), 1);
   });
 
   it("stops at once when cancelled", async () => {
