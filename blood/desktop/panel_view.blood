@@ -6,7 +6,7 @@ fn draw_panel(ink: Ink, mut v: ui.View<Msg>, panel: workspace.PanelView) {
     match panel {
         .Missing => paragraph(mut v, "none", "The analysis proposed no panel for this change.", ink.body)
         .Rejected { reason } => {
-            let ground = v.style(ui.Style { bg: .Some(ink.look.warning.with_alpha(0.13)), radius: 8.0, pad: ui.Insets.all(18.0) })
+            let ground = v.style(ui.Style { bg: .Some(ink.look.tint(ink.look.warning, 0.13)), radius: 8.0, pad: ui.Insets.all(18.0) })
             v.col("refused", ui.Box { gap: 10.0, style: ground }) { mut v =>
                 heading(ink, mut v, "title", "The generated panel was refused")
                 paragraph(mut v, "reason", "Docket checks panels before drawing them: $reason.", ink.body)
@@ -15,7 +15,7 @@ fn draw_panel(ink: Ink, mut v: ui.View<Msg>, panel: workspace.PanelView) {
         }
         .Accepted { title, source, content } => {
             v.row("source", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                badge(mut v, "generated", "Agent-generated view", ink.look.accent)
+                badge(ink.look, mut v, "generated", "Agent-generated view", ink.look.accent)
                 line(mut v, "by", source, ink.detail)
             }
             heading(ink, mut v, "title", title)
@@ -33,7 +33,7 @@ priv fn draw_surface(ink: Ink, mut v: ui.View<Msg>, key: str, view: workspace.Su
         .Heading(words) => heading(ink, mut v, key, words)
         .Paragraph(words) => paragraph(mut v, key, words, ink.body)
         .Reference(link) => draw_link(ink, mut v, key, link)
-        .Badge { text, exact } => badge(mut v, key, text, if exact { ink.look.accent } else { ink.look.warning })
+        .Badge { text, exact } => badge(ink.look, mut v, key, text, if exact { ink.look.accent } else { ink.look.warning })
         .Metric { label, value } => v.col(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
             v.text("label", label, ink.detail)
             v.text("value", value, ink.title)
@@ -73,7 +73,7 @@ priv fn draw_status(ink: Ink, mut v: ui.View<Msg>, position: u64, item: workspac
         .Unknown => ("unknown", ink.look.muted)
     }
     v.row_ix(position, ui.Box { gap: 12.0, align: .Start }) { mut v =>
-        badge(mut v, "status", word, color)
+        badge(ink.look, mut v, "status", word, color)
         v.col("words", ui.Box {}) { mut v =>
             paragraph(mut v, "label", item.label, ink.body)
             if item.link is .Some(link) { draw_link(ink, mut v, "link", link) }

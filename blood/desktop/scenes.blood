@@ -1,0 +1,46 @@
+/// The demo review in the states worth looking at, for screenshots and tests.
+namespace desktop
+
+@derive(Copy, Eq, Show)
+pub enum Scene { Inbox, Breakdown, Diff, Analyzing, Finding, Panel, Comment, Palette }
+
+fn parse_scene(name: str) -> Scene fails { InvalidOptions } {
+    match name {
+        "inbox" => .Inbox
+        "breakdown" => .Breakdown
+        "diff" => .Diff
+        "analyzing" => .Analyzing
+        "finding" => .Finding
+        "panel" => .Panel
+        "comment" => .Comment
+        "palette" => .Palette
+        _ => fail .InvalidValue { option: "--scene", value: name.clone() }
+    }
+}
+
+/// How long after its start an analysis is under way, and when it has long ended.
+const SCENE_MIDWAY: i64 = 1_200
+const SCENE_LATER: i64 = 60_000
+
+/// Brings `model` to `scene`, with the demo review analysed as far as it says.
+pub fn set_scene(mut model: workspace.Model, scene: Scene, now: domain.UnixMillis)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    model.dispatch(.OpenDemo)
+    model.workspace.finish_reading()
+    model.dispatch(.ShowTab(.Findings))
+    model.dispatch(.StartAnalysis)
+    let _ = model.tick(domain.UnixMillis { value: now.value + (if scene == .Analyzing { SCENE_MIDWAY } else { SCENE_LATER }) })
+    match scene {
+        .Inbox => model.dispatch(.CloseReview)
+        .Diff | .Finding => {
+            model.dispatch(.SelectNext)
+            model.dispatch(.ShowDiff)
+        }
+        .Panel => model.dispatch(.ShowTab(.Panel))
+        .Comment => {
+            model.dispatch(.SelectNext)
+            model.dispatch(.PreviewComment)
+        }
+        .Breakdown | .Analyzing | .Palette => {}
+    }
+}

@@ -168,33 +168,35 @@ fn finding_text(card: workspace.FindingCard) -> str {
     std.text.join(parts, "\n\n")
 }
 
-/// Does what `msg` says.
-pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut cmds: ui.Cmds<Msg>)
-    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+/// What a message asks of the model.
+enum Request { Do(workspace.Command), LetTimePass }
+
+/// Does what `msg` says to the window itself, and returns what is left for the model.
+fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Request> {
     match move msg {
-        .Diff(event) => { app.diff.handle(event); return }
-        .ScrollLines(lines) => { app.diff.scroll_lines(lines); return }
-        .ScrollPages(pages) => { app.diff.scroll_pages(pages); return }
-        .NextFile => { app.diff.next_file(); return }
-        .PreviousFile => { app.diff.previous_file(); return }
+        .Diff(event) => { app.diff.handle(event); return .None }
+        .ScrollLines(lines) => { app.diff.scroll_lines(lines); return .None }
+        .ScrollPages(pages) => { app.diff.scroll_pages(pages); return .None }
+        .NextFile => { app.diff.next_file(); return .None }
+        .PreviousFile => { app.diff.previous_file(); return .None }
         .ToggleSplit => {
             app.palette = .None
             app.diff.toggle_split()
-            return
+            return .None
         }
-        .Note(text) => { app.note = text; return }
-        .LeaveNote => { cmds.focus(ui.NO_KEY); return }
-        .ScrollTo { container, offset } => { cmds.animate(container, .Scroll, offset, ui.motion.SNAP); return }
+        .Note(text) => { app.note = text; return .None }
+        .LeaveNote => { cmds.focus(ui.NO_KEY); return .None }
+        .ScrollTo { container, offset } => { cmds.animate(container, .Scroll, offset, ui.motion.SNAP); return .None }
         .ForgetStatus(number) => {
             if number == app.statuses { app.status = .None }
-            return
+            return .None
         }
         .CopyCode => {
             if app.diff.selected_text() is .Some(text) {
                 app.clipboard = .Some(text)
                 app.confirm("Copied the selected code", mut cmds)
             }
-            return
+            return .None
         }
         .CopyFinding => {
             app.palette = .None
@@ -204,50 +206,60 @@ pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut c
                     app.confirm("Copied the finding", mut cmds)
                 }
             }
-            return
+            return .None
         }
-        .TogglePalette => { app.toggle_palette(mut cmds); return }
-        .MoveInPalette { down } => { app.move_in_palette(down); return }
+        .TogglePalette => { app.toggle_palette(mut cmds); return .None }
+        .MoveInPalette { down } => { app.move_in_palette(down); return .None }
         .Search(text) => {
             app.palette = .Some(Palette { search: text, selected: .None, results: workspace.PaletteResults { items: [], hidden: 0 } })
             app.search_again()
             app.reveals.push(Reveal { container: palette_list_id(), child: palette_list_id().child("content").child("item-0") })
-            return
+            return .None
         }
         .RunSelected => {
             if app.palette is .Some(palette) { cmds.send(.RunItem(palette.position())) }
-            return
+            return .None
         }
         .RunItem(position) => {
             if app.palette is .Some(palette) {
                 if position < palette.results.items.len() { cmds.send(message_for(palette.results.items[position].action)) }
             }
-            return
+            return .None
         }
         .Resized { width, height } => {
             app.width = width
             app.height = height
-            return
+            return .None
         }
         .ToggleQueue => {
             app.palette = .None
             app.queue_wish = .Some(!app.columns().queue)
-            return
+            return .None
         }
         .Run(command) => {
             app.palette = .None
-            model.dispatch(command)
+            .Some(.Do(command))
         }
         .AddNote => {
-            model.dispatch(.AddNote(app.note.clone()))
-            app.note = ""
+            let note = std.mem.replace(mut app.note, "")
+            .Some(.Do(.AddNote(note)))
         }
         .WriteNote => {
             app.palette = .None
-            model.dispatch(.ShowTab(.Findings))
             cmds.focus(app.note_id())
+            .Some(.Do(.ShowTab(.Findings)))
         }
-        .Tick => if !model.tick(now()) && !app.busy { return }
+        .Tick => .Some(.LetTimePass)
+    }
+}
+
+/// Does what `msg` says.
+pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+    needs { store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    match move app.react(move msg, mut cmds) {
+        .None => return
+        .Some(.Do(command)) => model.dispatch(command)
+        .Some(.LetTimePass) => if !model.tick(now()) && !app.busy { return }
     }
     app.follow(mut model)
 }

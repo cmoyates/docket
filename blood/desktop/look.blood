@@ -23,7 +23,8 @@ pub struct Look {
     added: ui.Color
     removed: ui.Color
     absent: ui.Color
-    marked: ui.Color
+    /// Mixed into the ground of the lines that a finding cites.
+    mark: ui.Color
     selection: ui.Color
     keyword: ui.Color
     string: ui.Color
@@ -36,6 +37,13 @@ priv fn rgb(value: u32) -> ui.Color {
     ui.Color.srgb(((value >> 16) & 255).to_u8(), ((value >> 8) & 255).to_u8(), (value & 255).to_u8(), 1.0)
 }
 
+/// `color` laid thinly over `ground`, as one solid colour. A see-through colour would come out much
+/// stronger, because the window blends light and not numbers.
+fn mix(ground: ui.Color, color: ui.Color, amount: f32) -> ui.Color { ui.Color.over_srgb(ground, color, amount) }
+
+/// A quiet ground in `color`, for a label or a notice.
+fn Look.tint(look: Look, color: ui.Color, amount: f32) -> ui.Color { mix(look.panel, color, amount) }
+
 pub fn Look.dark() -> Look {
     let text = rgb(0xededef)
     let base = rgb(0x0f0f11)
@@ -44,9 +52,9 @@ pub fn Look.dark() -> Look {
         theme: .Dark, base: base, panel: panel, card: rgb(0x1a1a1d), line: rgb(0x2a2a2e)
         text: text, muted: rgb(0xa3a3ab), faint: rgb(0x77777f), accent: rgb(0x7c9cff)
         danger: rgb(0xff7b72), warning: rgb(0xe3b341), good: rgb(0x56d364)
-        hover: text.with_alpha(0.05), selected: text.with_alpha(0.09)
-        added: rgb(0x2ea043).with_alpha(0.17), removed: rgb(0xf85149).with_alpha(0.16)
-        absent: text.with_alpha(0.025), marked: rgb(0xe3b341).with_alpha(0.13), selection: rgb(0x4c7dff).with_alpha(0.42)
+        hover: mix(panel, text, 0.045), selected: mix(panel, text, 0.10)
+        added: mix(base, rgb(0x2ea043), 0.17), removed: mix(base, rgb(0xf85149), 0.16)
+        absent: mix(base, text, 0.03), mark: rgb(0xe3b341), selection: mix(base, rgb(0x4c7dff), 0.42)
         keyword: rgb(0xc792ea), string: rgb(0xa5d6a7), number: rgb(0xf2a272), type_name: rgb(0xe5c07b), function: rgb(0x82aaff)
     }
 }
@@ -59,9 +67,9 @@ pub fn Look.light() -> Look {
         theme: .Light, base: base, panel: panel, card: rgb(0xffffff), line: rgb(0xe3e3e7)
         text: text, muted: rgb(0x5c5c66), faint: rgb(0x72727c), accent: rgb(0x2f5bea)
         danger: rgb(0xc62f28), warning: rgb(0x8a5a00), good: rgb(0x1a7f37)
-        hover: text.with_alpha(0.04), selected: text.with_alpha(0.08)
-        added: rgb(0x2ea043).with_alpha(0.14), removed: rgb(0xf85149).with_alpha(0.13)
-        absent: text.with_alpha(0.025), marked: rgb(0xe3b341).with_alpha(0.22), selection: rgb(0x4c7dff).with_alpha(0.28)
+        hover: mix(panel, text, 0.035), selected: mix(panel, text, 0.08)
+        added: mix(base, rgb(0x2ea043), 0.14), removed: mix(base, rgb(0xf85149), 0.13)
+        absent: mix(base, text, 0.03), mark: rgb(0xe3b341), selection: mix(base, rgb(0x4c7dff), 0.28)
         keyword: rgb(0x8a2fb0), string: rgb(0x1f7a35), number: rgb(0xa4520c), type_name: rgb(0x7d5a00), function: rgb(0x1a52c4)
     }
 }

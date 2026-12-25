@@ -39,15 +39,15 @@ priv fn paint_code(
     }
     let changed = if row is .Line { changed, .. } { changed } else { false }
     let file = row.file()
-    if changed {
-        let fill = if side == .Old { look.removed } else { look.added }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 10_000.0, LINE_HEIGHT), fill: fill })
-    }
+    let ground = if !changed { look.base } else if side == .Old { look.removed } else { look.added }
     let cited = d.marks(file, side, line)
     // In the unified diff an unchanged line stands for both sides.
     let cited_old = if half is .None { if row.line_on(.Old) is .Some(old) { d.marks(file, .Old, old) } else { false } } else { false }
+    if changed || cited || cited_old {
+        let fill = if cited || cited_old { mix(ground, look.mark, 0.17) } else { ground }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 10_000.0, LINE_HEIGHT), fill: fill })
+    }
     if cited || cited_old {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 10_000.0, LINE_HEIGHT), fill: look.marked })
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 3.0, LINE_HEIGHT), fill: look.warning })
     }
     let first = d.first_column(advance)

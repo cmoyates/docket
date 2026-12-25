@@ -44,8 +44,6 @@ pub fn CodeText.new(text: str, language: str) -> CodeText {
     CodeText { text: move shown, lines: move lines, spans: move spans, first_spans: move first_spans }
 }
 
-pub fn CodeText.line_count(code: CodeText) -> u64 { code.lines.len() }
-
 /// The text of the line at `index`, counted from 0.
 pub fn CodeText.line(code: CodeText, index: u64) -> str {
     if index >= code.lines.len() { return "" }

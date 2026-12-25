@@ -101,8 +101,8 @@ test "every line of both sides is in the rows once" {
             if row.line_on(.Old) is .Some(line) { old += 1; assert line == old }
             if row.line_on(.New) is .Some(line) { new += 1; assert line == new }
         }
-        assert old == files[0].old.line_count()
-        assert new == files[0].new.line_count()
+        assert old == files[0].old.lines.len()
+        assert new == files[0].new.lines.len()
     }
 }
 

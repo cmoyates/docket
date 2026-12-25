@@ -23,9 +23,9 @@ fn repository_color(repository: str) -> ui.Color {
     ui.Color.srgb((red * 255.0).to_u8(), (green * 255.0).to_u8(), (blue * 255.0).to_u8(), 1.0)
 }
 
-priv fn tile(mut v: ui.View<Msg>, repository: str) {
+priv fn tile(look: Look, mut v: ui.View<Msg>, repository: str) {
     let color = repository_color(repository)
-    let outer = v.style(ui.Style { bg: .Some(color.with_alpha(0.22)), radius: 4.0 })
+    let outer = v.style(ui.Style { bg: .Some(look.tint(color, 0.26)), radius: 4.0 })
     let inner = v.style(ui.Style { bg: .Some(color), radius: 2.0 })
     v.row("tile", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center, style: outer }) { mut v =>
         v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: inner })
@@ -63,7 +63,7 @@ priv fn card(ink: Ink, mut v: ui.View<Msg>, review: workspace.QueueRow) {
         presses(mut v, .Run(.OpenReview(review.id.clone())))
         selectable(mut v, review.current)
         v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            tile(mut v, review.repository)
+            tile(ink.look, mut v, review.repository)
             line(mut v, "repository", review.repository, ink.detail)
             v.text("aside", review.aside, ink.detail)
         }
@@ -78,7 +78,7 @@ priv fn completed_line(ink: Ink, mut v: ui.View<Msg>, review: workspace.QueueRow
     v.row(queue_row_key(review.id), ui.Box { h: .Fixed(36.0), gap: 8.0, align: .Center, style: shape }) { mut v =>
         presses(mut v, .Run(.OpenReview(review.id.clone())))
         selectable(mut v, review.current)
-        tile(mut v, review.repository)
+        tile(ink.look, mut v, review.repository)
         line(mut v, "title", review.title, title)
         v.text("aside", review.aside, ink.detail)
     }

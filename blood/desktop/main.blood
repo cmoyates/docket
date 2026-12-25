@@ -1,0 +1,188 @@
+/// Opens the native window. With `--headless-render FILE --frames N` as the first arguments, Blood
+/// UI draws the same views into an image instead.
+namespace desktop
+
+/// How often to look for news while something happens without the reviewer, in milliseconds.
+const BUSY_PAUSE: i64 = 100
+/// The queue says how many minutes old each review is.
+const IDLE_PAUSE: i64 = 60_000
+/// The pause between two messages of the written review, in milliseconds.
+const MOCK_PACE: i64 = 120
+const LEAST_WIDTH: f32 = 960.0
+const LEAST_HEIGHT: f32 = 600.0
+
+/// A breakdown that a thread is working on.
+priv linear struct Reading { number: u64, thread: std.sys.Thread<workspace.Breakdown> }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, semantic.Grammars, store.Sqlite } {
+        let options = match move (try Options.parse(std.os.args(), std.sys.Env.var("HOME"))) {
+            .Ok(options) => move options
+            .Err(problem) => {
+                std.sys.Stdio.eprintln(problem.message())
+                return 2
+            }
+        }
+        if options.diagnostics {
+            let written = try std.sys.Stdio.write_out(diagnostics(options.data_folder))
+            return if written.is_ok() { 0 } else { 1 }
+        }
+        run(options)
+    }
+}
+
+/// Whether the system is set to its dark appearance. Only macOS is asked.
+priv fn system_is_dark() -> bool needs { std.sys.Process } {
+    if !(std.os.target() is .MacOs) { return true }
+    let command = std.sys.command("/usr/bin/defaults")
+    for argument in ["read", "-g", "AppleInterfaceStyle"] { command.args.push(argument.clone()) }
+    // The setting doesn't exist in the light appearance.
+    let output: Option<std.sys.Output> = try std.sys.Process.run(command)
+    output.is_some()
+}
+
+priv fn provider_for(options: Options) -> analysis.Provider {
+    let source: analysis.ProviderSource = match options.orchestrator {
+        .Some(file) => .Orchestrator(orchestrator_command(file))
+        .None => .Local(analysis.Mock { behavior: options.mock, pace: MOCK_PACE })
+    }
+    analysis.Provider { source: move source, sends_code_elsewhere: false }
+}
+
+priv fn window_spec(look: Look) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: START_WIDTH, h: START_HEIGHT }, min: .Some(ui.app.Size { w: LEAST_WIDTH, h: LEAST_HEIGHT })
+        }
+        theme: look.theme
+    }
+}
+
+priv fn run(options: Options) -> u8
+    needs {
+        store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
+        ui.WindowHost
+    } {
+    let look = if options.dark ?? system_is_dark() { Look.dark() } else { Look.light() }
+    let journal: Option<Journal> = match move (try Journal.open(options.data_folder)) {
+        .Ok(journal) => .Some(move journal)
+        .Err(_) => {
+            std.sys.Stdio.eprintln("Docket can't write its log, and goes on without.")
+            .None
+        }
+    }
+    record(mut journal, [workspace.LogEntry.new(.Info, "app.start").text("build", BUILD)])
+    match move (try workspace.Model.open(options.data_folder, provider_for(options), now())) {
+        .Ok(model) => {
+            if options.scene is .Some(scene) { set_scene(mut model, scene, now()) }
+            match options.first {
+                .Some(.Demo) => model.dispatch(.OpenDemo)
+                .Some(.Change(change)) => model.dispatch(.ReviewChange(change.clone()))
+                .None => {}
+            }
+            let app = App.new(mut model, look)
+            let code = show_window(mut app, mut model, mut journal, options.scene == Option<Scene>.Some(.Palette))
+            model.close()
+            code
+        }
+        .Err(error) => show_failure(error.message(), look)
+    }
+}
+
+/// Adds to the log, if there is one. A log that can't be written is no reason to stop.
+priv fn record(mut journal: Option<Journal>, entries: [workspace.LogEntry]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let .Some(open) = journal else { return }
+    let written = try open.write(entries, now())
+    if written.is_err() {
+        std.sys.Stdio.eprintln("Docket can't write its log, and goes on without.")
+        journal = .None
+    }
+}
+
+priv fn show_window(mut app: App, mut model: workspace.Model, mut journal: Option<Journal>, palette: bool) -> u8
+    needs {
+        store.Sqlite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Threads, semantic.Grammars
+        ui.WindowHost
+    } {
+    let window = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer window.close()
+    let readings = Vec.new_linear<Reading>()
+    let opened = false
+    let next_message: Option<Msg> = if palette { .Some(.TogglePalette) } else { .None }
+    while window.next(
+        mut app
+        |app, mut shell| {
+            shell.window_with(ui.app.MAIN, "Docket", window_spec(app.look))
+            shell.on_change(|info| Msg.Resized { width: info.w, height: info.h })
+            shell.every("tick", std.time.millis(if app.busy { BUSY_PAUSE } else { IDLE_PAUSE }), .Tick)
+        }
+        |_, app, mut v| draw(app, mut v)
+        |mut app, move msg, mut cmds| app.update(mut model, move msg, mut cmds)
+    ) {
+        if !window.is_open(ui.app.MAIN) { break }
+        opened = true
+        if read_on(mut readings, mut model) {
+            app.follow(mut model)
+            window.invalidate(ui.app.MAIN)
+        }
+        record(mut journal, model.workspace.take_log())
+        if app.clipboard is .Some(text) {
+            let _ = window.with_window(ui.app.MAIN, |mut open| { let _ = ui.engine.host_clipboard_write(open.host_handle(), text) })
+            app.clipboard = .None
+        }
+        if next_message.is_none() && window.take_slot(0) is .Some(slot) {
+            next_message = app.after_drawing(slot.session.scene)
+            window.restore_slot(0, move slot)
+        }
+        if move std.mem.replace(mut next_message, .None) is .Some(msg) {
+            let _ = window.send(mut app, ui.app.MAIN, move msg, |mut app, move msg, mut cmds| app.update(mut model, move msg, mut cmds))
+            window.invalidate(ui.app.MAIN)
+            window.wake_now()
+        }
+    }
+    readings.drain_with(|move reading| { let _ = reading.finish() })
+    record(mut journal, model.workspace.take_log())
+    if opened { 0 } else { 2 }
+}
+
+priv fn Reading.finish(move reading: Reading) -> workspace.Breakdown {
+    let Reading { thread, .. } = move reading
+    std.sys.Thread.join(move thread)
+}
+
+/// Has a large change broken down by a thread of its own, one at a time, so that the window stays
+/// alive meanwhile. Returns whether a breakdown was finished.
+priv fn read_on(mut readings: Vec<Reading>, mut model: workspace.Model) -> bool needs { std.sys.Threads, semantic.Grammars } {
+    if !readings.is_empty_linear() {
+        if !readings[0].thread.is_finished() { return false }
+        let .Ok(reading) = move (try readings.pop_linear()) else { return false }
+        let Reading { number, thread } = move reading
+        return model.workspace.accept_breakdown(number, std.sys.Thread.join(move thread))
+    }
+    let .Some(request) = model.workspace.reading_request() else { return false }
+    let number = request.number
+    match move std.sys.Thread.spawn(move request.change, { move change => workspace.Breakdown.new(change) }) {
+        .Ok(thread) => {
+            readings.push_linear(Reading { number: number, thread: move thread })
+            false
+        }
+        .Err(_) => {
+            model.workspace.finish_reading()
+            true
+        }
+    }
+}
+
+/// A window that only says why there is nothing in it.
+priv fn show_failure(problem: str, look: Look) -> u8 needs { ui.WindowHost } {
+    let window = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer window.close()
+    let words = problem.clone()
+    while window.next(
+        mut words
+        |_, mut shell| shell.window_with(ui.app.MAIN, "Docket", window_spec(look))
+        |_, words, mut v| draw_failure(words, look, mut v)
+        |mut _, move _, mut _| {}
+    ) {}
+    1
+}

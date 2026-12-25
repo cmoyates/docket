@@ -10,7 +10,7 @@ priv fn draw_header(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.R
             v.describe_heading()
             line(mut v, "breadcrumb", review.breadcrumb, ink.detail)
         }
-        badge(mut v, "status", review.status, ink.look.accent)
+        badge(ink.look, mut v, "status", review.status, ink.look.accent)
         if review.progress is .Some(progress) { v.text("progress", "${progress.text}… ${progress.findings} found", ink.detail) }
         if review.view == .Diff { button(ink, mut v, "split", if app.diff.split { "Unified" } else { "Split" }, .Quiet, .ToggleSplit) }
         v.row("views", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
@@ -84,7 +84,7 @@ priv fn labelled(ink: Ink, mut v: ui.View<Msg>, key: str, label: str, words: str
 priv fn draw_judgement(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.ReviewScreen) {
     let field = v.style(ui.Style {
         bg: .Some(ink.look.panel), border_w: 1.0, border: .Some(ink.look.line), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0)
-        font: regular(13.0), color: .Some(ink.look.text)
+        font: regular(13.0), color: .Some(if app.note.is_empty() { ink.look.muted } else { ink.look.text })
     })
     v.row("judge", ui.Box { gap: 6.0 }) { mut v =>
         for judgement in review.judgements {
@@ -198,7 +198,7 @@ const DIFF_HINTS: str = "⌘K commands · Esc breakdown · j/k finding · ⌘C c
 fn draw_review(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.ReviewScreen) {
     draw_header(app, ink, mut v, review)
     if review.notice is .Some(problem) { notice(ink, mut v, problem) }
-    let warning = v.style(ui.Style { bg: .Some(ink.look.warning.with_alpha(0.13)), pad: ui.Insets.xy(24.0, 10.0) })
+    let warning = v.style(ui.Style { bg: .Some(ink.look.tint(ink.look.warning, 0.13)), pad: ui.Insets.xy(24.0, 10.0) })
     for i in 0..review.warnings.len() {
         v.row("warning-$i", ui.Box { style: warning }) { mut v => paragraph(mut v, "words", review.warnings[i], ink.body) }
     }

@@ -2,7 +2,7 @@
 namespace desktop
 
 priv fn confirm_delete(ink: Ink, mut v: ui.View<Msg>, title: str) {
-    let ground = v.style(ui.Style { bg: .Some(ink.look.warning.with_alpha(0.13)), pad: ui.Insets.xy(28.0, 14.0) })
+    let ground = v.style(ui.Style { bg: .Some(ink.look.tint(ink.look.warning, 0.13)), pad: ui.Insets.xy(28.0, 14.0) })
     v.row("confirm-delete", ui.Box { gap: 12.0, align: .Center, style: ground }) { mut v =>
         paragraph(mut v, "question", "Delete “$title” with its findings, decisions and history from this machine?", ink.body)
         button(ink, mut v, "keep", "Keep", .Plain, .Run(.KeepReview))
