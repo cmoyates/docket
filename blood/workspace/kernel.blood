@@ -129,7 +129,7 @@ pub fn Workspace.shut(move ws: Workspace) needs { store.Sqlite, std.sys.Process 
 pub fn Workspace.is_open(ws: Workspace) -> bool { !ws.open.is_empty() }
 
 /// The open review.
-fn Workspace.current(ws: Workspace) -> Option<view OpenReview> from { ws } { ws.open.get_view(0) }
+pub fn Workspace.current(ws: Workspace) -> Option<view OpenReview> from { ws } { ws.open.get_view(0) }
 
 /// Whether a run is in progress, so that [[Workspace.poll]] is worth calling often.
 pub fn Workspace.is_analyzing(ws: Workspace) -> bool { !ws.open.is_empty() && !ws.open[0].active.is_empty() }

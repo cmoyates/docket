@@ -61,6 +61,9 @@ pub struct OpenReview {
     audit: Vec<store.AuditEntry>
 }
 
+/// Whether the breakdown is still being made.
+pub fn OpenReview.is_reading(open: OpenReview) -> bool { open.reading is .Underway }
+
 /// The run whose results are on screen: the last one that completed, so that starting, cancelling
 /// or failing another never takes results away. Without one, the latest there is.
 fn OpenReview.shown_run(open: OpenReview) -> Option<view store.RunRecord> from { open } {
