@@ -2,7 +2,7 @@
 
 A local-first, agent-powered semantic code review environment with interactive pull requests, evidence-based verification, and a human decision inbox.
 
-Native desktop app: Rust (stable, edition 2024) with Rune and Rune Kit for the interface, SQLite for storage, and Effect v4 on Bun for provider orchestration. Architecture decisions are in `docs/decisions/`; the plan is `docs/docket/master-plan.md`, and where it stands is `docs/docket/implementation-progress.md`.
+Native desktop app: Rust (stable, edition 2024) with Rune and Rune Kit for the interface, SQLite for storage, and Effect v4 on Bun for provider orchestration. A rewrite in Blood is in `blood/` (ADRs 0012 and 0013); the Rust version is its reference and stays unchanged until the switch. Architecture decisions are in `docs/decisions/`; the plan is `docs/docket/master-plan.md`, and where it stands is `docs/docket/implementation-progress.md`.
 
 ## Workspace
 

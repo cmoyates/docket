@@ -25,6 +25,10 @@ Tiers in use today, and the tiers deferred until there is real code to point the
 - The semantic trees in `crates/desktop-host/tests/snapshots` are the reviewed baseline. Pixels are not compared: fonts and painters differ between machines. `just snapshot-ui` draws every scene to `target/ui` for a person to look at.
 - `Runtime::frame` takes the time since the last frame, not the time since the start.
 
+### Blood
+
+`just test-blood` runs the tests of the Blood version (ADR 0012). They sit beside the code as `*_tests.blood`, and take a package or `-k TEXT` to run a part. A test that takes a `std.Tape` is a property test; add `--fuzz 30s` to search longer. The tests in `blood/desktop` press keys and click in a window that is never opened. CI runs all but those, because its image has no graphics library. `just snapshot-blood` draws every scene for a person to look at.
+
 ### Contract tests
 
 Rust and TypeScript decode the same files in `fixtures/contract`, and each side fails if its generated schema is out of date. `just update-contract` regenerates both.

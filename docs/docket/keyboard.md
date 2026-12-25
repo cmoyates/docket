@@ -19,12 +19,17 @@ Single keys, active unless a text field has focus. Tab and Shift+Tab move throug
 | Key                  | In the inbox                           | In a review                                                                                |
 | -------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `j` / `k`            | Next, previous review (also `↓` / `↑`) | Next, previous finding                                                                     |
+| `J` / `K`            |                                        | Open the next, previous review                                                             |
+| `q`                  | Show or hide the decision queue        | Show or hide the decision queue                                                            |
+| `x`                  | Delete the review, after asking        |                                                                                            |
 | `Return`             | Open the review                        | Show the code of the selected change or finding. In the diff: the finding's first evidence |
 | `b`                  |                                        | Show the breakdown                                                                         |
 | `d`                  | Open the demo review                   |                                                                                            |
 | `a` / `r` / `i`      |                                        | Accept, reject, investigate the finding                                                    |
 | `u`                  |                                        | Take the judgement back                                                                    |
 | `n`                  |                                        | Write a note                                                                               |
+| `y`                  |                                        | Copy the finding as text (Blood version)                                                   |
+| `⌘C`                 |                                        | Copy the code selected in the diff (Blood version)                                         |
 | `c`                  |                                        | Preview a comment, or close the preview                                                    |
 | `s`                  |                                        | Start an analysis                                                                          |
 | `1` – `4`            |                                        | Summary, Findings, Panel, Activity                                                         |

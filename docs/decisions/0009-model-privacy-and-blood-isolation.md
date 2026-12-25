@@ -1,6 +1,6 @@
 # 9. Code leaves the machine only on request; Blood stays in a laboratory
 
-Status: accepted (2026-12-24). The Blood half is superseded by [ADR 0010](0010-rewrite-in-blood.md).
+Status: accepted (2026-12-24). The Blood half is superseded by [ADR 0012](0012-rewrite-in-blood.md).
 
 ## Decision: model data
 
