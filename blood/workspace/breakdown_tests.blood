@@ -193,6 +193,18 @@ test "files that cannot be broken down say why" {
     }
 }
 
+test "a submodule is named as one" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let change = load([Edit { path: "lib", before: "one\n", after: "two\n" }])?
+        change.snapshot.files[0].old_blob = .None
+        change.snapshot.files[0].new_blob = .None
+        change.snapshot.files[0].additions = 0
+        change.snapshot.files[0].deletions = 0
+        change.snapshot.files[0].hunks = []
+        assert why(Breakdown.new(change), "lib") == "submodule, whose own changes Docket doesn't read"
+    }
+}
+
 test "a long list says how much is missing" {
     provide { std.sys.Host, semantic.Grammars } {
         let functions: Vec<str> = []

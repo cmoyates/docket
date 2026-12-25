@@ -482,6 +482,8 @@ priv fn other(change: repo.LoadedSnapshot, file: domain.ChangedFile, versions: s
     let places: Vec<Leftover> = []
     if file.binary {
         notes.push("binary file")
+    } else if file.is_submodule() {
+        notes.push("submodule, whose own changes Docket doesn't read")
     } else if edited && is_unread(file, versions) {
         notes.push(if is_in_known_language(file) { "could not be read as code" } else { "not a language that Docket breaks down" })
     } else if edited {

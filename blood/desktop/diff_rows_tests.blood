@@ -9,6 +9,11 @@ priv fn numbered(from: u64, to: u64) -> str {
 /// A change of one file from `old` to `new`, as if it had been read from a repository.
 fn change_of(path: str, old: str, new: str) -> repo.LoadedSnapshot
     fails { domain.InvalidRepoPath, domain.InvalidObjectId, domain.InvalidText } {
+    change_of_bytes(path, std.bytes.of_str(old), std.bytes.of_str(new))?
+}
+
+priv fn change_of_bytes(path: str, old: Vec<u8>, new: Vec<u8>) -> repo.LoadedSnapshot
+    fails { domain.InvalidRepoPath, domain.InvalidObjectId, domain.InvalidText } {
     let before = domain.ObjectId.new("a".repeat(40))?
     let after = domain.ObjectId.new("b".repeat(40))?
     let file = domain.ChangedFile {
@@ -24,8 +29,8 @@ fn change_of(path: str, old: str, new: str) -> repo.LoadedSnapshot
         hunks: []
     }
     let sources: Map<str, domain.SourceText> = Map.new()
-    sources.insert("a".repeat(40), domain.SourceText.new(std.bytes.of_str(old)))
-    sources.insert("b".repeat(40), domain.SourceText.new(std.bytes.of_str(new)))
+    sources.insert("a".repeat(40), domain.SourceText.new(old.clone()))
+    sources.insert("b".repeat(40), domain.SourceText.new(new.clone()))
     repo.LoadedSnapshot {
         snapshot: domain.ReviewSnapshot {
             repository: domain.RepositoryRef { identity: domain.ContentDigest.of_bytes("demo"), display_name: domain.Name.new("demo")? }
@@ -109,6 +114,24 @@ test "every line of both sides is in the rows once" {
 test "hidden characters are spelled out in the code" {
     let files = file_diffs(change_of("a.ts", "a\n", "a \u{202e}b\n")?)
     assert files[0].new.line(0) == "a ⟨U+202E⟩b"
+}
+
+test "lines that only look the same are still a change" {
+    // The label that stands for a hidden character, typed out in the other version.
+    let typed = file_diffs(change_of("a.ts", "a \u{202e}b\n", "a ⟨U+202E⟩b\n")?)
+    assert drawn(rows_of(typed, false)) == "F0 1|0 0|1"
+    // Two different bytes that aren't text, which look the same.
+    let bytes = file_diffs(change_of_bytes("a.ts", [97, 255, 10], [97, 254, 10])?)
+    assert bytes[0].old.line(0) == bytes[0].new.line(0)
+    assert drawn(rows_of(bytes, false)) == "F0 1|0 0|1"
+}
+
+test "a submodule says that it is one" {
+    let change = change_of("lib", "", "")?
+    change.snapshot.files[0].old_blob = .None
+    change.snapshot.files[0].new_blob = .None
+    let files = file_diffs(change)
+    assert files[0].notice is .Some(notice) && notice.starts_with("This is a submodule")
 }
 
 test "tabs and wide characters keep their columns" {

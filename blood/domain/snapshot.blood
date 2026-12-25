@@ -69,6 +69,12 @@ pub fn ChangedFile.path(file: ChangedFile, side: Side) -> Option<RepoPath> {
     }
 }
 
+/// Whether the file is another repository inside this one, on either side. It has a path but no blob:
+/// only the commit it stands at is stored here.
+pub fn ChangedFile.is_submodule(file: ChangedFile) -> bool {
+    (file.old_path.is_some() && file.old_blob.is_none()) || (file.new_path.is_some() && file.new_blob.is_none())
+}
+
 pub fn ChangedFile.blob(file: ChangedFile, side: Side) -> Option<ObjectId> {
     match side {
         .Old => file.old_blob.clone()
