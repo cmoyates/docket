@@ -17,6 +17,7 @@ setup:
     bun install --frozen-lockfile
     scripts/bootstrap-tools.sh
     rustup show active-toolchain >/dev/null || rustup toolchain install
+    scripts/vendor-sources.sh
     bun run hooks:install
 
 # Report tool versions; fails if anything required is missing.
@@ -33,6 +34,8 @@ doctor:
       report "cargo-$subcommand" cargo "$subcommand" --version
     done
     report gitleaks gitleaks version
+    report blood blood --version
+    [[ -d blood/store/vendor && -d blood/semantic/vendor ]] || { echo "  C sources       MISSING (run: just setup)"; status=1; }
     [[ -d node_modules ]] || { echo "  node_modules    MISSING (run: just setup)"; status=1; }
     exit "$status"
 
@@ -46,8 +49,8 @@ fmt-check:
     bun run fmt:check
     cargo fmt --all --check
 
-# Lint TypeScript (type-aware oxlint) and Rust (clippy, warnings denied).
-lint: lint-ts lint-rust
+# Lint TypeScript (type-aware oxlint), Rust (clippy, warnings denied) and Blood.
+lint: lint-ts lint-rust lint-blood
 
 lint-ts:
     bun run lint
@@ -55,13 +58,17 @@ lint-ts:
 lint-rust:
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Type-check TypeScript (Effect-aware tsgo) and Rust.
+lint-blood:
+    cd blood && blood lint
+
+# Type-check TypeScript (Effect-aware tsgo), Rust and Blood.
 typecheck:
     bun run typecheck
     cargo check --workspace --all-targets --locked
+    cd blood && blood check
 
-# All test tiers in both languages.
-test: test-ts test-rust
+# All test tiers in every language.
+test: test-ts test-rust test-blood
 
 # Unit tests only: the inner TDD loop.
 test-fast:
@@ -74,6 +81,10 @@ test-ts:
 test-rust:
     cargo nextest run --workspace --locked
     cargo test --workspace --doc --locked
+
+# The Blood version (ADR 0012). Pass a package or `-k TEXT` for part of it.
+test-blood *options:
+    cd blood && blood test {{ options }}
 
 # Property-based tests; raise iterations with DOCKET_PROPERTY_RUNS / PROPTEST_CASES.
 test-property:
@@ -119,6 +130,31 @@ update-contract:
 # Open the native app. Pass its options, e.g. `just dev-desktop --demo`.
 dev-desktop *options:
     cargo run -p docket-desktop-host -- {{ options }}
+
+# Build the Blood version into target/blood/docket.
+build-blood:
+    mkdir -p target/blood
+    cd blood && blood build desktop.main -o ../target/blood/docket --release
+
+# Open the Blood version. Pass its options, e.g. `just dev-blood --demo`.
+dev-blood *options: build-blood
+    target/blood/docket {{ options }}
+
+# Draw every scene of the Blood version to target/blood/ui. No window.
+snapshot-blood: build-blood
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out=target/blood/ui
+    mkdir -p "$out"
+    for scene in inbox breakdown diff analyzing finding panel comment palette; do
+        for theme in light dark; do
+            # `--headless-render` has to come first: Blood UI reads it, not Docket.
+            target/blood/docket --headless-render "$out/$scene-$theme.png" --frames 40 \
+                --theme "$theme" --data-folder "$(mktemp -d)" --scene "$scene" >/dev/null &
+        done
+        wait
+    done
+    echo "$out"
 
 # Draw every scene, and a scripted review of the demo, to images and trees in target/ui. No window.
 snapshot-ui:
