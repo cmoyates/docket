@@ -121,7 +121,16 @@ test "signing in offers the plan's models, and choosing one uses it" {
         app.change_settings(.SignIn { another: true })
         for errand in std.mem.replace(mut app.errands, []) { stage.perform(mut app, mut model, errand) }
         assert app.is_waiting()
+        // A browser that didn't open is no dead end.
+        for _ in 0..2_000 {
+            let _ = stage.listen(mut app, mut model)
+            if panel_of(app).address.is_some() { break }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        app.change_settings(.CopyAddress)
+        assert app.clipboard == .Some("https://example.com") && app.is_waiting()
         app.change_settings(.StopWaiting)
+        assert panel_of(app).address.is_none()
         settle(mut stage, mut app, mut model)
         app.change_settings(.SignOut)
         settle(mut stage, mut app, mut model)
@@ -249,6 +258,10 @@ test "a folder offers its branches, and the likely ones are filled in" {
         let head = opener.head.clone()
         assert app.choose(.ReviewBranch) is .Some(.ReviewChange(change)) && change.head == head && change.repository == repository
         assert app.opener.is_none()
+        // A name can't pretend to be another one.
+        let spoofed = Opener { folder: .Some(repository.clone()), branches: ["a\u{202e}b"], ..Opener.new() }
+        assert spoofed.shown("a\u{202e}b") == "a⟨U+202E⟩b"
+        assert branch_review(repository, "a\u{202e}b", "main") is .Some(change) && change.head == "a\u{202e}b"
         // A folder without a repository says so.
         app.open_opener(mut cmds)
         std.sys.Fs.make_dir_all("$path/empty")?

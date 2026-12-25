@@ -9,6 +9,8 @@ pub enum SettingsMsg {
     /// `another` changes to another ChatGPT account.
     SignIn { another: bool }
     SignOut
+    /// Take the address of the page to sign in on, for a browser that didn't open by itself.
+    CopyAddress
     /// Stop waiting for the browser.
     StopWaiting
     /// Take the API key that is on the clipboard.
@@ -77,6 +79,8 @@ pub struct SettingsPanel {
     account: Option<str>
     /// What Docket is waiting for.
     waiting: Option<str>
+    /// The page to sign in on, while Docket waits for that.
+    address: Option<str>
     /// Whether the helper has answered, so that it may end.
     answered: bool
     problem: Option<str>
@@ -85,15 +89,19 @@ pub struct SettingsPanel {
 fn SettingsPanel.new(company: Option<Company>) -> SettingsPanel {
     SettingsPanel {
         company: company, access: .Unknown, key_source: .None, models: [], typed: "", account: .None, waiting: .None
-        answered: false, problem: .None
+        address: .None, answered: false, problem: .None
     }
 }
 
 /// Takes in what the helper said.
 fn SettingsPanel.hear(mut panel: SettingsPanel, event: AccountEvent) {
     panel.answered = event.kind is .SignedOut | .Models | .Failed
+    panel.address = .None
     match event.kind {
-        .Open => panel.waiting = .Some("Finish signing in in your browser.")
+        .Open => {
+            panel.waiting = .Some("Finish signing in in your browser.")
+            panel.address = .Some(event.text.clone())
+        }
         .SignedIn => {
             panel.access = .Ready
             panel.account = .Some(event.text.clone())
@@ -120,6 +128,7 @@ fn SettingsPanel.hear(mut panel: SettingsPanel, event: AccountEvent) {
 /// Notices that the helper is gone.
 fn SettingsPanel.hear_end(mut panel: SettingsPanel) {
     panel.waiting = .None
+    panel.address = .None
     if panel.answered { return }
     if panel.access == .Unknown { panel.access = .Missing }
     panel.problem = .Some("Docket's program for models stopped without an answer. Is Bun installed?")
@@ -184,8 +193,15 @@ fn App.change_settings(mut app: App, move msg: SettingsMsg) {
             app.errands.push(.SignOut)
             app.stop_using(.ChatGpt)
         }
+        .CopyAddress => {
+            if panel.address is .Some(address) {
+                app.clipboard = .Some(address.clone())
+                panel.waiting = .Some("The address is copied. Open it in your browser.")
+            }
+        }
         .StopWaiting => {
             panel.waiting = .None
+            panel.address = .None
             if panel.access == .Unknown { panel.access = .Missing }
             app.errands.push(.StopHelper)
         }

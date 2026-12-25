@@ -155,6 +155,7 @@ priv fn draw_company(ink: Ink, mut v: ui.View<Msg>, app: App, panel: SettingsPan
     if panel.waiting is .Some(words) {
         v.row("waiting", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             line(mut v, "words", words, ink.body)
+            if panel.address.is_some() { button(ink, mut v, "address", "Copy the address", .Quiet, .Settings(.CopyAddress)) }
             button(ink, mut v, "stop", "Cancel", .Quiet, .Settings(.StopWaiting))
         }
     }

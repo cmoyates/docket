@@ -99,6 +99,8 @@ priv fn run(options: Options) -> u8
             app.settings = move settings
             let stage = Backstage.new(setup, saved)
             stage.apply(mut app, mut model)
+            // The provider decides what the review says about consent.
+            app.follow(mut model)
             // Better now than when the reviewer wants to start.
             let first: Option<Msg> = match options.scene {
                 .Some(.Palette) => .Some(.TogglePalette)
@@ -111,7 +113,10 @@ priv fn run(options: Options) -> u8
             model.close()
             code
         }
-        .Err(error) => show_failure(error.message(), look)
+        .Err(error) => {
+            record(mut journal, [workspace.LogEntry.new(.Error, "app.start-failed").text("error", error.message())])
+            show_failure(error.message(), look)
+        }
     }
 }
 

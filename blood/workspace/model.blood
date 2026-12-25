@@ -198,6 +198,9 @@ priv fn Model.take_download(mut model: Model) -> bool
     true
 }
 
+/// How many problems there have been so far. Unchanged after a command, it says that the command worked.
+pub fn Model.problem_count(model: Model) -> u64 { model.problems }
+
 priv fn Model.report(mut model: Model, error: WorkspaceError) {
     model.problems += 1
     let reference = "P${model.now.value}-${model.problems}"

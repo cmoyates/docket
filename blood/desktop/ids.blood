@@ -21,9 +21,11 @@ fn App.review_key(app: App, name: str) -> str {
 
 fn App.breakdown_id(app: App) -> ui.Id { workspace_id().child(app.review_key("breakdown")) }
 
-fn App.note_id(app: App) -> ui.Id {
-    workspace_id().child("side").child(app.review_key("Findings")).child("content").child("card").child("note").child("field")
+fn App.finding_card_id(app: App) -> ui.Id {
+    workspace_id().child("side").child(app.review_key("Findings")).child("content").child("card")
 }
+
+fn App.note_id(app: App) -> ui.Id { app.finding_card_id().child("note").child("field") }
 
 priv fn floating_id(name: str) -> ui.Id { ui.key("docket").child(name).child("center").child("middle").child("panel") }
 

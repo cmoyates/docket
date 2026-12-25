@@ -7,7 +7,7 @@ const OPENER_HEIGHT: f32 = 580.0
 priv fn draw_branches(ink: Ink, mut v: ui.View<Msg>, opener: Opener) {
     let names = opener.suggestions()
     v.col("branches", ui.Box { gap: 2.0 }) { mut v =>
-        for i in 0..names.len() { choice(ink, mut v, "branch-$i", names[i], "", names[i] == opener.head, .Opener(.PickHead(names[i].clone()))) }
+        for i in 0..names.len() { choice(ink, mut v, "branch-$i", opener.shown(names[i]), "", names[i] == opener.head, .Opener(.PickHead(names[i].clone()))) }
     }
 }
 
@@ -25,7 +25,7 @@ priv fn draw_opener_body(ink: Ink, mut v: ui.View<Msg>, opener: Opener) {
             }
             heading(ink, mut v, "local", "A branch on this computer")
             v.row("repository", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                line(mut v, "folder", opener.folder ?? "No repository chosen", if opener.folder.is_some() { ink.name } else { ink.detail })
+                line(mut v, "folder", opener.shown(opener.folder ?? "No repository chosen"), if opener.folder.is_some() { ink.name } else { ink.detail })
                 button(ink, mut v, "choose", "Choose a folder…", .Plain, .Opener(.ChooseFolder))
             }
             if !opener.branches.is_empty() {

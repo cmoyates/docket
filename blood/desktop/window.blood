@@ -15,11 +15,12 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
                 }
             }
         }
-        // The settings and the opener don't always have the focus, so the keys would reach the screen
-        // behind them.
-        if app.panel.is_none() && app.opener.is_none() { for shortcut in keys { v.key(shortcut.key, shortcut.mods, shortcut.msg.clone()) } }
+        // What is on top doesn't always have the focus, so the keys would reach the screen behind it.
+        if app.panel.is_none() && app.opener.is_none() && app.palette.is_none() {
+            for shortcut in keys { v.key(shortcut.key, shortcut.mods, shortcut.msg.clone()) }
+            if app.place() == .Diff { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyCode) }
+        }
         v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .TogglePalette)
-        v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyCode)
         if app.panel is .Some(panel) { draw_settings(ink, mut v, app, panel) }
         if app.opener is .Some(opener) { draw_opener(ink, mut v, opener) }
         if app.palette is .Some(palette) { draw_palette(ink, mut v, palette, keys) }

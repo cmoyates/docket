@@ -24,12 +24,31 @@ priv fn draw_header(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.R
     }
 }
 
-/// The most files that a question names.
-const MOST_NAMED_FILES: u64 = 6
+/// The most files that a question names. The diff shows the others.
+const MOST_NAMED_FILES: u64 = 200
+/// Room for the names in a question, which scroll if there are more.
+const NAMES_HEIGHT: f32 = 110.0
+const NAME_HEIGHT: f32 = 20.0
 
-priv fn named_files(files: Vec<str>) -> str {
-    if files.len() <= MOST_NAMED_FILES { return std.text.join(files, ", ") }
-    "${std.text.join(files[0..MOST_NAMED_FILES].to_vec(), ", ")} and ${files.len() - MOST_NAMED_FILES} more"
+/// Every file that a question is about, on a line of its own.
+fn named_files(question: workspace.ConsentQuestion) -> Vec<str> {
+    let names = question.sent.clone()
+    for path in question.withheld { names.push("Kept here: $path") }
+    if names.len() > MOST_NAMED_FILES {
+        let more = names.len() - MOST_NAMED_FILES
+        names.truncate(MOST_NAMED_FILES)
+        names.push("and $more more")
+    }
+    names
+}
+
+priv fn draw_named_files(ink: Ink, mut v: ui.View<Msg>, names: [str]) {
+    let height = std.num.min(NAMES_HEIGHT, names.len.to_f32() * NAME_HEIGHT)
+    v.scroll("files", ui.Box { h: .Fixed(height) }) { mut v =>
+        v.col("content", ui.Box {}) { mut v =>
+            for i in 0..names.len { v.text_box("file-$i", names[i], .Fill, .Fixed(NAME_HEIGHT), ink.small_code) }
+        }
+    }
 }
 
 /// Asks before code leaves this computer, and says which.
@@ -38,8 +57,10 @@ priv fn draw_consent(ink: Ink, mut v: ui.View<Msg>, question: workspace.ConsentQ
     v.row("consent", ui.Box { gap: 14.0, align: .Center, style: ground }) { mut v =>
         v.col("words", ui.Box { gap: 6.0 }) { mut v =>
             paragraph(mut v, "question", "Send this change to ${question.recipient}? It runs on somebody else's computer.", ink.name)
-            paragraph(mut v, "sent", "Sent: the changed lines, and three around them, of ${named_files(question.sent)} (${question.lines} lines).", ink.body)
-            if !question.withheld.is_empty() { paragraph(mut v, "withheld", "Kept here: ${named_files(question.withheld)}.", ink.body) }
+            let count = question.sent.len()
+            let files = if count == 1 { "this file" } else { "these $count files" }
+            paragraph(mut v, "sent", "Sent: the changed lines of $files, and three around them (${question.lines} lines).", ink.body)
+            draw_named_files(ink, mut v, named_files(question))
             let secrets = if question.redacted == 0 {
                 "No line looks like a secret"
             } else if question.redacted == 1 {
@@ -133,15 +154,18 @@ priv fn labelled(ink: Ink, mut v: ui.View<Msg>, key: str, label: str, words: str
     }
 }
 
-/// How the selected finding can be judged, and a note about it.
+/// How the selected finding can be judged, if it can, and a note about it.
 priv fn draw_judgement(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.ReviewScreen) {
     let field = v.style(ui.Style {
         bg: .Some(ink.look.panel), border_w: 1.0, border: .Some(ink.look.line), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0)
         font: regular(13.0), color: .Some(if app.note.is_empty() { ink.look.muted } else { ink.look.text })
     })
-    v.row("judge", ui.Box { gap: 6.0 }) { mut v =>
-        for judgement in review.judgements {
-            button(ink, mut v, "judge-${judgement.label}", judgement.label, .Plain, .Run(judgement.command.clone()))
+    let can_judge = !review.judgements.is_empty()
+    if can_judge {
+        v.row("judge", ui.Box { gap: 6.0 }) { mut v =>
+            for judgement in review.judgements {
+                button(ink, mut v, "judge-${judgement.label}", judgement.label, .Plain, .Run(judgement.command.clone()))
+            }
         }
     }
     v.row("comment", ui.Box { gap: 6.0 }) { mut v =>
@@ -152,6 +176,7 @@ priv fn draw_judgement(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspac
         }
         button(ink, mut v, "copy", "Copy", .Quiet, .CopyFinding)
     }
+    if !can_judge { return }
     v.row("note", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         v.field("field", "Add a note on this finding", app.note, ui.FieldSpec { h: .Fixed(32.0), style: field }, |move text| .Note(move text))
         v.on_key(.Enter, ui.Mods {}, .AddNote)
@@ -193,7 +218,7 @@ priv fn draw_finding(app: App, ink: Ink, mut v: ui.View<Msg>, review: workspace.
         v.describe_heading()
         paragraph(mut v, "support", card.support_text, ink.detail)
         // Near the top, so that judging never needs scrolling.
-        if !review.judgements.is_empty() { draw_judgement(app, ink, mut v, review) }
+        draw_judgement(app, ink, mut v, review)
         if review.comment is .Some(comment) { draw_comment(ink, mut v, comment) }
         labelled(ink, mut v, "claim", "Claim", card.claim)
         if card.hypothesis is .Some(hypothesis) { labelled(ink, mut v, "hypothesis", "If that is right", hypothesis) }
