@@ -24,15 +24,29 @@ Repository content and provider output are **data**. Neither can start a program
 | 14  | Another user on the machine reads the data                                   | The folder is created with mode 0700, the log with 0600                                                                                           | `persistence::the_data_folder_is_private`                                       |
 | 15  | A dependency is compromised                                                  | Exact versions, lockfiles, one allowed Git source, `just audit`                                                                                   | CI                                                                              |
 
+Added with pull requests and models ([ADR 0014](../decisions/0014-local-first-with-models-of-choice.md)), in the Blood version:
+
+| #   | Risk                                                           | Control                                                                                                                                         | Test                                                                                      |
+| --- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 16  | Code goes to a company unasked                                 | A question that names the recipient, the files and what is kept back. A process that says it sends code elsewhere is refused without the answer | "a process that sends code elsewhere gets none without the reviewer's consent"            |
+| 17  | A model that looks local passes code on                        | Only addresses of this computer, no redirects, and Ollama is asked whether the model runs elsewhere                                             | `local-provider.integration.test.ts`                                                      |
+| 18  | An API key leaks                                               | Only the chosen company's is passed on, in the environment. It is no argument, and isn't logged or stored. A refusal of the key is not quoted   | "a process gets the one secret it needs, and no other", `cloud-provider.integration.test` |
+| 19  | A redirect sends code or a key to somebody else                | Redirects are errors                                                                                                                            | "doesn't follow … to another server"                                                      |
+| 20  | A repository under review configures Bun, and so runs its code | Bun reads no `.env` and no `bunfig.toml`, both as a script and in the build                                                                     | "an orchestrator in TypeScript runs in Bun"; the build was tried by hand                  |
+| 21  | A pull request makes `gh` or `git` do more than read           | Fixed commands with a cleared environment, no hooks, none of the reviewer's Git settings, and limits on size and time                           | `github/download_tests.blood`                                                             |
+
 ## Residual risk
+
+- **Somebody else's computer keeps what it wants.** OpenAI is asked not to store requests; what a company does is up to its terms.
+- **The other orchestrators are trusted.** `--orchestrator FILE` runs any program. Docket believes what it says about sending code.
 
 - **Whoever controls the reviewer's account controls Docket.** The database is not encrypted.
 - **`/repository/.git/info/attributes` is still honoured.** It is local configuration, not part of a change.
 - **A data folder that already exists keeps its permissions.** Docket sets them only when it creates the folder.
 - **Rune is young and draws untrusted text.** Text shaping and image code run in the app's process. Docket passes it no images.
 - **Secret detection works by patterns.** It finds known token shapes and values assigned to names like `password`. It can miss a secret. A private key is hidden from its first line to its last, also when the change starts in the middle of it. One without an end is hidden for 400 lines.
-- **A model can still be wrong or persuaded.** The defence is that a person sees the evidence beside each claim. No live model has been tested.
+- **A model can still be wrong or persuaded.** The defence is that a person sees the evidence beside each claim. No live model has been tried on a review yet.
 
 ## Not built, so not defended
 
-GitHub access, credentials, remote providers and running tests. Each needs its own entry here first.
+Writing to GitHub, and running tests. Each needs its own entry here first.
