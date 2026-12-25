@@ -20,16 +20,16 @@ pub enum ProviderSource {
     /// The written review, whatever the change is.
     Demo(Mock)
     Checks
-    /// The orchestrator, in its own process. It only has the local mock: a greeting that says
-    /// otherwise ends the run.
+    /// The orchestrator, in its own process. A greeting that says it sends code elsewhere ends the
+    /// run, unless [[Provider.sends_code_to]] said so before.
     Orchestrator(SidecarCommand)
 }
 
 @derive(Eq, Show)
 pub struct Provider {
     pub source: ProviderSource
-    /// Whether the change leaves this machine when this provider analyses it.
-    pub sends_code_elsewhere: bool
+    /// Who gets to see the change outside this machine when this provider analyses it.
+    pub sends_code_to: Option<str>
 }
 
 /// One analysis in progress, or one that is being cleaned up. [[Session.close]] ends it.
@@ -71,7 +71,7 @@ pub fn Provider.start(provider: Provider, change: repo.LoadedSnapshot, review_id
         .Demo(mock) => session.replay(mock, change)
         .Checks => session.checks_due = true
         .Orchestrator(command) => {
-            match move (try Sidecar.start(command, change, review_id, run_id, now)) {
+            match move (try Sidecar.start(command, provider.sends_code_to.is_some(), change, review_id, run_id, now)) {
                 .Ok(sidecar) => session.sidecars.push_linear(move sidecar)
                 .Err(_) => session.events.push(.Closed(.Unavailable))
             }

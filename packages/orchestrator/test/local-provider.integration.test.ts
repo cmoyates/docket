@@ -173,6 +173,25 @@ describe("the local model", () => {
     }),
   );
 
+  it.live("asks a model in the cloud once that was agreed to, and reads JSON in a fence", () =>
+    Effect.gen(function* () {
+      const answer = `Here it is:\n\`\`\`json\n${JSON.stringify({ findings: [finding] })}\n\`\`\``;
+      const { address, asked } = yield* modelServer(answer);
+      const events = yield* runAnalysis(request).pipe(
+        Stream.mapEffect((event) => decodeProviderEvent(event)),
+        Stream.runCollect,
+        Effect.provide(
+          layerLocalProvider({ server: address, model: "big:cloud", mayRunInCloud: true }),
+        ),
+      );
+      assert.include(
+        Array.from(events, ({ kind }) => kind),
+        "finding.proposed",
+      );
+      assert.lengthOf(chats(asked), 1);
+    }),
+  );
+
   it.live("asks about the same code once, also for another review and without the server", () =>
     Effect.gen(function* () {
       const cache = yield* openAnswerCache(":memory:");

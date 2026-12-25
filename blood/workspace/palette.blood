@@ -192,6 +192,13 @@ priv fn inbox_items(inbox: InboxScreen) -> Vec<PaletteItem> {
 priv fn review_items(review: ReviewScreen) -> Vec<PaletteItem> {
     let found: Vec<PaletteItem> = []
     for action in review.actions { found.push(run("Review", action.label, .None, action.command)) }
+    if review.consent is .Some(question) {
+        found.push(run("Review", "Send the code and analyze", .Some(question.recipient.clone()), .AllowSending))
+        found.push(run("Review", "Don't send the code", .None, .KeepHere))
+    }
+    if review.sends_code_to is .Some(recipient) {
+        found.push(run("Review", "Stop sending this repository's code", .Some(recipient.clone()), .ForgetConsent))
+    }
     if review.pull_request.is_some() { found.push(run("Review", "Check GitHub for changes", .None, .CheckForUpdates)) }
     if review.downloading is .Some(label) { found.push(run("Review", "Stop the download", .Some(label.clone()), .StopDownload)) }
     found.push(run("Review", "Back to all reviews", .None, .CloseReview))

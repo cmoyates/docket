@@ -29,10 +29,10 @@ const write = (message: unknown) =>
 
 const main = Effect.gen(function* () {
   const [mode = "none", server, model, cachePath] = process.argv.slice(2);
-  if (mode === "local" && server !== undefined && model !== undefined) {
+  if ((mode === "local" || mode === "cloud") && server !== undefined && model !== undefined) {
     const cache = cachePath === undefined ? noCache : yield* openAnswerCache(cachePath);
     return yield* runSession(lines, write).pipe(
-      Effect.provide(layerLocalProvider({ cache, server, model })),
+      Effect.provide(layerLocalProvider({ cache, server, model, mayRunInCloud: mode === "cloud" })),
     );
   }
   // The fault to act out, for tests of Docket's side.

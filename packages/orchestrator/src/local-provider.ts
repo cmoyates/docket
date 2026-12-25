@@ -25,6 +25,11 @@ export interface LocalModel {
   /** A server with the OpenAI chat interface: Ollama, LM Studio or llama.cpp. */
   readonly server: string;
   readonly model: string;
+  /**
+   * Whether the reviewer agreed that this model runs in the server's cloud. Docket asks before it
+   * starts this process (`workspace/consent.blood`), and hears of it again in the greeting.
+   */
+  readonly mayRunInCloud?: boolean;
   /** Where answers are remembered. Without it, every question is asked. */
   readonly cache?: AnswerCache;
 }
@@ -118,7 +123,7 @@ const refuseCloudModel = Effect.fn("LocalProvider.refuseCloudModel")(function* (
   model: string,
 ) {
   const cloud = rejected(
-    "That model runs in Ollama's cloud and not on this computer. Docket didn't send it anything.",
+    "That model runs in Ollama's cloud and not on this computer. Docket didn't send it anything. Start Docket with the model's own name, which ends in cloud, to be asked first.",
   );
   if (/[:-]cloud$/iu.test(model)) {
     return yield* cloud;
@@ -316,13 +321,24 @@ const answerTo = Effect.fn("LocalProvider.answerTo")(function* (server: URL, que
 
 /** The findings in an answer, or nothing if it can't be read. */
 const findingsIn = (answer: string) =>
-  Schema.decodeEffect(Schema.fromJsonString(ModelAnswer))(answer).pipe(
+  // Models in the cloud are not held to the form, and some put a fence around the JSON.
+  Schema.decodeEffect(Schema.fromJsonString(ModelAnswer))(
+    answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1),
+  ).pipe(
     Effect.map(({ findings }) => findings),
     Effect.catchTag("SchemaError", () => Effect.undefined),
   );
 
-/** Reviews a change with a model that runs on this computer. It connects to nothing else. */
-export const layerLocalProvider = ({ cache = noCache, model, server }: LocalModel) => {
+/**
+ * Reviews a change with a model behind a server on this computer. It connects to nothing else, and
+ * a model that the server only passes questions on to is refused unless that was agreed to.
+ */
+export const layerLocalProvider = ({
+  cache = noCache,
+  mayRunInCloud = false,
+  model,
+  server,
+}: LocalModel) => {
   const analyze = (request: AnalyzeRequest) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -334,7 +350,9 @@ export const layerLocalProvider = ({ cache = noCache, model, server }: LocalMode
         }
         // Asked once, and only if there is something to send: a review that is all remembered
         // needs no server.
-        const mayAsk = yield* Effect.cached(refuseCloudModel(url, model));
+        const mayAsk = yield* Effect.cached(
+          mayRunInCloud ? Effect.void : refuseCloudModel(url, model),
+        );
         const parts = partsOf(request.files);
         const total = parts.length;
         if (total === 0) {
@@ -412,8 +430,12 @@ export const layerLocalProvider = ({ cache = noCache, model, server }: LocalMode
       }),
     );
   return Layer.succeed(AnalysisProvider, {
-    identity: { name: "Local model", version: model.slice(0, 100), promptVersion: "local-1" },
-    sendsCodeElsewhere: false,
+    identity: {
+      name: mayRunInCloud ? "Cloud model" : "Local model",
+      version: model.slice(0, 100),
+      promptVersion: "local-1",
+    },
+    sendsCodeElsewhere: mayRunInCloud,
     analyze,
   });
 };

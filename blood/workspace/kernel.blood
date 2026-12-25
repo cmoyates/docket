@@ -40,7 +40,7 @@ pub fn WorkspaceError.message(problem: WorkspaceError) -> str {
         .DownloadedRepository => "the downloaded repository could not be deleted"
         .Demo => "the demo repository could not be built"
         .Transition(error) => "a review that is ${error.from_status.as_str()} can't take the step ${error.event.name()}"
-        .ConsentNeeded => "this provider would send code to another machine, and Docket can't ask you yet"
+        .ConsentNeeded => "this model runs elsewhere, and you haven't agreed to send it this repository's code"
         .NothingOpen => "no review is open"
         .SourceMissing => "the source of this review is no longer available"
         .UnknownFinding => "the finding is not in this review"
@@ -238,6 +238,7 @@ fn Workspace.review_change(mut ws: Workspace, new: NewReview, now: domain.UnixMi
         decisions: []
         audit: [audit]
         pull_request: .None
+        may_send: false
     })
 }
 
@@ -246,6 +247,7 @@ priv fn Workspace.put(mut ws: Workspace, move review: OpenReview) needs { semant
     ws.open.clear()
     ws.open.push(move review)
     ws.recall_pull_request()
+    ws.recall_consent()
     ws.start_reading()
 }
 
@@ -294,6 +296,7 @@ fn Workspace.open_review(mut ws: Workspace, id: domain.ReviewId, now: domain.Uni
         decisions: found.decisions.clone()
         audit: found.audit.clone()
         pull_request: .None
+        may_send: false
     })
     ws.recover_interrupted_run(now)?
     if repository is .Ok(readable) { ws.notice_moved_head(readable, now)? }
@@ -409,8 +412,8 @@ fn Workspace.load_new_version(mut ws: Workspace, now: domain.UnixMillis)
 fn Workspace.start_analysis(mut ws: Workspace, now: domain.UnixMillis)
     needs { store.Sqlite, std.sys.Process, std.sys.Env }
     fails { WorkspaceError } {
-    if ws.provider.sends_code_elsewhere { fail .ConsentNeeded }
     if ws.open.is_empty() { fail .NothingOpen }
+    if ws.needs_consent() { fail .ConsentNeeded }
     let status = step(ws.open[0].review.status, .AnalysisStarted)?
     if !ws.open[0].has_sources { fail .SourceMissing }
     let review_id = ws.open[0].review.id.clone()

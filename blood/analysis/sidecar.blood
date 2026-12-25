@@ -31,6 +31,8 @@ linear struct Sidecar {
     /// When the process has to have greeted, or left if it is over.
     deadline: i64
     exit_limit: i64
+    /// Whether the reviewer agreed that this process sends code elsewhere.
+    may_send: bool
     /// Sent once the greeting has been checked.
     request: Vec<u8>
     outgoing: Vec<u8>
@@ -38,7 +40,7 @@ linear struct Sidecar {
 }
 
 /// Starts the process. Nothing of the change is sent yet.
-fn Sidecar.start(command: SidecarCommand, change: repo.LoadedSnapshot, review_id: domain.ReviewId, run_id: domain.RunId, now: domain.UnixMillis) -> Sidecar
+fn Sidecar.start(command: SidecarCommand, may_send: bool, change: repo.LoadedSnapshot, review_id: domain.ReviewId, run_id: domain.RunId, now: domain.UnixMillis) -> Sidecar
     needs { std.sys.Process, std.sys.Env }
     fails { std.sys.IoError } {
     let request: domain.HostMessage = .Analyze {
@@ -65,6 +67,7 @@ fn Sidecar.start(command: SidecarCommand, change: repo.LoadedSnapshot, review_id
         state: .Greeting
         deadline: now.value + command.greeting_limit
         exit_limit: command.exit_limit
+        may_send: may_send
         request: std.bytes.of_str("${std.json.encode(request)}\n")
         outgoing: []
         incoming: []
@@ -85,11 +88,10 @@ priv fn Sidecar.flush(mut sidecar: Sidecar) {
 }
 
 /// Checks the first line. The text of a refused greeting is not kept.
-priv fn greeting_problem(line: [u8]) -> Option<domain.FailureCategory> {
+priv fn greeting_problem(line: [u8], may_send: bool) -> Option<domain.FailureCategory> {
     let .Ok(greeting) = try std.json.decode_bytes<domain.Greeting>(line) else { return .Some(.Protocol) }
     if !domain.PROTOCOL_VERSION.accepts(greeting.protocol_version) { return .Some(.Protocol) }
-    // There is no way yet to ask the reviewer for consent.
-    if greeting.sends_code_elsewhere { return .Some(.Rejected) }
+    if greeting.sends_code_elsewhere && !may_send { return .Some(.Rejected) }
     .None
 }
 
@@ -130,7 +132,7 @@ fn Sidecar.reap(move sidecar: Sidecar) needs { std.sys.Process } {
 priv fn Sidecar.take_line(mut sidecar: Sidecar, move line: Vec<u8>, now: domain.UnixMillis) -> Option<SessionEvent>
     needs { std.sys.Process } {
     if sidecar.state == .Running { return .Some(.Message(move line)) }
-    if greeting_problem(line) is .Some(category) {
+    if greeting_problem(line, sidecar.may_send) is .Some(category) {
         sidecar.end(now)
         return .Some(.Closed(category))
     }

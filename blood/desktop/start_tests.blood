@@ -85,6 +85,14 @@ test "a model on this computer is handed to the orchestrator" {
     assert orchestrator_command("x.ts", elsewhere.model, "/data").arguments == ["x.ts", "local", "http://127.0.0.1:1234", "small", "/data/answers.sqlite"]
 }
 
+test "a model in the cloud is handed over as one" {
+    let options = parse(["--orchestrator", "x", "--model", "Big:Cloud"])?
+    assert orchestrator_command("x", options.model, "/data").arguments[0] == "cloud"
+    assert provider_for(options).sends_code_to == .Some("Big:Cloud, through Ollama's cloud")
+    let local = parse(["--orchestrator", "x", "--model", "cloudy"])?
+    assert provider_for(local).sends_code_to.is_none()
+}
+
 test "the log is private, and a full one is set aside" {
     provide { std.sys.Host } {
         let folder = std.test.TempDir.with_prefix("docket")?
@@ -114,7 +122,7 @@ test "a report leaves out what it doesn't know, and creates nothing" {
         let journal = Journal.open(data)?
         let entry = workspace.LogEntry.new(.Info, "run.end").number("findings", 3).text("path", "src/secret.ts")
         journal.write([move entry], domain.UnixMillis { value: 7 })?
-        let provider = analysis.Provider { source: .Demo(analysis.Mock { behavior: .Normal, pace: 0 }), sends_code_elsewhere: false }
+        let provider = analysis.Provider { source: .Demo(analysis.Mock { behavior: .Normal, pace: 0 }), sends_code_to: .None }
         let model = workspace.Model.open(data, provider, domain.UnixMillis { value: 0 })?
         model.dispatch(.OpenDemo)
         model.close()

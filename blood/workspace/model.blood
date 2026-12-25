@@ -41,7 +41,13 @@ pub enum Command {
     GoToEvidence(domain.EvidenceId)
     /// Show a changed file, by its position in the list.
     GoToFile(u64)
+    /// Start the analysis, or first ask whether the code may leave this computer.
     StartAnalysis
+    /// Agree to what was asked, for this repository and this model, and start.
+    AllowSending
+    KeepHere
+    /// Take the agreement back.
+    ForgetConsent
     CancelAnalysis
     /// Judge the selected finding.
     Decide(domain.Disposition)
@@ -105,6 +111,8 @@ pub linear struct Model {
     notice: Option<Notice>
     /// The review that the reviewer was asked about.
     deleting: Option<domain.ReviewId>
+    /// What the reviewer was asked before code leaves this computer.
+    consent: Option<ConsentQuestion>
     priv problems: u64
     now: domain.UnixMillis
 }
@@ -126,6 +134,7 @@ pub fn Model.open(folder: str, provider: analysis.Provider, now: domain.UnixMill
         comment_open: false
         notice: .None
         deleting: .None
+        consent: .None
         problems: 0
         now: now
     }
@@ -238,6 +247,7 @@ priv fn Model.open_neighbour(mut model: Model, forward: bool)
 priv fn Model.enter_review(mut model: Model) {
     model.remember_open()
     model.deleting = .None
+    model.consent = .None
     model.view = .Breakdown
     model.selected_item = .None
     model.tab = .Findings
@@ -461,7 +471,26 @@ priv fn Model.carry_out(mut model: Model, command: Command)
             model.view = .Diff
         }
         .GoToFile(position) => model.go_to_file(position)
-        .StartAnalysis => model.workspace.start_analysis(now)?
+        .StartAnalysis => {
+            if model.workspace.is_open() && model.workspace.needs_consent() && !model.workspace.is_analyzing() {
+                model.consent = model.workspace.consent_question()
+            } else {
+                model.workspace.start_analysis(now)?
+            }
+        }
+        .AllowSending => {
+            let asked: Option<ConsentQuestion> = std.mem.replace(mut model.consent, .None)
+            if asked is .Some(question) {
+                model.workspace.give_consent(question.recipient, now)?
+                model.workspace.start_analysis(now)?
+            }
+        }
+        .KeepHere => model.consent = .None
+        .ForgetConsent => {
+            model.workspace.cancel_analysis(now)?
+            model.workspace.withdraw_consent()?
+            model.keep_selection_valid()
+        }
         .CancelAnalysis => {
             model.workspace.cancel_analysis(now)?
             model.keep_selection_valid()

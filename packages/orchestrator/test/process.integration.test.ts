@@ -80,6 +80,20 @@ describe("the orchestrator process", () => {
     assert.strictEqual(await exitCode(orchestrator.exit), 0);
   });
 
+  it("says in its greeting whether code would go elsewhere", async () => {
+    for (const [mode, elsewhere] of [
+      ["local", false],
+      ["cloud", true],
+    ] as const) {
+      const orchestrator = start(mode, { more: ["http://127.0.0.1:1", "big:cloud"] });
+      // One process at a time is enough.
+      // oxlint-disable-next-line no-await-in-loop
+      const greeting = await Effect.runPromise(decodeGreeting(await orchestrator.next()));
+      assert.strictEqual(greeting.sendsCodeElsewhere, elsewhere);
+      orchestrator.close();
+    }
+  });
+
   it("sends nothing to a proxy that a .env file names", async () => {
     const asked: string[] = [];
     const proxy = createServer((incoming, response) => {

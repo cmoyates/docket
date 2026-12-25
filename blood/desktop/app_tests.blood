@@ -2,7 +2,7 @@
 namespace desktop
 
 priv fn opened(folder: str) -> workspace.Model needs { store.Sqlite, std.sys.Fs, std.sys.Process } fails { workspace.WorkspaceError } {
-    let provider = analysis.Provider { source: .Demo(analysis.Mock { behavior: .Normal, pace: 100 }), sends_code_elsewhere: false }
+    let provider = analysis.Provider { source: .Demo(analysis.Mock { behavior: .Normal, pace: 100 }), sends_code_to: .None }
     workspace.Model.open(folder, provider, domain.UnixMillis { value: 0 })?
 }
 

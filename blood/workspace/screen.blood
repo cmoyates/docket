@@ -54,6 +54,10 @@ pub struct ReviewScreen {
     pub finding: Option<FindingCard>
     pub panel: PanelView
     pub summary: Vec<str>
+    /// What to ask before the analysis can start.
+    pub consent: Option<ConsentQuestion>
+    /// Who gets this repository's code, if the reviewer agreed to that.
+    pub sends_code_to: Option<str>
     /// What GitHub says about it, if it is a pull request from there.
     pub pull_request: Option<PullRequestView>
     /// The pull request that is on its way from GitHub.
@@ -359,6 +363,8 @@ priv fn Model.review_screen(model: Model, open: OpenReview) -> ReviewScreen {
         finding: move card
         panel: model.panel(open)
         summary: summary_of(open)
+        consent: model.consent.clone()
+        sends_code_to: if open.may_send { model.workspace.recipient() } else { .None }
         pull_request: if open.pull_request is .Some(pull_request) { .Some(pull_request_view(pull_request, model.now)) } else { .None }
         downloading: model.downloading()
         activity: move activity

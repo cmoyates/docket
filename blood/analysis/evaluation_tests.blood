@@ -20,7 +20,7 @@ priv fn tree(files: Map<str, Vec<str>>) -> Vec<fixtures.TreeFile> {
     entries
 }
 
-priv fn checks() -> Provider { Provider { source: .Checks, sends_code_elsewhere: false } }
+priv fn checks() -> Provider { Provider { source: .Checks, sends_code_to: .None } }
 
 priv fn is_expected(finding: domain.Finding, expected: Expected, outcome: Outcome) -> bool {
     if finding.category != expected.category { return false }

@@ -15,7 +15,7 @@ pub struct Options {
     pub mock: analysis.MockBehavior
     /// The orchestrator to use instead of the built-in mock provider.
     pub orchestrator: Option<str>
-    /// The model on this computer that the orchestrator asks, instead of replaying the demo's review.
+    /// The model that the orchestrator asks, instead of replaying the demo's review.
     pub model: Option<LocalModel>
     /// Print a report about this installation instead of opening a window.
     pub diagnostics: bool
@@ -23,9 +23,21 @@ pub struct Options {
     pub scene: Option<Scene>
 }
 
-/// A model that a server on this computer runs. The orchestrator refuses any other server.
+/// A model behind a server on this computer. The orchestrator refuses any other server.
 @derive(Eq, Show)
 pub struct LocalModel { pub name: str, pub server: str }
+
+/// Whether the server only passes questions on: Ollama says so in the names of such models. One
+/// that is called otherwise is refused by the orchestrator.
+fn LocalModel.is_in_cloud(model: LocalModel) -> bool {
+    let name = model.name.lower()
+    name.ends_with(":cloud") || name.ends_with("-cloud")
+}
+
+/// Who sees the code that this model is asked about.
+fn LocalModel.recipient(model: LocalModel) -> Option<str> {
+    if model.is_in_cloud() { .Some("${model.name}, through Ollama's cloud") } else { .None }
+}
 
 /// Where Ollama listens.
 const MODEL_SERVER: str = "http://127.0.0.1:11434"
@@ -58,7 +70,8 @@ const USAGE: str = """
       --orchestrator FILE    run analyses in this program instead: packages/orchestrator/src/main.ts
                              (needs bun), or the output of `just build-orchestrator`
         --model NAME           review with this model, which runs on this computer in Ollama,
-                               LM Studio or llama.cpp
+                               LM Studio or llama.cpp. One in Ollama's cloud, such as
+                               kimi-k2.5:cloud, gets code only after you agreed
         --model-server URL     where that listens (default: http://127.0.0.1:11434, Ollama's)
     """
 
@@ -174,7 +187,8 @@ fn orchestrator_command(file: str, model: Option<LocalModel>, data_folder: str) 
     let script = file.ends_with(".ts")
     let arguments: Vec<str> = if script { [file.clone()] } else { [] }
     if model is .Some(local) {
-        for argument in ["local", local.server, local.name, store.answers_path(data_folder)] { arguments.push(argument.clone()) }
+        let mode = if local.is_in_cloud() { "cloud" } else { "local" }
+        for argument in [mode, local.server, local.name, store.answers_path(data_folder)] { arguments.push(argument.clone()) }
     }
     analysis.SidecarCommand {
         program: if script { "bun" } else { file.clone() }

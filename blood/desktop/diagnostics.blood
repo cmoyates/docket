@@ -28,7 +28,7 @@ pub fn diagnostics(folder: str) -> str needs { store.Sqlite, std.sys.Fs, std.sys
 priv fn database_state(folder: str) -> str needs { store.Sqlite, std.sys.Fs, std.sys.Process } {
     // Opening would create a folder that isn't there.
     if !(std.sys.Fs.exists("$folder/reviews.sqlite") ?? false) { return "{\"state\": \"none yet\"}" }
-    let provider = analysis.Provider { source: .Local(analysis.Mock { behavior: .Normal, pace: 0 }), sends_code_elsewhere: false }
+    let provider = analysis.Provider { source: .Local(analysis.Mock { behavior: .Normal, pace: 0 }), sends_code_to: .None }
     match move (try workspace.Model.open(folder, provider, domain.UnixMillis { value: 0 })) {
         .Err(error) => "{\"state\": ${std.json.encode(error.message())}}"
         .Ok(model) => {

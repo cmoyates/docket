@@ -11,7 +11,7 @@ priv fn orchestrator(program: str, arguments: [str]) -> Provider {
             greeting_limit: 1_500
             exit_limit: 200
         })
-        sends_code_elsewhere: false
+        sends_code_to: .None
     }
 }
 
@@ -125,5 +125,18 @@ test "the real orchestrator reviews the demo" {
         let outcome = run_to_the_end(provider, demo_change(fixtures.auth_regression.HEAD_BRANCH)?, "run_1")?
         assert outcome.violation == .None
         assert outcome.findings.len() == 4 && outcome.ending is .Some(.Completed(_))
+    }
+}
+
+test "a process that sends code elsewhere gets none without the reviewer's consent" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let greeting = GREETING.replace("false", "true")
+        // It repeats what it is sent.
+        let script = "printf '%s\\n' '$greeting'; head -c 17; echo"
+        let refused = orchestrator("sh", ["-c", script.clone()])
+        assert drain(refused)? == [SessionEvent.Closed(.Rejected)]
+        let allowed = orchestrator("sh", ["-c", script])
+        allowed.sends_code_to = .Some("somebody")
+        assert drain(allowed)?[0] == SessionEvent.Message(std.bytes.of_str("{\"type\":\"analyze\""))
     }
 }
