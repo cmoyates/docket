@@ -11,8 +11,8 @@ pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
     let header = row()
         .key("inbox/header")
         .w_full()
-        .h(56.0)
-        .px(20.0)
+        .h(72.0)
+        .px(28.0)
         .items_center()
         .fill(kit.c.layer_01)
         .child(heading("Reviews", kit).grow(1.0))
@@ -39,8 +39,8 @@ pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
                 ),
                 kit,
             )
-            .px(20.0)
-            .py(8.0),
+            .px(28.0)
+            .py(12.0),
         );
     }
     let content = if inbox.reviews.is_empty() {
@@ -57,8 +57,9 @@ pub(crate) fn view(inbox: &InboxScreen, kit: &Kit) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .padding(12.0)
-            .gap(4.0)
+            .px(28.0)
+            .py(20.0)
+            .gap(8.0)
             .children(inbox.reviews.iter().map(|review| review_row(review, kit)))
             .scroll(ScrollSpec::default())
     };
@@ -76,9 +77,9 @@ fn confirm_delete(title: &str, kit: &Kit) -> El {
         .role("alert")
         .label(question.clone())
         .w_full()
-        .px(20.0)
-        .py(10.0)
-        .gap(8.0)
+        .px(28.0)
+        .py(14.0)
+        .gap(12.0)
         .items_center()
         .fill(kit.c.warning.bg)
         .child(prose(question, kit).grow(1.0).min_w(0.0))
@@ -110,9 +111,9 @@ fn review_row(review: &InboxRow, kit: &Kit) -> El {
         .checked(review.selected)
         .focusable(true)
         .w_full()
-        .px(12.0)
-        .py(10.0)
-        .gap(12.0)
+        .px(18.0)
+        .py(14.0)
+        .gap(18.0)
         .items_center()
         .radius(8.0)
         .fill(if review.selected {
@@ -128,7 +129,7 @@ fn review_row(review: &InboxRow, kit: &Kit) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(4.0)
                 .child(
                     text(review.title.clone())
                         .font(kit.ty.ui_medium)

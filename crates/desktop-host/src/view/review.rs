@@ -25,8 +25,8 @@ pub(crate) fn view(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
                 .role("status")
                 .label(warning.clone())
                 .w_full()
-                .px(16.0)
-                .py(6.0)
+                .px(24.0)
+                .py(10.0)
                 .fill(kit.c.warning.bg)
                 .child(
                     text(warning.clone())
@@ -66,7 +66,7 @@ fn views(review: &ReviewScreen, kit: &Kit) -> El {
         .key("views")
         .role("tablist")
         .label("View")
-        .gap(4.0)
+        .gap(8.0)
         .children(
             [
                 ("Breakdown", ReviewView::Breakdown, Command::ShowBreakdown),
@@ -88,9 +88,9 @@ fn header(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
     let mut bar = row()
         .key("review/header")
         .w_full()
-        .h(60.0)
-        .px(16.0)
-        .gap(10.0)
+        .h(76.0)
+        .px(24.0)
+        .gap(14.0)
         .items_center()
         .fill(kit.c.layer_01)
         .child(command_button(
@@ -104,7 +104,7 @@ fn header(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(4.0)
                 .child(
                     text(review.title.clone())
                         .key("review/title")
@@ -173,15 +173,15 @@ fn files(files: &[FileRow], kit: &Kit) -> El {
         .key("files")
         .role("listbox")
         .label("Changed files")
-        .w(270.0)
+        .w(280.0)
         .h_full()
-        .padding(8.0)
-        .gap(2.0)
+        .padding(12.0)
+        .gap(4.0)
         .fill(kit.c.layer_01)
         .child(
             detail(format!("Changed files ({})", files.len()), kit)
-                .px(8.0)
-                .py(4.0),
+                .px(12.0)
+                .py(8.0),
         )
         .children(
             files
@@ -211,8 +211,8 @@ fn file_row(position: usize, file: &FileRow, kit: &Kit) -> El {
         .checked(file.selected)
         .focusable(true)
         .w_full()
-        .px(8.0)
-        .py(6.0)
+        .px(12.0)
+        .py(10.0)
         .gap(1.0)
         .radius(6.0)
         .fill(if file.selected {
@@ -225,7 +225,7 @@ fn file_row(position: usize, file: &FileRow, kit: &Kit) -> El {
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(10.0)
                 .items_center()
                 .child(
                     text(name)
@@ -245,8 +245,8 @@ fn tab(key: String, label: &'static str, selected: bool, command: Command, kit: 
         .label(label)
         .checked(selected)
         .focusable(true)
-        .px(10.0)
-        .py(5.0)
+        .px(14.0)
+        .py(7.0)
         .radius(6.0)
         .fill(if selected {
             kit.c.layer_03
@@ -264,9 +264,9 @@ fn side_panel(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
         .role("tablist")
         .label("Review")
         .w_full()
-        .px(8.0)
-        .py(6.0)
-        .gap(4.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
         .children(ReviewTab::ALL.into_iter().map(|tab| {
             let label = tab.label();
             let selected = tab == review.tab;
@@ -286,7 +286,7 @@ fn side_panel(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
     };
     col()
         .key("side")
-        .w(430.0)
+        .w(470.0)
         .h_full()
         .fill(kit.c.layer_01)
         .child(tabs)
@@ -298,9 +298,9 @@ fn side_panel(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .px(12.0)
-                .py(8.0)
-                .gap(12.0)
+                .px(18.0)
+                .py(12.0)
+                .gap(18.0)
                 .child(content)
                 .scroll(ScrollSpec::default()),
         )
@@ -309,7 +309,7 @@ fn side_panel(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
 fn summary(review: &ReviewScreen, kit: &Kit) -> El {
     col()
         .w_full()
-        .gap(8.0)
+        .gap(12.0)
         .child(heading("Facts about this change", kit))
         .children(review.summary.iter().map(|line| prose(line.clone(), kit)))
 }
@@ -317,7 +317,7 @@ fn summary(review: &ReviewScreen, kit: &Kit) -> El {
 fn activity(review: &ReviewScreen, kit: &Kit) -> El {
     col()
         .w_full()
-        .gap(6.0)
+        .gap(10.0)
         .child(heading("What happened, newest first", kit))
         .children(review.activity.iter().map(|entry| {
             col()
@@ -328,7 +328,7 @@ fn activity(review: &ReviewScreen, kit: &Kit) -> El {
 }
 
 fn findings(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
-    let mut list = col().w_full().gap(12.0);
+    let mut list = col().w_full().gap(18.0);
     if review.findings.is_empty() {
         let explanation = if review.progress.is_some() {
             "The analysis is running. Findings appear as they come in."
@@ -343,7 +343,7 @@ fn findings(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
             .role("listbox")
             .label("Findings")
             .w_full()
-            .gap(4.0)
+            .gap(8.0)
             .children(
                 review
                     .findings
@@ -361,7 +361,7 @@ fn labelled(label: &str, words: &str, kit: &Kit) -> El {
     col()
         .key(format!("finding-card/{label}"))
         .w_full()
-        .gap(2.0)
+        .gap(4.0)
         .child(detail(label, kit))
         .child(prose(words, kit))
 }
@@ -372,8 +372,8 @@ fn finding_card(state: &HostState, review: &ReviewScreen, card: &FindingCard, ki
         .role("group")
         .label(card.row.title.clone())
         .w_full()
-        .padding(12.0)
-        .gap(10.0)
+        .padding(18.0)
+        .gap(14.0)
         .radius(8.0)
         .fill(kit.c.bg_base)
         .border(1.0, kit.c.border_base)
@@ -405,8 +405,8 @@ fn finding_card(state: &HostState, review: &ReviewScreen, card: &FindingCard, ki
                 .role("group")
                 .label("Comment preview")
                 .w_full()
-                .padding(10.0)
-                .gap(6.0)
+                .padding(14.0)
+                .gap(10.0)
                 .radius(6.0)
                 .fill(kit.c.layer_01)
                 .border(1.0, kit.c.border_base)
@@ -464,7 +464,7 @@ fn judgement(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
     };
     col()
         .w_full()
-        .gap(8.0)
+        .gap(12.0)
         .child(
             row()
                 .w_full()
@@ -490,7 +490,7 @@ fn judgement(state: &HostState, review: &ReviewScreen, kit: &Kit) -> El {
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(10.0)
                 .items_center()
                 .child(
                     col().grow(1.0).min_w(0.0).child(
@@ -520,8 +520,8 @@ fn evidence_card(evidence: &EvidenceCard, kit: &Kit) -> El {
         .role("group")
         .label(evidence.location.clone())
         .w_full()
-        .padding(8.0)
-        .gap(4.0)
+        .padding(12.0)
+        .gap(8.0)
         .radius(6.0)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_muted)

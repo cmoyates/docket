@@ -29,7 +29,7 @@ pub(crate) fn view(review: &ReviewScreen, kit: &Kit) -> El {
     let mut content = col()
         .w_full()
         .max_w(MAX_WIDTH)
-        .gap(20.0)
+        .gap(44.0)
         .child(introduction(review, kit))
         .children(
             sections
@@ -51,8 +51,8 @@ pub(crate) fn view(review: &ReviewScreen, kit: &Kit) -> El {
         .label("What changed")
         .w_full()
         .h_full()
-        .px(24.0)
-        .py(16.0)
+        .px(40.0)
+        .py(36.0)
         .items_center()
         .child(content)
         .scroll(ScrollSpec::default())
@@ -61,7 +61,7 @@ pub(crate) fn view(review: &ReviewScreen, kit: &Kit) -> El {
 fn introduction(review: &ReviewScreen, kit: &Kit) -> El {
     col()
         .w_full()
-        .gap(2.0)
+        .gap(4.0)
         .child(heading("What changed", kit))
         .children(
             review
@@ -86,15 +86,21 @@ fn section(kind: Section, rows: &[BreakdownRow], kit: &Kit) -> El {
         .role("group")
         .label(title)
         .w_full()
-        .gap(6.0)
+        .gap(12.0)
         .child(
-            text(format!("{title} ({})", rows.len()))
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base)
-                .role("heading")
-                .level(3),
+            col()
+                .w_full()
+                .gap(4.0)
+                .pb(4.0)
+                .child(
+                    text(format!("{title} ({})", rows.len()))
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base)
+                        .role("heading")
+                        .level(3),
+                )
+                .child(detail(kind.explanation(), kit).wrap().w_full()),
         )
-        .child(detail(kind.explanation(), kit).wrap().w_full())
         .children(rows.iter().map(|item| card(item, kit)))
 }
 
@@ -116,7 +122,7 @@ fn card(item: &BreakdownRow, kit: &Kit) -> El {
         .child(summary(item, kit));
     if !item.findings.is_empty() {
         card = card.child(
-            col().w_full().px(8.0).pb(8.0).gap(4.0).children(
+            col().w_full().px(12.0).pb(12.0).gap(8.0).children(
                 item.findings
                     .iter()
                     .map(|finding| finding_row("breakdown/finding", finding, kit)),
@@ -135,7 +141,7 @@ fn summary(item: &BreakdownRow, kit: &Kit) -> El {
     spoken.extend(location);
     let line = row()
         .w_full()
-        .gap(8.0)
+        .gap(12.0)
         .items_center()
         .child(
             text(item.name.clone())
@@ -159,9 +165,9 @@ fn summary(item: &BreakdownRow, kit: &Kit) -> El {
         .checked(item.selected)
         .focusable(true)
         .w_full()
-        .px(12.0)
-        .py(10.0)
-        .gap(3.0)
+        .px(18.0)
+        .py(16.0)
+        .gap(8.0)
         .radius(8.0)
         .hover(kit.c.hover)
         .on_press(move |state: &mut HostState| state.dispatch(Command::OpenItem(position)))
