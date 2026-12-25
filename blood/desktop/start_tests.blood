@@ -92,14 +92,33 @@ test "a company's model gets its own key, and code only after a question" {
     assert problem_with(["--provider", "openai", "--model", "m"]) == Option<InvalidOptions>.Some(.ModelWithoutOrchestrator)
 }
 
-test "a company's model doesn't start without its key" {
-    let options = parse(["--orchestrator", "x", "--model", "m", "--provider", "openai"])?
-    let other = std.sys.EnvMap.empty().set("ANTHROPIC_API_KEY", "k")?.set("OPENAI_API_KEY", "")?
-    provide { std.sys.Env.Fixed(move other) } {
-        assert (try options.check_key()) is .Err(.NoKey(name)) && name == "OPENAI_API_KEY"
-        assert (try parse(["--demo"])?.check_key()) is .Ok(_)
+test "a model doesn't start without its key or sign-in" {
+    provide { std.sys.Host } {
+        let options = parse(["--orchestrator", "x", "--model", "m", "--provider", "openai"])?
+        let other = std.sys.EnvMap.empty().set("ANTHROPIC_API_KEY", "k")?.set("OPENAI_API_KEY", "")?
+        provide { std.sys.Env.Fixed(move other) } {
+            assert (try options.check_access()) is .Err(.NoKey(name)) && name == "OPENAI_API_KEY"
+            assert (try parse(["--demo"])?.check_access()) is .Ok(_)
+        }
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty().set("OPENAI_API_KEY", "k")?) } { options.check_access()? }
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let home = std.sys.EnvMap.empty().set("HOME", folder.path())?
+        provide { std.sys.Env.Fixed(move home) } {
+            let plan = parse(["--orchestrator", "x", "--model", "m", "--provider", "chatgpt"])?
+            assert (try plan.check_access()) is .Err(.NotSignedIn)
+            std.sys.Fs.create_dir("${folder.path()}/.docket")?
+            std.sys.Fs.write("${folder.path()}/.docket/chatgpt.json", std.bytes.of_str("{}"))?
+            plan.check_access()?
+        }
     }
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty().set("OPENAI_API_KEY", "k")?) } { options.check_key()? }
+}
+
+test "a ChatGPT plan is named in the question, and needs no key" {
+    let options = parse(["--orchestrator", "x", "--model", "gpt-6.1-sol", "--provider", "chatgpt"])?
+    let command = orchestrator_command("x", options.model, "/data")
+    assert command.arguments == ["chatgpt", "gpt-6.1-sol", "/data/answers.sqlite"] && command.secret.is_none()
+    assert provider_for(options).sends_code_to == .Some("gpt-6.1-sol, by OpenAI, on your ChatGPT plan")
 }
 
 test "the log is private, and a full one is set aside" {

@@ -27,8 +27,8 @@ pub fn main() -> u8 {
             let written = try std.sys.Stdio.write_out(diagnostics(options.data_folder))
             return if written.is_ok() { 0 } else { 1 }
         }
-        let key = try options.check_key()
-        if key is .Err(problem) {
+        let access = try options.check_access()
+        if access is .Err(problem) {
             std.sys.Stdio.eprintln(problem.message())
             return 2
         }

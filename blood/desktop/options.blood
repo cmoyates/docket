@@ -23,9 +23,14 @@ pub struct Options {
     pub scene: Option<Scene>
 }
 
-/// Who runs a model.
+/// Who runs a model, and who pays.
 @derive(Copy, Eq, Show)
-pub enum Company { Anthropic, OpenAi }
+pub enum Company {
+    Anthropic
+    OpenAi
+    /// OpenAI too, paid with the reviewer's ChatGPT plan.
+    ChatGpt
+}
 
 /// The model that reviews.
 @derive(Eq, Show)
@@ -36,14 +41,17 @@ fn ChosenModel.recipient(model: ChosenModel) -> str {
     match model.company {
         .Anthropic => "${model.name}, by Anthropic"
         .OpenAi => "${model.name}, by OpenAI"
+        .ChatGpt => "${model.name}, by OpenAI, on your ChatGPT plan"
     }
 }
 
-/// The environment variable with the key that this model needs.
-fn ChosenModel.key_name(model: ChosenModel) -> str {
+/// The environment variable with the key that this model needs. A ChatGPT plan needs none: the
+/// orchestrator keeps that sign-in itself.
+fn ChosenModel.key_name(model: ChosenModel) -> Option<str> {
     match model.company {
-        .Anthropic => "ANTHROPIC_API_KEY"
-        .OpenAi => "OPENAI_API_KEY"
+        .Anthropic => .Some("ANTHROPIC_API_KEY")
+        .OpenAi => .Some("OPENAI_API_KEY")
+        .ChatGpt => .None
     }
 }
 
@@ -57,6 +65,7 @@ pub enum InvalidOptions {
     ModelWithoutOrchestrator
     ProviderAndModel
     NoKey(str)
+    NotSignedIn
     NoHome
 }
 
@@ -76,8 +85,9 @@ const USAGE: str = """
                              crash, nonsense, flood, repeat or bad-panel
       --orchestrator FILE    run analyses in this program instead: packages/orchestrator/src/main.ts
                              (needs bun), or the output of `just build-orchestrator`
-        --provider COMPANY     ask a model of anthropic or openai. Needs your key in the environment,
-                               as ANTHROPIC_API_KEY or OPENAI_API_KEY. Code is sent only after you
+        --provider NAME        ask a model of anthropic or openai, with your key in the environment
+                               as ANTHROPIC_API_KEY or OPENAI_API_KEY, or of chatgpt: OpenAI's, on
+                               your ChatGPT plan, after `just sign-in`. Code is sent only after you
                                agreed
         --model NAME           which one, such as claude-sonnet-5-6 or gpt-6-sol
     """
@@ -91,6 +101,7 @@ pub fn InvalidOptions.message(problem: InvalidOptions) -> str {
         .ModelWithoutOrchestrator => "--model needs --orchestrator\n\n$USAGE"
         .ProviderAndModel => "--provider and --model go together\n\n$USAGE"
         .NoKey(name) => "that model needs your API key in the environment, as $name"
+        .NotSignedIn => "Docket isn't signed in to ChatGPT. Run `just sign-in` first"
         .NoHome => "there is no home folder; pass --data-folder"
     }
 }
@@ -113,6 +124,7 @@ priv fn parse_provider(value: str) -> Company fails { InvalidOptions } {
     match value {
         "anthropic" => .Anthropic
         "openai" => .OpenAi
+        "chatgpt" => .ChatGpt
         _ => fail .InvalidValue { option: "--provider", value: value.clone() }
     }
 }
@@ -198,11 +210,16 @@ pub fn Options.parse(arguments: [str], home: Option<str>) -> Options fails { Inv
     options
 }
 
-/// Refuses to start without the key that the chosen model needs.
-fn Options.check_key(options: Options) needs { std.sys.Env } fails { InvalidOptions } {
+/// Refuses to start without the key or the sign-in that the chosen model needs.
+fn Options.check_access(options: Options) needs { std.sys.Env, std.sys.Fs } fails { InvalidOptions } {
     let .Some(model) = options.model else { return }
-    let name = model.key_name()
-    if std.sys.Env.var_non_empty(name).is_none() { fail .NoKey(name) }
+    if model.key_name() is .Some(name) {
+        if std.sys.Env.var_non_empty(name).is_none() { fail .NoKey(name.clone()) }
+        return
+    }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail .NoHome }
+    // Whether it still holds is for OpenAI to say, once there is something to ask.
+    if !(std.sys.Fs.exists("$home/.docket/chatgpt.json") ?? false) { fail .NotSignedIn }
 }
 
 /// Bun obeys settings in the folder it starts in, which can be the repository under review. There
@@ -224,9 +241,10 @@ fn orchestrator_command(file: str, model: Option<ChosenModel>, data_folder: str)
         let mode = match chosen.company {
             .Anthropic => "anthropic"
             .OpenAi => "openai"
+            .ChatGpt => "chatgpt"
         }
         for argument in [mode, chosen.name.clone(), store.answers_path(data_folder)] { arguments.push(argument.clone()) }
-        secret = .Some(chosen.key_name())
+        secret = chosen.key_name()
     }
     analysis.SidecarCommand {
         program: if script { "bun" } else { file.clone() }
