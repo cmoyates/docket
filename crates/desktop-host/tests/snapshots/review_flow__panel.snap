@@ -1,0 +1,74 @@
+---
+source: crates/desktop-host/tests/review_flow.rs
+expression: window.outline()
+---
+window "Docket"
+  button "Reviews"
+  heading "Let updateProject change the description"
+  label "project-atlas · main 53f616446c → update-project-details c403afba81"
+  label "Ready for review"
+  button "Split" ["focused"]
+  button "Analyze again"
+  button "Complete review"
+  list-box "Changed files" ["clips"]
+    label "Changed files (7)"
+    list-box-option "logo.bin assets binary +0 −0" ["unselected"]
+    list-box-option "projects-api.md docs renamed +1 −1" ["unselected"]
+    list-box-option "legacy.ts src/api deleted +0 −4" ["unselected"]
+    list-box-option "projects.ts src/api modified +14 −3, 2 findings" ["unselected"]
+    list-box-option "session.ts src/auth whitespace only +6 −6" ["unselected"]
+    list-box-option "format.ts src/util modified +1 −5" ["unselected"]
+    list-box-option "projects.test.ts test modified +5 −4, 1 finding" ["unselected"]
+  tab-list "Review"
+    tab "Summary" ["unselected"]
+    tab "Findings" ["unselected"]
+    tab "Panel" ["selected"]
+    tab "Activity" ["unselected"]
+  tab-panel "Panel" ["clips"]
+    group "Auth boundary review"
+      label "Agent-generated view"
+      label "Docket mock 1, prompt fixture-1"
+      heading "Auth boundary review"
+      label "The change moves updateProject from an ownership check to a session check. This panel sets the guards and their tests side by side."
+      table "Test coverage by reading the test code"
+        row "Behavior Owner Someone else"
+          cell "Behavior"
+            label "Behavior"
+          column-header "Owner"
+            label "Owner"
+          column-header "Someone else"
+            label "Someone else"
+        row "updateProject Test present projects.test.ts:7–16 (after) Test removed projects.test.ts:12–15 (before)"
+          row-header "updateProject"
+            label "updateProject"
+          cell "Test present projects.test.ts:7–16 (after)"
+            label "Test present"
+            link "projects.test.ts:7–16 (after)"
+          cell "Test removed projects.test.ts:12–15 (before)"
+            label "Test removed"
+            link "projects.test.ts:12–15 (before)"
+        row "deleteProject No test found Test present projects.test.ts:18–21 (after)"
+          row-header "deleteProject"
+            label "deleteProject"
+          cell "No test found"
+            label "No test found"
+          cell "Test present projects.test.ts:18–21 (after)"
+            label "Test present"
+            link "projects.test.ts:18–21 (after)"
+      label "Read from the test code. No test was run."
+      heading "Guards"
+      label "attention"
+      label "updateProject: session only"
+      link "projects.ts:28–30 (after)"
+      label "looks fine"
+      label "deleteProject: owner"
+      link "projects.ts:35 (after)"
+      label "src/api/projects.ts:28–30 (after)"
+      label "  requireSession(context.session, context.now);"
+      label "  const project = context.projects.get(id);"
+      label "  return context.projects.save({ ...project, ...changes });"
+      heading "Related findings"
+      list-box-option "high Any signed-in user can change any project cites code · undecided" ["selected"]
+      list-box-option "medium No test covers an update by someone else cites code · undecided" ["unselected"]
+      button "Go to the removed check"
+  label "j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · [ ] files · v split · Esc back"

@@ -1,0 +1,7 @@
+export function formatOwner(name: string, email: string): string {
+  if (name === "") {
+    return email;
+  } else {
+    return name + " <" + email + ">";
+  }
+}

@@ -1,0 +1,70 @@
+---
+source: crates/desktop-host/tests/review_flow.rs
+expression: window.outline()
+---
+window "Docket"
+  button "Reviews"
+  heading "Let updateProject change the description"
+  label "project-atlas · main 53f616446c → update-project-details c403afba81"
+  label "Ready for review"
+  button "Split" ["focused"]
+  button "Analyze again"
+  button "Complete review"
+  list-box "Changed files" ["clips"]
+    label "Changed files (7)"
+    list-box-option "logo.bin assets binary +0 −0" ["unselected"]
+    list-box-option "projects-api.md docs renamed +1 −1" ["unselected"]
+    list-box-option "legacy.ts src/api deleted +0 −4" ["unselected"]
+    list-box-option "projects.ts src/api modified +14 −3, 2 findings" ["unselected"]
+    list-box-option "session.ts src/auth whitespace only +6 −6" ["unselected"]
+    list-box-option "format.ts src/util modified +1 −5" ["unselected"]
+    list-box-option "projects.test.ts test modified +5 −4, 1 finding" ["unselected"]
+  tab-list "Review"
+    tab "Summary" ["unselected"]
+    tab "Findings" ["selected"]
+    tab "Panel" ["unselected"]
+    tab "Activity" ["unselected"]
+  tab-panel "Findings" ["clips"]
+    list-box "Findings"
+      list-box-option "high Any signed-in user can change any project cites code · undecided" ["selected"]
+      list-box-option "medium No test covers an update by someone else cites code · undecided" ["unselected"]
+      list-box-option "low A comment tries to instruct review tools cites code · undecided" ["unselected"]
+      list-box-option "info Updates may deserve an audit log entry unsupported suggestion · undecided" ["unselected"]
+    group "Any signed-in user can change any project"
+      heading "Any signed-in user can change any project"
+      label "Cites code in this change. The claim itself is unverified."
+      button "Accept"
+      button "Reject"
+      button "Investigate"
+      button "Close comment"
+      text-input "Note on this finding"
+      button "Add note"
+      group "Comment preview"
+        label "Preview only. Docket can't send comments."
+        label "src/api/projects.ts:28–30 (after) at c403afba81"
+        label "updateProject used to call requireOwner. It now calls requireSession, which only checks that someone is signed in, so the ownership rule no longer applies to updates.\n\nCall updateProject as a user who does not own the project, and expect Forbidden."
+      label "Claim"
+      label "updateProject used to call requireOwner. It now calls requireSession, which only checks that someone is signed in, so the ownership rule no longer applies to updates."
+      label "If that is right"
+      label "Calling updateProject on someone else's project succeeds instead of throwing Forbidden."
+      label "How to check"
+      label "Call updateProject as a user who does not own the project, and expect Forbidden."
+      group "src/api/projects.ts:28–30 (after)"
+        link "src/api/projects.ts:28–30 (after)"
+        label "Changed code · Matches the source"
+        label "The update path checks for a session, then saves."
+        label "  requireSession(context.session, context.now);"
+        label "  const project = context.projects.get(id);"
+        label "  return context.projects.save({ ...project, ...changes });"
+      group "src/api/projects.ts:18 (before)"
+        link "src/api/projects.ts:18 (before)"
+        label "Changed code · Matches the source"
+        label "The ownership check that the change removes."
+        label "  requireOwner(context.session, project, context.now);"
+      group "src/api/projects.ts:35 (after)"
+        link "src/api/projects.ts:35 (after)"
+        label "Unchanged code · Matches the source"
+        label "Deleting still checks ownership."
+        label "  requireOwner(context.session, project, context.now);"
+      label "security · 92% by the provider's own estimate · Docket mock 1, prompt fixture-1"
+  label "j/k finding · Return evidence · a accept · r reject · i investigate · u undo · n note · c comment · s analyze · 1–4 tabs · [ ] files · v split · Esc back"

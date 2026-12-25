@@ -1,0 +1,31 @@
+{
+  "about": "A function is removed while another changed file still calls it.",
+  "before": {
+    "text.ts": [
+      "export function slug(title: string) {",
+      "  return title.toLowerCase();",
+      "}",
+      "",
+      "export function trim(title: string) {",
+      "  return title.trim();",
+      "}"
+    ],
+    "page.ts": ["export function link(page: Page) {", "  return \"/\" + slug(page.title);", "}"]
+  },
+  "after": {
+    "text.ts": ["export function trim(title: string) {", "  return title.trim();", "}"],
+    "page.ts": [
+      "export function link(page: Page) {",
+      "  return \"/pages/\" + slug(page.title);",
+      "}"
+    ]
+  },
+  "expected": [
+    {
+      "category": "contract",
+      "path": "page.ts",
+      "side": "new",
+      "line": 2
+    }
+  ]
+}

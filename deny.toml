@@ -22,6 +22,11 @@ confidence-threshold = 0.8
 # The allow list is a pre-approved policy, not an inventory of current deps.
 unused-allowed-license = "allow"
 
+# Rune bundles its fonts (Inter etc.) under the SIL Open Font License; scoped to that one crate.
+[[licenses.exceptions]]
+crate = "rune-text-fonts"
+allow = ["OFL-1.1"]
+
 [licenses.private]
 ignore = true
 
@@ -33,3 +38,5 @@ wildcards = "deny"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Rune is unpublished; this is the only git source allowed (pinned rev in Cargo.toml).
+allow-git = ["https://github.com/anomalyco/rune"]

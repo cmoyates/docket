@@ -1,0 +1,43 @@
+---
+source: crates/domain/src/review.rs
+expression: table
+---
+draft --InputsLocked--> inputs-locked
+inputs-locked --AnalysisStarted--> analyzing
+inputs-locked --Completed--> complete
+inputs-locked --HeadMoved--> stale
+inputs-locked --BaseDiverged--> needs-rebase
+analyzing --AnalysisSucceeded--> ready-for-review
+analyzing --AnalysisFailed--> failed
+analyzing --AnalysisCancelled--> cancelled
+analyzing --HeadMoved--> stale
+analyzing --BaseDiverged--> needs-rebase
+ready-for-review --AnalysisStarted--> analyzing
+ready-for-review --DecisionRecorded--> reviewing
+ready-for-review --Completed--> complete
+ready-for-review --HeadMoved--> stale
+ready-for-review --BaseDiverged--> needs-rebase
+reviewing --AnalysisStarted--> analyzing
+reviewing --DecisionRecorded--> reviewing
+reviewing --Completed--> complete
+reviewing --HeadMoved--> stale
+reviewing --BaseDiverged--> needs-rebase
+complete --Reopened--> reviewing
+complete --HeadMoved--> stale
+complete --BaseDiverged--> needs-rebase
+failed --AnalysisStarted--> analyzing
+failed --DecisionRecorded--> reviewing
+failed --Completed--> complete
+failed --HeadMoved--> stale
+failed --BaseDiverged--> needs-rebase
+cancelled --AnalysisStarted--> analyzing
+cancelled --DecisionRecorded--> reviewing
+cancelled --Completed--> complete
+cancelled --HeadMoved--> stale
+cancelled --BaseDiverged--> needs-rebase
+stale --InputsLocked--> inputs-locked
+stale --HeadMoved--> stale
+stale --BaseDiverged--> needs-rebase
+needs-rebase --InputsLocked--> inputs-locked
+needs-rebase --HeadMoved--> stale
+needs-rebase --BaseDiverged--> needs-rebase

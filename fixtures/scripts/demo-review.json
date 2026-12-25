@@ -1,0 +1,8 @@
+[
+  { "t": 0.3, "type": "tap", "key": "open-demo" },
+  { "t": 0.8, "type": "tap", "key": "action/Analyze" },
+  { "t": 5.0, "type": "tap", "key": "judge/Accept" },
+  { "t": 5.5, "type": "key", "name": "j" },
+  { "t": 6.0, "type": "key", "name": "i" },
+  { "t": 6.5, "type": "tap", "key": "tab/Panel" }
+]

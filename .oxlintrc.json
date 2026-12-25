@@ -60,6 +60,12 @@
           "it.prop"
         ]
       }
+    ],
+    "eslint/no-underscore-dangle": [
+      "error",
+      {
+        "allow": ["_tag"]
+      }
     ]
   },
   "overrides": [

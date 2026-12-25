@@ -1,0 +1,13 @@
+export interface Project {
+  readonly id: string;
+  readonly ownerId: string;
+  readonly name: string;
+  readonly description?: string;
+}
+
+export interface ProjectStore {
+  get(id: string): Project;
+  ownedBy(userId: string): readonly Project[];
+  save(project: Project): Project;
+  remove(id: string): void;
+}

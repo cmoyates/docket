@@ -1,0 +1,19 @@
+{
+  "about": "A new test unwraps. Harmless.",
+  "before": {
+    "config.rs": ["pub fn load(path: &Path) -> Result<Config, Error> {", "    parse(path)", "}"]
+  },
+  "after": {
+    "config.rs": [
+      "pub fn load(path: &Path) -> Result<Config, Error> {",
+      "    parse(path)",
+      "}",
+      "",
+      "#[test]",
+      "fn loads() {",
+      "    load(Path::new(\"a\")).unwrap();",
+      "}"
+    ]
+  },
+  "expected": []
+}

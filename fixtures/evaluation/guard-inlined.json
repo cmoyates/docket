@@ -1,0 +1,21 @@
+{
+  "about": "The guard becomes a condition in the function itself. Harmless, but a name-based check can't tell.",
+  "before": {
+    "api.ts": [
+      "export function read(session: Session, id: string) {",
+      "  requireOwner(session, id);",
+      "  return store.get(id);",
+      "}"
+    ]
+  },
+  "after": {
+    "api.ts": [
+      "export function read(session: Session, id: string) {",
+      "  const document = store.get(id);",
+      "  if (document.ownerId !== session.userId) throw new Forbidden();",
+      "  return document;",
+      "}"
+    ]
+  },
+  "expected": []
+}

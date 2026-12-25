@@ -1,4 +1,15 @@
-//! Native desktop host for Docket. Placeholder until the host is designed.
+//! Native desktop host for Docket: draws `docket-workspace` screens with Rune, and turns clicks
+//! and keys into its commands.
+
+pub mod app;
+mod diagnostics;
+mod diff;
+mod journal;
+pub mod options;
+mod view;
+
+pub use diagnostics::diagnostics;
+pub use journal::start_journal;
 
 /// Human-readable build identity, e.g. `docket-desktop-host 0.1.0`.
 #[must_use]

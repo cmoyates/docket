@@ -1,0 +1,7 @@
+# Projects API
+
+- `listProjects` returns the projects you own.
+- `updateProject` changes a project.
+- `deleteProject` removes a project you own.
+
+Every call needs a signed-in session.

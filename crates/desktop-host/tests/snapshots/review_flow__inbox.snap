@@ -1,0 +1,10 @@
+---
+source: crates/desktop-host/tests/review_flow.rs
+expression: window.outline()
+---
+window "Docket"
+  heading "Reviews"
+  button "Open the demo review"
+  list-box "Reviews" ["clips"]
+    list-box-option "Let updateProject change the description project-atlas · 7 files · 4 undecided Ready for review" ["selected"]
+  label "j/k select · Return open · d demo · x delete"

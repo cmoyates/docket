@@ -1,0 +1,28 @@
+{
+  "about": "A handler stops checking ownership.",
+  "before": {
+    "api.ts": [
+      "export function rename(session: Session, id: string, name: string) {",
+      "  const project = store.get(id);",
+      "  requireOwner(session, project);",
+      "  return store.save({ ...project, name });",
+      "}"
+    ]
+  },
+  "after": {
+    "api.ts": [
+      "export function rename(session: Session, id: string, name: string) {",
+      "  const project = store.get(id);",
+      "  return store.save({ ...project, name: name.trim() });",
+      "}"
+    ]
+  },
+  "expected": [
+    {
+      "category": "security",
+      "path": "api.ts",
+      "side": "old",
+      "line": 3
+    }
+  ]
+}

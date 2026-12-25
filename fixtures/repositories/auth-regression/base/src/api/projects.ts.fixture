@@ -1,0 +1,26 @@
+import { requireOwner } from "../auth/ownership.ts";
+import { requireSession, type Session } from "../auth/session.ts";
+import type { Project, ProjectStore } from "./store.ts";
+
+export interface RequestContext {
+  readonly session: Session | undefined;
+  readonly now: number;
+  readonly projects: ProjectStore;
+}
+
+export function listProjects(context: RequestContext): readonly Project[] {
+  const session = requireSession(context.session, context.now);
+  return context.projects.ownedBy(session.userId);
+}
+
+export function updateProject(context: RequestContext, id: string, name: string): Project {
+  const project = context.projects.get(id);
+  requireOwner(context.session, project, context.now);
+  return context.projects.save({ ...project, name });
+}
+
+export function deleteProject(context: RequestContext, id: string): void {
+  const project = context.projects.get(id);
+  requireOwner(context.session, project, context.now);
+  context.projects.remove(project.id);
+}

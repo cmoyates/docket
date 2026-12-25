@@ -1,0 +1,16 @@
+import { requireSession, type Session } from "./session.ts";
+
+export class Forbidden extends Error {}
+
+export interface Owned {
+  readonly ownerId: string;
+}
+
+/** Throws unless the signed-in user owns the resource. */
+export function requireOwner(session: Session | undefined, resource: Owned, now: number): Session {
+  const active = requireSession(session, now);
+  if (active.userId !== resource.ownerId) {
+    throw new Forbidden("only the owner can do this");
+  }
+  return active;
+}

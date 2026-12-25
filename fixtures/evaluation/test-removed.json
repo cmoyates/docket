@@ -1,0 +1,35 @@
+{
+  "about": "A test goes; what it tested stays.",
+  "before": {
+    "total.ts": [
+      "export function total(items: Item[]) {",
+      "  return items.reduce((sum, item) => sum + item.price, 0);",
+      "}"
+    ],
+    "total.test.ts": [
+      "test(\"adds prices\", () => {",
+      "  expect(total([a, b])).toBe(3);",
+      "});",
+      "",
+      "test(\"refuses negative prices\", () => {",
+      "  expect(() => total([negative])).toThrow();",
+      "});"
+    ]
+  },
+  "after": {
+    "total.ts": [
+      "export function total(items: Item[]) {",
+      "  return items.reduce((sum, item) => sum + item.price * item.count, 0);",
+      "}"
+    ],
+    "total.test.ts": ["test(\"adds prices\", () => {", "  expect(total([a, b])).toBe(3);", "});"]
+  },
+  "expected": [
+    {
+      "category": "tests",
+      "path": "total.test.ts",
+      "side": "old",
+      "line": 5
+    }
+  ]
+}

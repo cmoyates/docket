@@ -1,0 +1,19 @@
+{
+  "about": "The new catch block reports the error. Harmless.",
+  "before": {
+    "save.ts": ["export async function save(draft: Draft) {", "  await api.put(draft);", "}"]
+  },
+  "after": {
+    "save.ts": [
+      "export async function save(draft: Draft) {",
+      "  try {",
+      "    await api.put(draft);",
+      "  } catch (error) {",
+      "    report(error);",
+      "    throw error;",
+      "  }",
+      "}"
+    ]
+  },
+  "expected": []
+}
