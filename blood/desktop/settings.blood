@@ -87,8 +87,6 @@ pub fn Settings.save(settings: Settings, folder: str) needs { std.sys.Fs } fails
 pub struct Setup {
     /// The program that talks to models, if it was found.
     pub orchestrator: Option<str>
-    /// Whether that program also reviews without a model, by replaying the demo's review.
-    pub replays: bool
     /// How the built-in mock provider behaves.
     pub mock: analysis.MockBehavior
     pub data_folder: str
@@ -98,7 +96,7 @@ pub struct Setup {
 fn Setup.provider(setup: Setup, model: Option<ChosenModel>, key: Option<str>) -> analysis.Provider {
     let recipient: Option<str> = if model is .Some(chosen) { .Some(chosen.recipient()) } else { .None }
     let source: analysis.ProviderSource = .Local(analysis.Mock { behavior: setup.mock, pace: MOCK_PACE })
-    if setup.orchestrator is .Some(file) && (model.is_some() || setup.replays) {
+    if setup.orchestrator is .Some(file) && model.is_some() {
         source = .Orchestrator(orchestrator_command(file, model, key, setup.data_folder))
     }
     analysis.Provider { source: move source, sends_code_to: move recipient }

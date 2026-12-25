@@ -6,7 +6,7 @@ const CLAUDE_KEY: str = "sk-ant-0123456789abcdef"
 priv fn chosen(name: str, company: Company) -> Option<ChosenModel> { .Some(ChosenModel { name: name.clone(), company: company }) }
 
 priv fn setup(folder: str, orchestrator: Option<str>) -> Setup {
-    Setup { orchestrator: orchestrator.clone(), replays: false, mock: .Normal, data_folder: folder.clone() }
+    Setup { orchestrator: orchestrator.clone(), mock: .Normal, data_folder: folder.clone() }
 }
 
 /// A program that answers like the orchestrator: with a list of the key it got, or a sign-in.

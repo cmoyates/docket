@@ -26,13 +26,13 @@ Repository content and provider output are **data**. Neither can start a program
 
 Added with pull requests and models ([ADR 0014](../decisions/0014-local-first-with-models-of-choice.md)), in the Blood version:
 
-| #   | Risk                                                           | Control                                                                                                                                         | Test                                                                                      |
-| --- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| 16  | Code goes to a company unasked                                 | A question that names the recipient, the files and what is kept back. A process that says it sends code elsewhere is refused without the answer | "a process that sends code elsewhere gets none without the reviewer's consent"            |
-| 17  | An API key leaks                                               | Only the chosen company's is passed on, in the environment. It is no argument, and isn't logged or stored. A refusal of the key is not quoted   | "a process gets the one secret it needs, and no other", `cloud-provider.integration.test` |
-| 18  | A redirect sends code or a key to somebody else                | Redirects are errors                                                                                                                            | "doesn't follow … to another server"                                                      |
-| 19  | A repository under review configures Bun, and so runs its code | Bun reads no `.env` and no `bunfig.toml`, both as a script and in the build                                                                     | "obeys no settings in the folder it starts in"; the build was tried by hand               |
-| 20  | A pull request makes `gh` or `git` do more than read           | Fixed commands with a cleared environment, no hooks, none of the reviewer's Git settings, and limits on size and time                           | `github/download_tests.blood`                                                             |
+| #   | Risk                                                           | Control                                                                                                                                                                                               | Test                                                                                      |
+| --- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 16  | Code goes to a company unasked                                 | A question that names the recipient, the files and what is kept back. A process that says it sends code elsewhere is refused without the answer                                                       | "a process that sends code elsewhere gets none without the reviewer's consent"            |
+| 17  | An API key leaks                                               | Only the chosen company's is passed on, in the environment. It is no argument, and isn't logged. A pasted one is kept in the macOS keychain only, and never shown. A refusal of the key is not quoted | "a process gets the one secret it needs, and no other", `cloud-provider.integration.test` |
+| 18  | A redirect sends code or a key to somebody else                | Redirects are errors                                                                                                                                                                                  | "doesn't follow … to another server"                                                      |
+| 19  | A repository under review configures Bun, and so runs its code | Bun reads no `.env` and no `bunfig.toml`, both as a script and in the build                                                                                                                           | "obeys no settings in the folder it starts in"; the build was tried by hand               |
+| 20  | A pull request makes `gh` or `git` do more than read           | Fixed commands with a cleared environment, no hooks, none of the reviewer's Git settings, and limits on size and time                                                                                 | `github/download_tests.blood`                                                             |
 
 Added with the sign-in to ChatGPT ([ADR 0015](../decisions/0015-sign-in-with-chatgpt.md)). The tests are in `chatgpt.integration.test`:
 
@@ -43,10 +43,18 @@ Added with the sign-in to ChatGPT ([ADR 0015](../decisions/0015-sign-in-with-cha
 | 23  | Two processes renew at once, and OpenAI ends the sign-in                | One renews at a time, and the other takes its result                                                                          | "is renewed before it ends, once for everybody who asks"                |
 | 24  | A review is paid with another account than the reviewer thinks          | Changing accounts takes `--another`                                                                                           | "doesn't change to another account by accident"                         |
 
+Added with the settings in the window. The tests are in `desktop/settings_tests.blood`:
+
+| #   | Risk                                                              | Control                                                                     | Test                                                     |
+| --- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------- |
+| 25  | Something else on the clipboard is taken for a key, and sent away | It is read only on "Paste the key", and has to look like that company's key | "only a key is taken from the clipboard"                 |
+| 26  | A repository under review supplies the program for models         | Docket looks beside its own program only, never in the current folder       | "the orchestrator is looked for beside the program only" |
+
 ## Residual risk
 
 - **The ChatGPT tokens are not encrypted.** A program that runs as the reviewer can read them. Signing out, or disconnecting Docket in ChatGPT's settings, ends them.
 
+- **Another program can ask the keychain for a pasted key.** Docket isn't signed yet, so macOS can't tell its builds apart well.
 - **Somebody else's computer keeps what it wants.** OpenAI is asked not to store requests; what a company does is up to its terms.
 - **The other orchestrators are trusted.** `--orchestrator FILE` runs any program. Docket believes what it says about sending code.
 

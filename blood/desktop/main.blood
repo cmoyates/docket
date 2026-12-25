@@ -53,7 +53,7 @@ priv fn setup_of(options: Options) -> Setup needs { std.sys.Fs, std.sys.Process 
         if (try std.sys.Process.self_path()) is .Ok(program) { orchestrator = find_orchestrator(program) }
     }
     Setup {
-        orchestrator: move orchestrator, replays: options.orchestrator.is_some(), mock: options.mock
+        orchestrator: move orchestrator, mock: options.mock
         data_folder: options.data_folder.clone()
     }
 }

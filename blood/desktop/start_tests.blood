@@ -78,7 +78,7 @@ test "an orchestrator in TypeScript runs in Bun, any other by itself" {
 }
 
 priv fn recipient_of(model: Option<ChosenModel>) -> Option<str> {
-    let setup = Setup { orchestrator: .Some("x"), replays: false, mock: .Normal, data_folder: "/data" }
+    let setup = Setup { orchestrator: .Some("x"), mock: .Normal, data_folder: "/data" }
     setup.provider(model, .None).sends_code_to.clone()
 }
 
@@ -106,11 +106,11 @@ test "a ChatGPT plan is named in the question, and needs no key" {
     assert recipient_of(options.model) == .Some("gpt-6.1-sol, by OpenAI, on your ChatGPT plan")
 }
 
-test "without a model the orchestrator is only used if it was asked for" {
-    let setup = Setup { orchestrator: .Some("x"), replays: false, mock: .Normal, data_folder: "/data" }
+test "without a model Docket's own checks review, wherever the orchestrator is" {
+    let setup = Setup { orchestrator: .Some("x"), mock: .Normal, data_folder: "/data" }
     assert setup.provider(.None, .None).source is .Local(_)
-    setup.replays = true
-    assert setup.provider(.None, .None).source is .Orchestrator(_)
+    let chosen = ChosenModel { name: "gpt-6.1-sol", company: .ChatGpt }
+    assert setup.provider(.Some(chosen), .None).source is .Orchestrator(_)
 }
 
 test "the log is private, and a full one is set aside" {

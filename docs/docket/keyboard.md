@@ -8,6 +8,10 @@
 - `↑` / `↓` select, `Return` runs, `Esc` closes and puts the cursor back where it was.
 - Deleting a review from the palette still asks first.
 
+## Opening reviews and settings (Blood version)
+
+`⌘O` opens a pull request or a branch. `⌘,` opens the settings: who reviews, and light or dark. `Esc` closes either.
+
 ## Breakdown and diff
 
 A review opens on the breakdown of what changed. `↑` / `↓` move through it, `Return` shows the code of what is selected, and `Esc` or `b` goes back to the breakdown.
