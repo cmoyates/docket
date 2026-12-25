@@ -478,7 +478,8 @@ priv fn Model.carry_out(mut model: Model, command: Command)
         }
         .GoToFile(position) => model.go_to_file(position)
         .StartAnalysis => {
-            if model.workspace.is_open() && model.workspace.needs_consent() && !model.workspace.is_analyzing() {
+            let _ = model.workspace.check_startable()?
+            if model.workspace.needs_consent() {
                 model.consent = model.workspace.consent_question()
             } else {
                 model.workspace.start_analysis(now)?
@@ -487,6 +488,7 @@ priv fn Model.carry_out(mut model: Model, command: Command)
         .AllowSending => {
             let asked: Option<ConsentQuestion> = std.mem.replace(mut model.consent, .None)
             if asked is .Some(question) {
+                let _ = model.workspace.check_startable()?
                 model.workspace.give_consent(question.recipient, now)?
                 model.workspace.start_analysis(now)?
             }

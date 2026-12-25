@@ -8,7 +8,7 @@ A review should open in an instant and without a network, also when it is about 
 
 ## Decision: storage
 
-- Everything is kept in SQLite files in the data folder. `reviews.sqlite` holds the reviews, `pull-requests.sqlite` what GitHub said about a pull request, `answers.sqlite` what a model answered, `consents.sqlite` what may be sent to whom. A pull request's commits are in a Git repository beside them.
+- Everything is kept in SQLite files in the data folder. `reviews.sqlite` holds the reviews, `pull-requests.sqlite` what GitHub said about a pull request, `answers.sqlite` what a model answered, `consents.sqlite` what may be sent to whom. Consent is for one repository, and not for its folder: another repository put in the same place needs its own. A pull request's commits are in a Git repository beside them.
 - Blood's own `bsqlite` reads and writes Docket's files. They stay ordinary SQLite files. The orchestrator writes `answers.sqlite` with the SQLite that comes with Bun.
 - The network is used for two things only: downloading a pull request when the reviewer asks, through their own `gh` and `git`, and models: asking one, listing them, and signing in.
 - An answer is found again by everything that decides it: the model, the instructions and the code. The same code is not sent or paid for twice. Deleting a review deletes the answers that were kept for it.
