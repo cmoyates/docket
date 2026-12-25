@@ -14,6 +14,8 @@ const TIME_BUDGET = 9 * 60 * 1000;
 const MAX_PART_CHARACTERS = 8000;
 const MAX_LINES_AT_ONCE = 100;
 const MAX_LINE_CHARACTERS = 2000;
+/** Room for a line's number. */
+const LINE_LABEL_CHARACTERS = 8;
 const MAX_FINDINGS_IN_PART = 5;
 const MAX_CITED_LINES = 200;
 
@@ -148,21 +150,38 @@ const refuseCloudModel = Effect.fn("LocalProvider.refuseCloudModel")(function* (
   return undefined;
 });
 
-/** A long hunk in pieces, with the same lines of both sides in each. */
+/** About how many characters a line takes in a question, with its number. */
+const shownLength = (line: string | undefined): number =>
+  line === undefined ? 0 : Math.min(line.length, MAX_LINE_CHARACTERS) + LINE_LABEL_CHARACTERS;
+
+/** A long hunk in pieces that the model can read, with the same lines of both sides in each. */
 const cut = (hunk: Hunk): readonly Hunk[] => {
   const longest = Math.max(hunk.oldLines.length, hunk.newLines.length);
-  return Array.from({ length: Math.ceil(longest / MAX_LINES_AT_ONCE) }, (_, index) => {
-    const from = index * MAX_LINES_AT_ONCE;
-    const oldLines = hunk.oldLines.slice(from, from + MAX_LINES_AT_ONCE);
-    const newLines = hunk.newLines.slice(from, from + MAX_LINES_AT_ONCE);
+  const pieces: Hunk[] = [];
+  let from = 0;
+  while (from < longest) {
+    let to = from;
+    let size = 0;
+    while (to < longest && to - from < MAX_LINES_AT_ONCE) {
+      size += shownLength(hunk.oldLines[to]) + shownLength(hunk.newLines[to]);
+      // One line of each side always fits.
+      if (to > from && size > MAX_PART_CHARACTERS) {
+        break;
+      }
+      to += 1;
+    }
+    const oldLines = hunk.oldLines.slice(from, to);
+    const newLines = hunk.newLines.slice(from, to);
     const range = {
       oldStart: hunk.range.oldStart + from,
       oldCount: oldLines.length,
       newStart: hunk.range.newStart + from,
       newCount: newLines.length,
     };
-    return { oldLines, newLines, range };
-  });
+    pieces.push({ oldLines, newLines, range });
+    from = to;
+  }
+  return pieces;
 };
 
 const numbered = (lines: readonly string[], start: number): string =>

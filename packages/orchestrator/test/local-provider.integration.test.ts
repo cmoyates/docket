@@ -235,6 +235,26 @@ describe("the local model", () => {
     }),
   );
 
+  it.live("never asks more at once than the model can read, however long the lines are", () =>
+    Effect.gen(function* () {
+      const { address, asked } = yield* modelServer(JSON.stringify({ findings: [] }));
+      const wide = file("src/a.ts", 1);
+      const newLines = Array.from({ length: 60 }, (_, index) => `line${index};${"x".repeat(1900)}`);
+      const hunks = wide.hunks.map((hunk) => ({
+        ...hunk,
+        range: { ...hunk.range, newCount: newLines.length },
+        newLines,
+      }));
+      yield* run(address, "small", noCache, { ...request, files: [{ ...wide, hunks }] });
+      const bodies = chats(asked).map(({ body }) => body);
+      assert.isBelow(Math.max(...bodies.map((body) => body.length)), 12_000);
+      const everything = bodies.join("");
+      for (const [index] of newLines.entries()) {
+        assert.include(everything, `${21 + index}| line${index};`);
+      }
+    }),
+  );
+
   it.live("doesn't follow a redirect", () =>
     Effect.gen(function* () {
       const other = yield* modelServer(JSON.stringify({ findings: [] }));
