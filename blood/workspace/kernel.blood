@@ -210,6 +210,29 @@ fn Workspace.review_change(mut ws: Workspace, new: NewReview, now: domain.UnixMi
         .Err(.Store(.UnknownReview)) => {}
         .Err(error) => fail error
     }
+    let created = ws.create_review(repository, move id, new, now)?
+    ws.close_review(now)
+    ws.put(move created)
+}
+
+/// Stores the review of a change, unless there is one. The open review stays open.
+fn Workspace.keep_review(mut ws: Workspace, repository: repo.Repository, new: NewReview, now: domain.UnixMillis)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { WorkspaceError } {
+    let id = review_id_of(repository, new)
+    match (try ws.store.load_review(id)) {
+        .Ok(_) => {}
+        .Err(.UnknownReview) => {
+            let _ = ws.create_review(repository, move id, new, now)?
+        }
+        .Err(error) => fail .Store(error)
+    }
+}
+
+/// Reads the change and stores its review as `id`.
+priv fn Workspace.create_review(mut ws: Workspace, repository: repo.Repository, move id: domain.ReviewId, new: NewReview, now: domain.UnixMillis) -> OpenReview
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { WorkspaceError } {
     let start = std.sys.Clock.now()
     let change = read(try repository.snapshot(new.target, new.head, now))?
     ws.log_duration("git.snapshot", start)
@@ -226,8 +249,7 @@ fn Workspace.review_change(mut ws: Workspace, new: NewReview, now: domain.UnixMi
     let audit = entry_about(.ReviewOpened, change.snapshot.head.as_str(), now)
     stored(try ws.store.create_review(review, change.snapshot, audit))?
     ws.log_audit(review.id, audit)
-    ws.close_review(now)
-    ws.put(OpenReview {
+    OpenReview {
         review: move review
         change: move change
         has_sources: true
@@ -240,7 +262,7 @@ fn Workspace.review_change(mut ws: Workspace, new: NewReview, now: domain.UnixMi
         pull_request: .None
         instance: repository.instance()
         may_send: false
-    })
+    }
 }
 
 /// Makes `review` the open one, and reads its change if that is quick.
@@ -266,7 +288,7 @@ priv fn Workspace.start_reading(mut ws: Workspace) needs { semantic.Grammars } {
 }
 
 /// Opens a stored review: reads its source again, ends a run that a crash cut short, and notices
-/// whether the branch has moved.
+/// whether the branch or its target has moved.
 fn Workspace.open_review(mut ws: Workspace, id: domain.ReviewId, now: domain.UnixMillis)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars }
     fails { WorkspaceError } {
@@ -303,7 +325,7 @@ fn Workspace.open_review(mut ws: Workspace, id: domain.ReviewId, now: domain.Uni
         may_send: false
     })
     ws.recover_interrupted_run(now)?
-    if repository is .Ok(readable) { ws.notice_moved_head(readable, now)? }
+    if repository is .Ok(readable) { ws.notice_moves(readable, now)? }
 }
 
 /// Closes the open review. A run in progress is recorded as interrupted when it is reopened.
@@ -362,7 +384,30 @@ priv fn Workspace.recover_interrupted_run(mut ws: Workspace, now: domain.UnixMil
     let _ = ws.open[0].runs.try_remove(position)
 }
 
-fn Workspace.notice_moved_head(mut ws: Workspace, repository: repo.Repository, now: domain.UnixMillis)
+/// Finds out whether the review still shows what the branch changes.
+fn Workspace.notice_moves(mut ws: Workspace, repository: repo.Repository, now: domain.UnixMillis)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { WorkspaceError } {
+    ws.notice_moved_head(repository, now)?
+    ws.notice_moved_base(repository, now)?
+}
+
+/// Notices that the same commits change something else now: a pull request is meant for another
+/// branch, or the target has taken in some of the commits.
+priv fn Workspace.notice_moved_base(mut ws: Workspace, repository: repo.Repository, now: domain.UnixMillis)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { WorkspaceError } {
+    if ws.open[0].review.status is .Stale | .NeedsRebase { return }
+    let snapshot = ws.open[0].change.snapshot.clone()
+    // A target that is gone, or has another history now, leaves the review as it is.
+    let .Ok(target) = try repository.resolve_commit(ws.open[0].review.target_ref) else { return }
+    let .Ok(base) = try repository.merge_base(target, snapshot.head) else { return }
+    // So does one that has taken in the whole branch: there would be nothing left to review.
+    if base == snapshot.base || base == snapshot.head { return }
+    ws.advance(.BaseDiverged, entry_about(.BaseDiverged, base.as_str(), now))?
+}
+
+priv fn Workspace.notice_moved_head(mut ws: Workspace, repository: repo.Repository, now: domain.UnixMillis)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { WorkspaceError } {
     // A deleted branch leaves the review as it is.
@@ -377,7 +422,8 @@ fn Workspace.notice_moved_head(mut ws: Workspace, repository: repo.Repository, n
     }
 }
 
-/// Looks whether the branch of the open review has moved, on GitHub if it is a pull request.
+/// Looks whether the branch of the open review or its target has moved, on GitHub if it is a pull
+/// request.
 fn Workspace.check_for_updates(mut ws: Workspace, now: domain.UnixMillis)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { WorkspaceError } {
@@ -388,7 +434,7 @@ fn Workspace.check_for_updates(mut ws: Workspace, now: domain.UnixMillis)
         return
     }
     let repository = read(try repo.Repository.open(ws.open[0].review.repository_path))?
-    ws.notice_moved_head(repository, now)?
+    ws.notice_moves(repository, now)?
 }
 
 /// Moves an outdated review to the branch's current commit. Decisions stay; the older snapshot's

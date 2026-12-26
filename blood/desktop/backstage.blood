@@ -93,6 +93,7 @@ priv fn App.complain(mut app: App, words: str) {
     let .Some(open) = app.panel else { return }
     let panel = open.clone()
     panel.waiting = .None
+    panel.address = .None
     panel.problem = .Some(words.clone())
     app.panel = .Some(move panel)
 }

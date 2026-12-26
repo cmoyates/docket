@@ -256,3 +256,112 @@ test "the settings and the opener keep the keys to themselves" {
         assert app.place() == .Breakdown
     }
 }
+
+test "a note that was begun waits at its finding, and one that can't be kept stays" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path())?
+        defer model.close()
+        set_scene(mut model, .Breakdown, domain.UnixMillis { value: 0 })
+        let app = App.new(mut model, Look.dark())
+        let window = window_of(app)
+        letters(mut window, mut app, mut model, "n")
+        letters(mut window, mut app, mut model, "first")
+        press(mut window, mut app, mut model, .Escape, ui.Mods {})
+        letters(mut window, mut app, mut model, "j")
+        assert app.note.is_empty()
+        letters(mut window, mut app, mut model, "n")
+        letters(mut window, mut app, mut model, "second")
+        press(mut window, mut app, mut model, .Escape, ui.Mods {})
+        letters(mut window, mut app, mut model, "k")
+        assert app.note == "first"
+        let cmds = ui.Cmds.new<Msg>()
+        app.update(mut model, .AddNote, mut cmds)
+        assert app.note.is_empty() && model.problem_count() == 0
+        letters(mut window, mut app, mut model, "j")
+        assert app.note == "second"
+        // A character that no note can have.
+        app.update(mut model, .Note("bell \u{7}"), mut cmds)
+        app.update(mut model, .AddNote, mut cmds)
+        assert model.problem_count() == 1 && app.note == "bell \u{7}"
+    }
+}
+
+test "what an outdated finding says can still be copied" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path())?
+        defer model.close()
+        set_scene(mut model, .Breakdown, domain.UnixMillis { value: 0 })
+        fixtures.Builder.create("${folder.path()}/demo/project-atlas.git")?.set_branch(fixtures.auth_regression.HEAD_BRANCH, fixtures.auth_regression.REWRITTEN_SHA)?
+        model.dispatch(.CheckForUpdates)
+        let app = App.new(mut model, Look.dark())
+        let window = window_of(app)
+        assert app.screen is .Review(review) && review.judgements.is_empty() && review.finding.is_some()
+        assert window.rect_of(app.finding_card_id().child("comment").child("copy")).is_some()
+        assert window.rect_of(app.note_id()).is_none()
+    }
+}
+
+test "the keys do nothing behind the palette, and copy only code that is on screen" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let model = opened(folder.path())?
+        defer model.close()
+        set_scene(mut model, .Diff, domain.UnixMillis { value: 0 })
+        let app = App.new(mut model, Look.dark())
+        let window = window_of(app)
+        let command = ui.Mods { cmd: true }
+        app.diff.selection = .Some(Selection { from: Caret { row: 0, column: 0 }, to: Caret { row: app.diff.rows.len() - 1, column: 1 }, side: .Some(.New) })
+        assert app.diff.selected_text().is_some()
+        press(mut window, mut app, mut model, .Char { ch: 'c' }, command)
+        assert app.clipboard.is_some()
+        app.clipboard = .None
+        press(mut window, mut app, mut model, .Char { ch: 'k' }, command)
+        // A click on a title takes the focus from the search field.
+        assert click_on(mut window, mut app, mut model, palette_list_id().child("content").child("group-0"))
+        let split = app.diff.split
+        letters(mut window, mut app, mut model, "v")
+        press(mut window, mut app, mut model, .Char { ch: 'c' }, command)
+        assert app.palette.is_some() && app.diff.split == split && app.clipboard.is_none()
+        press(mut window, mut app, mut model, .Escape, ui.Mods {})
+        press(mut window, mut app, mut model, .Escape, ui.Mods {})
+        assert app.palette.is_none() && app.place() == .Breakdown
+        press(mut window, mut app, mut model, .Char { ch: 'c' }, command)
+        assert app.clipboard.is_none()
+    }
+}
+
+test "the window keeps looking while a large change is read" {
+    provide { std.sys.Host, semantic.Grammars } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let builder = fixtures.Builder.create("$path/large.git")?
+        let base = builder.commit("one", .None, [fixtures.TreeFile.text("a.txt", "one\n".repeat(120_000))])?
+        let head = builder.commit("two", .Some(base.clone()), [fixtures.TreeFile.text("a.txt", "two\n")])?
+        let model = opened("$path/data")?
+        defer model.close()
+        model.dispatch(.ReviewChange(workspace.NewReview { title: domain.Title.new("Large")?, repository: "$path/large.git", target: base, head: head }))
+        let app = App.new(mut model, Look.dark())
+        assert app.busy
+        let cmds = ui.Cmds.new<Msg>()
+        app.update(mut model, .ForgetStatus(9), mut cmds)
+        assert app.busy
+    }
+}
+
+test "every file is named before its code is sent" {
+    let sent: Vec<str> = []
+    for i in 0..30 { sent.push("src/file-$i.ts") }
+    let question = workspace.ConsentQuestion { recipient: "a model", sent: sent.clone(), lines: 90, withheld: [".env"], redacted: 0 }
+    let names = named_files(question)
+    assert names.len() == 31 && names[29] == "src/file-29.ts" && names[30] == "Kept here: .env"
+    question.sent = []
+    for i in 0..MOST_NAMED_FILES + 5 { question.sent.push("$i") }
+    assert named_files(question).len() == MOST_NAMED_FILES + 1
+    assert named_files(question)[MOST_NAMED_FILES] == "and 6 more"
+}

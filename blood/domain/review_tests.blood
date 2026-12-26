@@ -116,6 +116,23 @@ test "lines partition the bytes" (seed: u64, mut tape: std.Tape) {
     assert joined == bytes
 }
 
+priv fn one(line: u32) -> LineRange fails { InvalidLineRange } { LineRange.new(line, line)? }
+
+test "only text that is there twice needs telling apart" {
+    let text = source("a\ncheck\nb\n\nc\ncheck\nd\nsame\nsame\nsame\nsame\nsame\nsame\nsame\nsame\n")
+    assert text.distinction(one(1)?).is_none()
+    assert text.distinction(LineRange.new(1, 2)?).is_none()
+    assert text.distinction(one(2)?).is_some() && text.distinction(one(2)?) != text.distinction(one(6)?)
+    // The same text above and below: only their order tells these apart.
+    assert text.distinction(one(11)?) != text.distinction(one(12)?)
+    assert text.distinction(LineRange.new(15, 16)?).is_none()
+    assert source("").distinction(one(1)?).is_none()
+    // Lines elsewhere don't matter.
+    let longer = source("new\nlines\nabove\n\nx\ny\nz\ncheck\n1\n2\n3\ncheck\n")
+    let shorter = source("x\ny\nz\ncheck\n1\n2\n3\ncheck\n")
+    assert longer.distinction(one(8)?) == shorter.distinction(one(4)?)
+}
+
 priv fn anchor_at(start: u32) -> CodeAnchor fails { InvalidRepoPath, InvalidObjectId, InvalidLineRange } {
     CodeAnchor {
         path: RepoPath.new("src/a.ts")?
@@ -131,7 +148,7 @@ test "a finding's identity survives rewording and moved lines but not changed co
     let original = FindingFingerprint {
         review_id: ReviewId.new("review_1")?
         category: .Security
-        primary: .Some(PrimaryEvidence { anchor: anchor_at(3)?, digest: ContentDigest.of_bytes("code") })
+        primary: .Some(PrimaryEvidence { anchor: anchor_at(3)?, digest: ContentDigest.of_bytes("code"), distinction: .None })
         title: Title.new("Missing guard")?
         ordinal: 0
     }
@@ -141,9 +158,9 @@ test "a finding's identity survives rewording and moved lines but not changed co
 
     let reworded = FindingFingerprint { title: Title.new("Guard is missing")?, ..original.clone() }
     assert reworded.finding_id() == id
-    let moved = PrimaryEvidence { anchor: anchor_at(9)?, digest: ContentDigest.of_bytes("code") }
+    let moved = PrimaryEvidence { anchor: anchor_at(9)?, digest: ContentDigest.of_bytes("code"), distinction: .None }
     assert FindingFingerprint { primary: .Some(move moved), ..original.clone() }.finding_id() == id
-    let changed = PrimaryEvidence { anchor: anchor_at(3)?, digest: ContentDigest.of_bytes("other") }
+    let changed = PrimaryEvidence { anchor: anchor_at(3)?, digest: ContentDigest.of_bytes("other"), distinction: .None }
     assert FindingFingerprint { primary: .Some(move changed), ..original.clone() }.finding_id() != id
     assert FindingFingerprint { ordinal: 1, ..original.clone() }.finding_id() != id
 }

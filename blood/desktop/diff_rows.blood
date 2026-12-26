@@ -57,9 +57,9 @@ pub fn DiffRow.line_on(row: DiffRow, side: domain.Side) -> Option<u64> {
 }
 
 /// Runs of changed and unchanged lines that together cover both sides.
-priv fn runs_between(old: CodeText, new: CodeText) -> Vec<Run> {
+priv fn runs_between(old: [u8], new: [u8]) -> Vec<Run> {
     let runs: Vec<Run> = []
-    for edit in diff.diff_lines(old.bytes(), new.bytes()) {
+    for edit in diff.diff_lines(old, new) {
         let changed = edit.op != diff.EditOp.Equal
         if changed && !runs.is_empty() && runs[runs.len() - 1].changed {
             let last = runs.len() - 1
@@ -83,16 +83,23 @@ priv fn code_of(change: repo.LoadedSnapshot, file: domain.ChangedFile, side: dom
     if change.source(file, side) is .Some(source) { .Some(CodeText.new(source.to_text(), language)) } else { .None }
 }
 
+/// The bytes of one side as they are in the repository: two lines that differ may be shown the same.
+priv fn bytes_of(change: repo.LoadedSnapshot, file: domain.ChangedFile, side: domain.Side) -> Vec<u8> {
+    if change.source(file, side) is .Some(source) { source.bytes().to_vec() } else { [] }
+}
+
 fn FileDiff.new(change: repo.LoadedSnapshot, file: domain.ChangedFile) -> FileDiff {
     let old_code = code_of(change, file, .Old)
     let new_code = code_of(change, file, .New)
     let missing = old_code.is_none() || new_code.is_none()
     let old = (move old_code) ?? CodeText.empty()
     let new = (move new_code) ?? CodeText.empty()
-    let runs = runs_between(old, new)
+    let runs = runs_between(bytes_of(change, file, .Old), bytes_of(change, file, .New))
     let same = !runs.any(|run| run.changed)
     let notice: Option<str> = if file.binary {
         .Some("This is a binary file.")
+    } else if file.is_submodule() {
+        .Some("This is a submodule, another repository at one of its commits. Docket doesn't read what changed inside it.")
     } else if missing {
         .Some("Docket couldn't read this file's text.")
     } else if same {

@@ -34,6 +34,9 @@ pub struct Opener {
 
 fn Opener.new() -> Opener { Opener { address: "", folder: .None, branches: [], head: "", target: "", problem: .None } }
 
+/// `name` as it is shown. Git allows characters in it that could make it look like another one.
+fn Opener.shown(_: Opener, name: str) -> str { domain.reveal_hidden_characters(name) }
+
 /// The branches to offer: those that match what was typed, or all once one was chosen.
 fn Opener.suggestions(opener: Opener) -> Vec<str> {
     let found: Vec<str> = []
@@ -88,7 +91,7 @@ fn sentence(words: str) -> str {
 
 /// The review of `head` in the repository at `folder`, or nothing if it can't have a title.
 fn branch_review(folder: str, head: str, target: str) -> Option<workspace.NewReview> {
-    let .Ok(title) = try domain.Title.new("Changes in $head") else { return .None }
+    let .Ok(title) = try domain.Title.new("Changes in ${domain.reveal_hidden_characters(head)}") else { return .None }
     .Some(workspace.NewReview { title: move title, repository: folder.clone(), target: target.clone(), head: head.clone() })
 }
 

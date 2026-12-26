@@ -157,10 +157,17 @@ pub fn Finding.revision(finding: Finding) -> ContentDigest {
 }
 
 /// Where a finding's first cited lines are, and the digest of those lines.
-pub struct PrimaryEvidence { pub anchor: CodeAnchor, pub digest: ContentDigest }
+pub struct PrimaryEvidence {
+    pub anchor: CodeAnchor
+    pub digest: ContentDigest
+    /// Only for lines whose text is in the file more than once (see [[SourceText.distinction]]).
+    pub distinction: Option<ContentDigest>
+}
 
 /// What makes two runs' findings "the same finding": the review, the category, and the content of
-/// the first cited lines. Rewording a title keeps the identity; changed code does not.
+/// the first cited lines. Rewording a title keeps the identity; changed code does not. A further
+/// finding about the same lines is known by its title too: otherwise it would take over another
+/// one's identity, and the reviewer's judgement with it, when the next run finds fewer.
 pub struct FindingFingerprint {
     pub review_id: ReviewId
     pub category: FindingCategory
@@ -183,6 +190,11 @@ pub fn FindingFingerprint.finding_id(fingerprint: FindingFingerprint) -> Finding
             fields.push(primary.anchor.path.as_str().to_owned())
             fields.push(primary.anchor.side.as_str())
             fields.push(primary.digest.as_str().to_owned())
+            if primary.distinction is .Some(distinction) { fields.push(distinction.as_str().to_owned()) }
+            if fingerprint.ordinal > 0 {
+                fields.push("titled")
+                fields.push(fingerprint.title.as_str().to_owned())
+            }
         }
         .None => {
             fields.push("unanchored")

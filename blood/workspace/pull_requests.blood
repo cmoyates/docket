@@ -10,7 +10,7 @@ enum DownloadNews {
     Updated
     /// The review of the pull request is open now.
     Opened
-    /// It is here, but the reviewer has gone on to another review.
+    /// It is in the list of reviews, but the reviewer has gone on to another one.
     Kept(str)
 }
 
@@ -90,24 +90,15 @@ priv fn Workspace.take_pull_request(mut ws: Workspace, pull_request: domain.Pull
     stored(try store.save_pull_request(ws.folder, review_id_of(repository, new), pull_request))?
     if ws.is_showing(pull_request.name) {
         ws.open[0].pull_request = .Some(pull_request.clone())
-        ws.notice_moved_head(repository, now)?
-        ws.notice_moved_base(repository, now)?
+        ws.notice_moves(repository, now)?
         return .Updated
     }
-    if ws.is_open() { return .Kept(pull_request.name.label()) }
+    if ws.is_open() {
+        ws.keep_review(repository, new, now)?
+        return .Kept(pull_request.name.label())
+    }
     ws.review_change(new, now)?
     .Opened
-}
-
-/// Notices that the pull request is now meant for another branch. Its own commits are the same, but
-/// they change something else there.
-priv fn Workspace.notice_moved_base(mut ws: Workspace, repository: repo.Repository, now: domain.UnixMillis)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
-    fails { WorkspaceError } {
-    if ws.open[0].review.status is .Stale | .NeedsRebase { return }
-    let target = read(try repository.resolve_commit(ws.open[0].review.target_ref))?
-    let base = read(try repository.merge_base(target, ws.open[0].change.snapshot.head))?
-    if base != ws.open[0].change.snapshot.base { ws.advance(.BaseDiverged, entry_about(.BaseDiverged, base.as_str(), now))? }
 }
 
 /// Finds out whether the open review is about a pull request. Not knowing is no reason not to open

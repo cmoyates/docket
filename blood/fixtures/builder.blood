@@ -98,3 +98,8 @@ pub fn Builder.commit(mut builder: Builder, message: str, parent: Option<str>, f
 pub fn Builder.set_branch(builder: Builder, branch: str, commit: str) needs { std.sys.Process, std.sys.Env } fails { FixtureError } {
     let _ = builder.git("update-ref", ["refs/heads/$branch", commit.clone()], [])?
 }
+
+/// Points `tag` at `commit`.
+pub fn Builder.set_tag(builder: Builder, tag: str, commit: str) needs { std.sys.Process, std.sys.Env } fails { FixtureError } {
+    let _ = builder.git("update-ref", ["refs/tags/$tag", commit.clone()], [])?
+}

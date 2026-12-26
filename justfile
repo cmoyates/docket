@@ -84,8 +84,9 @@ test-rust:
     cargo test --workspace --doc --locked
 
 # The Blood version (ADR 0012). Pass a package or `-k TEXT` for part of it.
+[positional-arguments]
 test-blood *options:
-    cd blood && blood test {{ options }}
+    cd blood && blood test "$@"
 
 # Property-based tests; raise iterations with DOCKET_PROPERTY_RUNS / PROPTEST_CASES.
 test-property:
@@ -129,8 +130,9 @@ update-contract:
     bunx oxfmt packages/contracts
 
 # Open the native app. Pass its options, e.g. `just dev-desktop --demo`.
+[positional-arguments]
 dev-desktop *options:
-    cargo run -p docket-desktop-host -- {{ options }}
+    cargo run -p docket-desktop-host -- "$@"
 
 # Build the Blood version into target/blood/docket.
 build-blood:
@@ -138,12 +140,14 @@ build-blood:
     cd blood && blood build desktop.main -o ../target/blood/docket --release
 
 # Open the Blood version. Pass its options, e.g. `just dev-blood --demo`.
+[positional-arguments]
 dev-blood *options: build-blood
-    target/blood/docket {{ options }}
+    target/blood/docket "$@"
 
 # Sign in with ChatGPT, for reviews with `--provider chatgpt`. `--another` changes the account.
+[positional-arguments]
 sign-in *options:
-    bun --no-env-file --config=/dev/null packages/orchestrator/src/main.ts account sign-in {{ options }}
+    bun --no-env-file --config=/dev/null packages/orchestrator/src/main.ts account sign-in "$@"
 
 # Sign out of ChatGPT, here and at OpenAI.
 sign-out:
@@ -187,9 +191,10 @@ snapshot-ui:
     done
     draw demo-review --theme light --script fixtures/scripts/demo-review.json --at 7
 
-# Compile the orchestrator into one program, target/docket-orchestrator, that needs no Bun.
+# Compile the orchestrator into one program that needs no Bun, beside the Blood version, which finds it there.
 build-orchestrator:
-    bun build packages/orchestrator/src/main.ts --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile target/docket-orchestrator
+    mkdir -p target/blood
+    bun build packages/orchestrator/src/main.ts --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --outfile target/blood/docket-orchestrator
 
 # Time a large review without a window. Prints JSON; compare runs on one machine only.
 bench-review:

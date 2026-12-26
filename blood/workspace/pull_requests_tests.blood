@@ -139,6 +139,8 @@ test "a pull request that arrives late doesn't take the reviewer away" {
         assert screen.title == DEMO
         let .Some(notice) = screen.notice else { fail NothingSelected {} }
         assert notice.message.contains("has been downloaded")
+        // It is in the list, and stays there.
+        assert model.queue().rows().any(|row| row.title == "Let people rename projects")
         ask_for(mut model)?
         assert review(model)?.title == "Let people rename projects"
         model.dispatch(.StopDownload)

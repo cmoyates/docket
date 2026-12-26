@@ -189,12 +189,17 @@ priv fn Model.take_download(mut model: Model) -> bool
         .Ok(.Updated) => model.remember_open()
         .Ok(.Opened) => model.enter_review()
         .Ok(.Kept(label)) => {
-            model.notice = .Some(Notice { message: "$label has been downloaded. Ask for it again to open it", reference: "" })
+            if (try model.reload_inbox()) is .Err(error) { model.report(error) } else {
+                model.notice = .Some(Notice { message: "$label has been downloaded and is in the list of reviews", reference: "" })
+            }
         }
         .Err(error) => model.report(error)
     }
     true
 }
+
+/// How many problems there have been so far. Unchanged after a command, it says that the command worked.
+pub fn Model.problem_count(model: Model) -> u64 { model.problems }
 
 priv fn Model.report(mut model: Model, error: WorkspaceError) {
     model.problems += 1

@@ -39,7 +39,16 @@ pub struct App {
     priv shows: str
     pub width: f32
     pub height: f32
+    /// What the note field holds.
     pub note: str
+    /// The finding that the note is about.
+    priv note_about: Option<str>
+    /// The notes that were begun at other findings.
+    priv drafts: Map<str, str>
+    /// Whether the note has been handed to the model, which may refuse it.
+    priv note_sent: bool
+    /// How many problems the model had when the window last caught up with it.
+    priv problems: u64
     pub palette: Option<Palette>
     pub settings: Settings
     /// The settings while they are open.
@@ -70,7 +79,7 @@ pub struct App {
 pub fn App.new(mut model: workspace.Model, look: Look) -> App {
     let app = App {
         look: look.clone(), screen: model.screen(), queue: model.queue(), diff: Diff.new([], false, 0.0), shows: ""
-        width: START_WIDTH, height: START_HEIGHT, note: "", palette: .None, settings: Settings.new(), panel: .None, opener: .None, unready: false, errands: [], queue_wish: .None, review: .None
+        width: START_WIDTH, height: START_HEIGHT, note: "", note_about: .None, drafts: Map.new(), note_sent: false, problems: 0, palette: .None, settings: Settings.new(), panel: .None, opener: .None, unready: false, errands: [], queue_wish: .None, review: .None
         followed_target: 0, followed_item: .None, reveals: [], clipboard: .None, status: .None, statuses: 0, busy: false
     }
     app.follow(mut model)
@@ -102,11 +111,33 @@ fn App.reviewer(app: App) -> str {
 /// Whether the settings wait for the helper.
 fn App.is_waiting(app: App) -> bool { if app.panel is .Some(panel) { panel.waiting.is_some() } else { false } }
 
+/// Whether to look for news soon.
+priv fn App.expects_news(app: App, model: workspace.Model) -> bool {
+    if model.workspace.is_busy() || app.is_waiting() { return true }
+    if model.workspace.current() is .Some(open) { open.is_reading() } else { false }
+}
+
+/// Shows the note that belongs to the selected finding, and keeps the one before for later.
+priv fn App.follow_note(mut app: App, model: workspace.Model) {
+    let problems = model.problem_count()
+    if app.note_sent && problems == app.problems { app.note = "" }
+    app.note_sent = false
+    app.problems = problems
+    let about: Option<str> = .None
+    if app.screen is .Review(review) && review.finding is .Some(card) { about = .Some(card.row.id.as_str().to_owned()) }
+    if about == app.note_about { return }
+    if app.note_about is .Some(previous) { app.drafts.insert(previous.clone(), app.note.clone()) }
+    app.note = ""
+    if about is .Some(id) && app.drafts.lookup_str(id) is .Some(draft) { app.note = draft }
+    app.note_about = move about
+}
+
 /// Catches up with the model after it may have changed.
 pub fn App.follow(mut app: App, mut model: workspace.Model) {
     app.screen = model.screen()
     app.queue = model.queue()
-    app.busy = model.workspace.is_busy() || app.is_waiting()
+    app.busy = app.expects_news(model)
+    app.follow_note(model)
     if app.palette.is_some() { app.search_again() }
     let review: Option<domain.ReviewId> = .None
     let shows = ""
@@ -114,12 +145,9 @@ pub fn App.follow(mut app: App, mut model: workspace.Model) {
         review = .Some(open.review.id.clone())
         let snapshot = open.change.snapshot
         shows = "${snapshot.repository.identity.as_str()} ${snapshot.base.as_str()} ${snapshot.head.as_str()} ${open.has_sources}"
-        if open.is_reading() { app.busy = true }
         if shows != app.shows { app.diff = Diff.new(file_diffs(open.change), app.diff.split, app.diff_height()) }
     }
     if review.is_some() && review != app.review {
-        // The note was about a finding of the other review.
-        app.note = ""
         app.followed_item = .None
         if review is .Some(id) { app.reveals.push(Reveal { container: queue_list_id(), child: queue_row_id(id) }) }
     }
@@ -213,7 +241,8 @@ fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Requ
             return .None
         }
         .CopyCode => {
-            if app.diff.selected_text() is .Some(text) {
+            // What is selected in a diff out of sight is not what the reviewer means.
+            if app.place() == .Diff && app.diff.selected_text() is .Some(text) {
                 app.clipboard = .Some(text)
                 app.confirm("Copied the selected code", mut cmds)
             }
@@ -282,8 +311,8 @@ fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Requ
             .Some(.Do(command))
         }
         .AddNote => {
-            let note = std.mem.replace(mut app.note, "")
-            .Some(.Do(.AddNote(note)))
+            app.note_sent = true
+            .Some(.Do(.AddNote(app.note.clone())))
         }
         .WriteNote => {
             app.palette = .None
@@ -300,7 +329,7 @@ pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut c
     if msg is .Run(command) && command == .StartAnalysis { app.notice_signed_out() }
     match move app.react(move msg, mut cmds) {
         .None => {
-            app.busy = model.workspace.is_busy() || app.is_waiting()
+            app.busy = app.expects_news(model)
             return
         }
         .Some(.Do(command)) => {

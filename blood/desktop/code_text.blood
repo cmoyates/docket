@@ -51,9 +51,6 @@ pub fn CodeText.line(code: CodeText, index: u64) -> str {
     code.text[from..to].clone()
 }
 
-/// Everything, for comparing two sides.
-fn CodeText.bytes(code: CodeText) -> [u8] { code.text }
-
 /// The colours of the line at `index`.
 pub fn CodeText.tones(code: CodeText, index: u64) -> [syntax.Span] {
     if index >= code.lines.len() { return code.spans.view_of()[0..0] }

@@ -68,11 +68,17 @@ priv fn git(git_dir: str, arguments: [str], variables: [str]) -> std.sys.Command
         "core.hooksPath=/dev/null",
         "-c",
         "core.attributesFile=/dev/null",
+        // Settings that change what a patch looks like.
+        "-c",
+        "diff.suppressBlankEmpty=false",
     ]
     for argument in arguments { command.args.push(argument.clone()) }
     // With `--git-dir` alone, Git would take the current folder for a work tree.
     command.cwd = git_dir.clone()
     let environment = clean_environment()
+    // Only the repository's own settings count, and those above win over them.
+    environment.push("GIT_CONFIG_NOSYSTEM=1")
+    environment.push("GIT_CONFIG_GLOBAL=/dev/null")
     for variable in variables { environment.push(variable.clone()) }
     command.env = .Some(move environment)
     command.stderr = .Null

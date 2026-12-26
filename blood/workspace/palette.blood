@@ -217,7 +217,7 @@ priv fn review_items(review: ReviewScreen) -> Vec<PaletteItem> {
         let selected = "Selected finding"
         for judgement in review.judgements { found.push(run(selected, judgement.label, .None, judgement.command)) }
         if !finding.evidence.is_empty() { found.push(run(selected, "Show evidence", .None, .GoToFirstEvidence)) }
-        found.push(local(selected, "Write a note", .WriteNote))
+        if !review.judgements.is_empty() { found.push(local(selected, "Write a note", .WriteNote)) }
         found.push(local(selected, "Copy the finding", .CopyFinding))
         found.push(
             if review.comment.is_some() {

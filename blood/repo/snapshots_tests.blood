@@ -155,6 +155,70 @@ test "errors name the problem" {
     }
 }
 
+test "a branch is not mistaken for a tag of the same name" {
+    provide { std.sys.Host } {
+        let directory = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move directory)
+        let builder = fixtures.Builder.create(directory.path())?
+        let tagged = builder.commit("tagged", .None, [fixtures.TreeFile.text("a.ts", "one\n")])?
+        let latest = builder.commit("latest", .Some(tagged.clone()), [fixtures.TreeFile.text("a.ts", "two\n")])?
+        builder.set_branch("release", latest)?
+        builder.set_tag("release", tagged)?
+        builder.set_tag("v1", tagged)?
+        let repository = Repository.open(directory.path())?
+        assert repository.resolve_commit("release")?.as_str().to_owned() == latest
+        assert repository.resolve_commit("release~1")?.as_str().to_owned() == tagged
+        assert repository.resolve_commit("refs/tags/release")?.as_str().to_owned() == tagged
+        assert repository.resolve_commit("v1")?.as_str().to_owned() == tagged
+        assert repository.resolve_commit(tagged)?.as_str().to_owned() == tagged
+    }
+}
+
+test "settings of Git don't change how a change is read" {
+    provide { std.sys.Host } {
+        let directory = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move directory)
+        let builder = fixtures.Builder.create(directory.path())?
+        let base = builder.commit("base", .None, [fixtures.TreeFile.text("a.ts", "one\n\ntwo\n")])?
+        let head = builder.commit("head", .Some(base.clone()), [fixtures.TreeFile.text("a.ts", "one\n\nthree\n")])?
+        let settings = std.sys.Fs.read_text("${directory.path()}/config")?
+        std.sys.Fs.write("${directory.path()}/config", std.bytes.of_str("$settings\n[diff]\n\tsuppressBlankEmpty = true\n"))?
+        let loaded = Repository.open(directory.path())?.snapshot(base, head, domain.UnixMillis { value: 1 })?
+        assert loaded.snapshot.files.len() == 1 && loaded.snapshot.files[0].additions == 1
+        let .Some(environment) = git(directory.path(), ["diff-tree"], []).env else { assert false; return }
+        assert environment.contains("GIT_CONFIG_NOSYSTEM=1") && environment.contains("GIT_CONFIG_GLOBAL=/dev/null")
+    }
+}
+
+test "a text file keeps the content it shares with a binary one" {
+    provide { std.sys.Host } {
+        let directory = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move directory)
+        let loaded = change(
+            directory,
+            [fixtures.TreeFile.text("a.bin", ""), fixtures.TreeFile.text("b.txt", "")],
+            [fixtures.TreeFile { path: "a.bin", content: [0, 1, 2] }, fixtures.TreeFile.text("b.txt", "text\n")],
+        )?
+        assert loaded.snapshot.files.len() == 2 && loaded.snapshot.files[0].binary
+        assert loaded.source(loaded.snapshot.files[0], .Old).is_none()
+        assert loaded.source(loaded.snapshot.files[0], .New).is_none()
+        assert loaded.source(loaded.snapshot.files[1], .Old).is_some()
+        assert loaded.source(loaded.snapshot.files[1], .New).is_some()
+        assert loaded.sources.len() == 2
+    }
+}
+
+test "the size of a blob can be larger than what Docket reads" {
+    assert read_size("6442450944") == .Some(6_442_450_944)
+    assert read_size("0") == .Some(0)
+    for text in ["", "-1", "1a", "99999999999999999999999"] { assert read_size(text) == Option<u64>.None }
+}
+
+test "an empty line in a hunk is an unchanged one" {
+    let files = parse_patch(std.bytes.of_str("diff --git a/x b/x\n@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n"))?
+    assert files.len() == 1 && files[0].additions == 1 && files[0].deletions == 1
+}
+
 test "content that looks like a header is not one" {
     let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@ fn main\n diff --git a/y b/y\n-Binary files differ\n+@@ -9,9 +9,9 @@\n+diff --git\n\\ No newline at end of file\n"
     let files = parse_patch(std.bytes.of_str(patch))?

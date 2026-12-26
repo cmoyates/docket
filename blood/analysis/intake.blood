@@ -123,7 +123,7 @@ priv fn RunIntake.admit(mut intake: RunIntake, body: domain.EventBody, change: r
         .RunStarted(_) => fail .StartedTwice
         .RunProgress(progress) => .Progress(progress)
         .EvidenceProposed(proposal) => intake.admit_evidence(proposal, change, now)?
-        .FindingProposed(proposal) => intake.admit_finding(proposal)?
+        .FindingProposed(proposal) => intake.admit_finding(proposal, change)?
         .SurfaceProposed(proposal) => intake.admit_surface(proposal)?
         _ => intake.finish(body)
     }
@@ -163,7 +163,8 @@ priv fn RunIntake.admit_evidence(mut intake: RunIntake, proposal: domain.Evidenc
     }
 }
 
-priv fn RunIntake.admit_finding(mut intake: RunIntake, proposal: domain.FindingProposal) -> IntakeStep fails { ProtocolViolation } {
+priv fn RunIntake.admit_finding(mut intake: RunIntake, proposal: domain.FindingProposal, change: repo.LoadedSnapshot) -> IntakeStep
+    fails { ProtocolViolation } {
     let reference = proposal.finding_ref.as_str().to_owned()
     if intake.accepted.findings.contains(reference) { fail .ReferenceReused(proposal.finding_ref.clone()) }
     // Citations that didn't resolve are dropped, and the support drops with them.
@@ -176,7 +177,15 @@ priv fn RunIntake.admit_finding(mut intake: RunIntake, proposal: domain.FindingP
         if intake.evidence.lookup_str(id.as_str()) is .Some(record) {
             precisions.push(record.anchor.precision)
             if primary.is_none() {
-                primary = .Some(domain.PrimaryEvidence { anchor: record.anchor.clone(), digest: record.content_digest.clone() })
+                let distinction: Option<domain.ContentDigest> = .None
+                if change.sources.get_view_str(record.anchor.blob.as_str()) is .Some(source) {
+                    distinction = source.distinction(record.anchor.lines)
+                }
+                primary = .Some(domain.PrimaryEvidence {
+                    anchor: record.anchor.clone()
+                    digest: record.content_digest.clone()
+                    distinction: move distinction
+                })
             }
         }
         evidence_ids.push(move id)
