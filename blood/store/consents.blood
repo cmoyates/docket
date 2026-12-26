@@ -29,7 +29,7 @@ priv fn change_consents(folder: str, statement: str, values: [Value]) needs { st
     let _ = outcome?
 }
 
-/// Whether code of `repository`, by its identity, may be sent to `recipient`.
+/// Whether code of `repository`, by its instance, may be sent to `recipient`.
 pub fn has_consent(folder: str, repository: domain.ContentDigest, recipient: str) -> bool needs { std.sys.Fs } fails { StoreError } {
     if !(std.sys.Fs.exists(consents_path(folder)) ?? true) { return false }
     let values: Vec<Value> = [text(repository.as_str()), .Text(recipient.clone())]

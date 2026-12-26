@@ -139,7 +139,7 @@ fn Report.encode(report: Report, change: repo.LoadedSnapshot, review_id: domain.
     for proposal in report.evidence { bodies.push(.EvidenceProposed(proposal.clone())) }
     for proposal in report.findings { bodies.push(.FindingProposed(proposal.clone())) }
     if report.surface is .Some(proposal) { bodies.push(.SurfaceProposed(proposal.clone())) }
-    bodies.push(.RunCompleted(domain.Completion { usage: .None }))
+    bodies.push(.RunCompleted(domain.Completion { usage: .None, gaps: .None }))
     let messages: Vec<Vec<u8>> = []
     for body in bodies {
         let sequence = messages.len().to_u32()

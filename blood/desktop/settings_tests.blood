@@ -265,3 +265,32 @@ test "a folder offers its branches, and the likely ones are filled in" {
         assert app.choose(.OpenAddress) is .Some(.OpenPullRequest(name)) && name.label() == "octo/repo#12"
     }
 }
+
+test "a sign-in that has ended leads back to signing in" {
+    provide { std.sys.Host, semantic.Grammars, ui.desktop.CredentialHost.Memory, ui.desktop.Host.Memory } {
+        let folder = std.test.TempDir.with_prefix("docket")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = folder.path()
+        let model = model_in("$path/data")?
+        defer model.close()
+        let app = App.new(mut model, Look.dark())
+        let stage = Backstage.new(setup("$path/data", .Some("x")), Settings.new())
+        defer stage.close()
+        let cmds = ui.Cmds.new<Msg>()
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.empty().set("HOME", path)?) } {
+            std.sys.Fs.make_dir_all("$path/.docket")?
+            std.sys.Fs.write("$path/.docket/chatgpt.json", [])?
+            app.settings.model = chosen("m", .ChatGpt)
+            stage.apply(mut app, mut model)
+            assert !app.unready
+            // The orchestrator removes it when OpenAI has ended the sign-in.
+            std.sys.Fs.remove("$path/.docket/chatgpt.json")?
+            app.update(mut model, .Run(.StartAnalysis), mut cmds)
+            assert app.unready
+            let panel = panel_of(app)
+            assert panel.company == .Some(.ChatGpt)
+            panel.hear(AccountEvent { kind: .SignedOut, text: "OpenAI ended the sign-in.", names: [] })
+            assert panel.access == .Missing && panel.problem == .Some("OpenAI ended the sign-in.")
+        }
+    }
+}

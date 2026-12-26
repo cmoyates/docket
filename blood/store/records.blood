@@ -22,14 +22,14 @@ pub struct ReviewSummary {
     pub review: ReviewRecord
     pub repository_name: str
     pub changed_files: u64
-    /// How severe each finding of the latest completed run is that nobody has decided on, the most
-    /// severe first.
+    /// How severe each finding on screen is that nobody has decided on, the most severe first.
     pub undecided_findings: Vec<domain.Severity>
 }
 
 pub fn ReviewSummary.new(review: ReviewRecord, snapshot: domain.ReviewSnapshot, runs: [RunRecord], decisions: [domain.ReviewDecision]) -> ReviewSummary {
     let undecided: Vec<domain.Severity> = []
-    for finding in latest_findings(runs) {
+    let shown: Vec<domain.Finding> = if shown_run(runs) is .Some(i) { runs[i].findings.clone() } else { [] }
+    for finding in shown {
         let actions: Vec<domain.DecisionAction> = []
         for decision in decisions {
             if decision.finding_id == finding.id { actions.push(decision.action) }
@@ -46,13 +46,28 @@ pub fn ReviewSummary.new(review: ReviewRecord, snapshot: domain.ReviewSnapshot, 
     }
 }
 
-/// The findings of the latest completed run.
-priv fn latest_findings(runs: [RunRecord]) -> Vec<domain.Finding> {
-    let latest: Vec<domain.Finding> = []
-    for record in runs {
-        if record.run.status is .Completed(_) { latest = record.findings.clone() }
+/// Which of the runs has its results on screen, if any has results. That is the last one that
+/// completed, so that cancelling or failing another never takes results away. What another provider
+/// found before it failed is shown all the same: the earlier results don't include it.
+pub fn shown_run(runs: [RunRecord]) -> Option<u64> {
+    let shown: Option<u64> = .None
+    for i in 0..runs.len() {
+        let better = match runs[i].run.status {
+            .Completed { .. } => true
+            .Running => false
+            .Failed { .. } | .Cancelled => !runs[i].findings.is_empty() && is_better_unfinished(runs, i, shown)
+        }
+        if better { shown = .Some(i) }
     }
-    latest
+    shown
+}
+
+/// Whether the unfinished run `i` says more than the one that is `shown`.
+priv fn is_better_unfinished(runs: [RunRecord], i: u64, shown: Option<u64>) -> bool {
+    let .Some(before) = shown else { return true }
+    let failed_elsewhere = runs[i].run.status is .Failed { .. } && runs[i].run.provider != runs[before].run.provider
+    if runs[before].run.status is .Completed { .. } { return failed_elsewhere }
+    failed_elsewhere || runs[i].findings.len() >= runs[before].findings.len()
 }
 
 /// What came of one proposed panel.

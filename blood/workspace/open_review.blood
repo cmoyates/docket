@@ -61,6 +61,8 @@ pub struct OpenReview {
     audit: Vec<store.AuditEntry>
     /// What GitHub said about it, if it is a pull request from there.
     pull_request: Option<domain.PullRequest>
+    /// Which repository the source is from, if that is known. See [[repo.Repository.instance]].
+    instance: Option<domain.ContentDigest>
     /// Whether the reviewer agreed that the provider sends this repository's code elsewhere.
     may_send: bool
 }
@@ -68,14 +70,9 @@ pub struct OpenReview {
 /// Whether the breakdown is still being made.
 pub fn OpenReview.is_reading(open: OpenReview) -> bool { open.reading is .Underway }
 
-/// The run whose results are on screen: the last one that completed, so that starting, cancelling
-/// or failing another never takes results away. Without one, the latest there is.
+/// The run whose results are on screen. Without results, it is the latest there is.
 fn OpenReview.shown_run(open: OpenReview) -> Option<view store.RunRecord> from { open } {
-    let completed: Option<u64> = .None
-    for i in 0..open.runs.len() {
-        if open.runs[i].run.status is .Completed(_) { completed = .Some(i) }
-    }
-    if completed is .Some(i) { return open.runs.get_view(i) }
+    if store.shown_run(open.runs) is .Some(i) { return open.runs.get_view(i) }
     if !open.active.is_empty() { return .Some(open.active[0].record) }
     if open.runs.is_empty() { return .None }
     open.runs.get_view(open.runs.len() - 1)

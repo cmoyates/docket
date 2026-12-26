@@ -297,6 +297,7 @@ fn App.react(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> Option<Requ
 /// Does what `msg` says.
 pub fn App.update(mut app: App, mut model: workspace.Model, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, semantic.Grammars } {
+    if msg is .Run(command) && command == .StartAnalysis { app.notice_signed_out() }
     match move app.react(move msg, mut cmds) {
         .None => {
             app.busy = model.workspace.is_busy() || app.is_waiting()

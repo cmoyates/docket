@@ -85,7 +85,7 @@ priv fn holds_credentials(file_name: str) -> bool {
     false
 }
 
-/// The file's hunks, or `None` if they don't fit.
+/// The file's hunks, or `None` if they don't fit or can't be read whole.
 priv fn read_hunks(change: repo.LoadedSnapshot, file: domain.ChangedFile, mut allowance: Allowance) -> Option<Vec<domain.HunkContext>> {
     let old_keys: Set<u32> = Set.new()
     let new_keys: Set<u32> = Set.new()
@@ -101,6 +101,8 @@ priv fn read_hunks(change: repo.LoadedSnapshot, file: domain.ChangedFile, mut al
         if change.source(file, .New) is .Some(source) {
             new_lines = safe_lines(source, range.new_start, range.new_count, new_keys, mut allowance.redacted)
         }
+        // Lines that are missing would look like lines that the change deletes or never had.
+        if old_lines.len() != range.old_count.to_u64() || new_lines.len() != range.new_count.to_u64() { return .None }
         let size: u64 = 0
         for line in old_lines { size += line.len() + 1 }
         for line in new_lines { size += line.len() + 1 }

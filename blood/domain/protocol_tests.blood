@@ -11,7 +11,7 @@ priv struct ContractCase {
 test "every shared contract case decodes as its verdict says" {
     provide { std.sys.Host } {
         let cases = std.json.decode<Vec<ContractCase>>(std.sys.Fs.read_text("../fixtures/contract/provider-events.json")?)?
-        assert cases.len() == 40
+        assert cases.len() == 43
         let wrong: Vec<str> = []
         for case in cases {
             if (try ProviderEvent.decode(case.value)).is_ok() != case.valid { wrong.push(case.name.clone()) }
@@ -39,8 +39,8 @@ priv fn envelope(version: str, kind: str, payload: str, extra: str) -> str {
 }
 
 test "a newer version is reported as such even with unknown fields" {
-    assert (try ProviderEvent.decode(envelope("1.1", "run.cancelled", "{}", ",\"newField\":true")))
-        == .Err(.UnsupportedVersion { major: 1, minor: 1 })
+    assert (try ProviderEvent.decode(envelope("1.2", "run.cancelled", "{}", ",\"newField\":true")))
+        == .Err(.UnsupportedVersion { major: 1, minor: 2 })
     assert (try ProviderEvent.decode(envelope("2.0", "run.cancelled", "{}", "")))
         == .Err(.UnsupportedVersion { major: 2, minor: 0 })
 }
@@ -75,4 +75,8 @@ test "arbitrary bytes are refused without a trap" (seed: u64, mut tape: std.Tape
     let bytes: Vec<u8> = []
     for _ in 0..tape.pick(300) { bytes.push(tape.pick(256).to_u8()) }
     assert (try ProviderEvent.decode(bytes)).is_err()
+}
+
+test "a finished run from before there were gaps can be read" {
+    assert std.json.decode<RunStatus>("{\"state\":\"completed\",\"usage\":null}")? == .Completed { usage: .None, gaps: .None }
 }

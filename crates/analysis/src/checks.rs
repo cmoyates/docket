@@ -106,7 +106,7 @@ fn encode(
     bodies.extend(report.evidence.into_iter().map(EventBody::EvidenceProposed));
     bodies.extend(report.findings.into_iter().map(EventBody::FindingProposed));
     bodies.extend(report.surface.map(EventBody::SurfaceProposed));
-    bodies.push(EventBody::RunCompleted(Completion { usage: None }));
+    bodies.push(EventBody::RunCompleted(Completion::default()));
     let snapshot = SnapshotRef {
         base_sha: change.snapshot.base.clone(),
         head_sha: change.snapshot.head.clone(),

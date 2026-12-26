@@ -42,7 +42,8 @@ fn Workspace.consent_question(ws: Workspace) -> Option<ConsentQuestion> {
 
 fn Workspace.give_consent(mut ws: Workspace, recipient: str, now: domain.UnixMillis) needs { std.sys.Fs } fails { WorkspaceError } {
     if ws.open.is_empty() { fail .NothingOpen }
-    stored(try store.give_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient, now))?
+    // Without knowing which repository it is, the answer only counts while the review is open.
+    if ws.open[0].instance is .Some(instance) { stored(try store.give_consent(ws.folder, instance, recipient, now))? }
     ws.open[0].may_send = true
     ws.log.push(LogEntry.new(.Info, "consent.given").text("review_id", ws.open[0].review.id.as_str().to_owned()))
 }
@@ -50,7 +51,7 @@ fn Workspace.give_consent(mut ws: Workspace, recipient: str, now: domain.UnixMil
 fn Workspace.withdraw_consent(mut ws: Workspace) needs { std.sys.Fs } fails { WorkspaceError } {
     if ws.open.is_empty() { fail .NothingOpen }
     let .Some(recipient) = ws.provider.sends_code_to else { return }
-    stored(try store.withdraw_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient))?
+    if ws.open[0].instance is .Some(instance) { stored(try store.withdraw_consent(ws.folder, instance, recipient))? }
     ws.open[0].may_send = false
     ws.log.push(LogEntry.new(.Info, "consent.withdrawn").text("review_id", ws.open[0].review.id.as_str().to_owned()))
 }
@@ -59,15 +60,16 @@ fn Workspace.withdraw_consent(mut ws: Workspace) needs { std.sys.Fs } fails { Wo
 fn Workspace.use_provider(mut ws: Workspace, provider: analysis.Provider) needs { std.sys.Fs } {
     ws.provider = provider.clone()
     if ws.open.is_empty() { return }
-    // The agreement was about the one before.
-    ws.open[0].may_send = false
     ws.recall_consent()
 }
 
 /// Finds out what the reviewer has agreed to. If that can't be read, they are asked again.
 fn Workspace.recall_consent(mut ws: Workspace) needs { std.sys.Fs } {
+    // What was agreed to before was about another recipient, or another repository.
+    ws.open[0].may_send = false
     let .Some(recipient) = ws.provider.sends_code_to else { return }
-    match (try store.has_consent(ws.folder, ws.open[0].change.snapshot.repository.identity, recipient)) {
+    let .Some(instance) = ws.open[0].instance else { return }
+    match (try store.has_consent(ws.folder, instance, recipient)) {
         .Ok(given) => ws.open[0].may_send = given
         .Err(error) => ws.log.push(LogEntry.new(.Warn, "consent.unreadable").text("error", error.message()))
     }

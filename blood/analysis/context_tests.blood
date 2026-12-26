@@ -123,3 +123,14 @@ test "a key that begins where a certificate ends is hidden, and so is a long one
         assert !std.json.encode(context.files).contains("MII")
     }
 }
+
+test "a file too large to read is held back whole" {
+    provide { std.sys.Host } {
+        let large = std.text.repeat("let a = 1;\n", 420_000)
+        for (before, after) in [("let b = 1;\n", large.clone()), (large.clone(), "let b = 1;\n")] {
+            let context = context_for("src/large.ts", before, after)?
+            assert context.files[0].withheld == .Some(.OverLimit)
+            assert context.files[0].hunks.is_empty()
+        }
+    }
+}

@@ -132,7 +132,7 @@ priv fn RunIntake.admit(mut intake: RunIntake, body: domain.EventBody, change: r
 priv fn RunIntake.finish(mut intake: RunIntake, body: domain.EventBody) -> IntakeStep {
     intake.finished = true
     .Finished(match body {
-        .RunCompleted(completion) => .Completed(completion.usage)
+        .RunCompleted(completion) => .Completed { usage: completion.usage, gaps: completion.gaps.clone() }
         .RunFailed(failure) => .Failed {
             category: failure.category
             message: failure.message.clone()

@@ -64,6 +64,17 @@
     "Completion": {
       "type": "object",
       "properties": {
+        "gaps": {
+          "description": "What of the change was not analysed, in words. Without it, everything was that was sent.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text4000"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "usage": {
           "anyOf": [
             {

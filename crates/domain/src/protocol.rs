@@ -18,7 +18,7 @@ use crate::text::{Prose, Title};
 
 /// The protocol this build speaks. A peer must have the same major version, and a minor version
 /// no newer than this one.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 1 };
 
 /// The largest message, in bytes. It bounds what one line of provider output can allocate.
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
@@ -232,11 +232,14 @@ pub struct SurfaceProposal {
     pub document: Value,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Completion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// What of the change was not analysed, in words. Without it, everything was that was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<Prose>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -390,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_newer_version_is_reported_as_such_even_with_unknown_fields() {
-        for version in ["1.1", "2.0"] {
+        for version in ["1.2", "2.0"] {
             let mut message = envelope("finding.proposed", &finding());
             message["protocolVersion"] = json!(version);
             message["newField"] = json!(true);

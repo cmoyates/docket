@@ -68,6 +68,14 @@ pub fn Repository.reference(repository: Repository) -> domain.RepositoryRef {
     }
 }
 
+/// Which repository this is, and not only where: another one that is put in the same folder differs.
+/// `None` if the system can't tell.
+pub fn Repository.instance(repository: Repository) -> Option<domain.ContentDigest> needs { std.sys.Fs } {
+    let .Ok(folder) = try std.sys.Fs.stat(repository.git_dir) else { return .None }
+    if folder.file_id().is_none() { return .None }
+    .Some(domain.ContentDigest.of_fields([repository.git_dir.clone(), "${folder.dev}", "${folder.inode_hi}", "${folder.inode}"]))
+}
+
 /// The commit that `revision` (a branch, tag, SHA or expression) names.
 pub fn Repository.resolve_commit(repository: Repository, revision: str) -> domain.ObjectId
     needs { std.sys.Process, std.sys.Env }

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -34,7 +34,7 @@ const Tokens = Schema.Struct({
 });
 type Tokens = typeof Tokens.Type;
 
-/** What is kept about the ChatGPT account, in one file that only its owner can read. */
+/** What is kept about the ChatGPT account, in a file that only its owner can read. */
 const Account = Schema.Struct({
   /** Names this computer to OpenAI. It is random. */
   hostId: Schema.NonEmptyString,
@@ -46,7 +46,10 @@ const Account = Schema.Struct({
 });
 export type Account = typeof Account.Type;
 
-/** Where the account is kept: it is the person's, whichever data folder Docket uses. */
+/**
+ * Where the account is kept while somebody is signed in: it is the person's, whichever data folder
+ * Docket uses. Docket's window only looks whether this file exists.
+ */
 export const accountPath = (): string => join(homedir(), ".docket", "chatgpt.json");
 
 const TokenAnswer = Schema.Struct({
@@ -69,11 +72,20 @@ const signInFirst = rejected(
   "Docket isn't signed in to ChatGPT. Sign in in its settings, or with `just sign-in`.",
 );
 
+const refusedWith = (code: string) =>
+  rejected(
+    `OpenAI ended the sign-in (${code}). Sign in again in Docket's settings, or with \`just sign-in\`.`,
+  );
+/** The reviewer or OpenAI has taken back what the tokens allowed. */
+const GRANT_ENDED = refusedWith("invalid_grant");
+
 const onFile = <A>(attempt: () => Promise<A>) =>
   Effect.tryPromise({ try: attempt, catch: () => unusableFile });
 
-/** The account in `path`, if there is one. */
-export const readAccount = (path: string) =>
+/** What outlives signing out is kept beside the account, without tokens. */
+const signedOutPath = (path: string): string => path.replace(/(?:\.json)?$/u, "-signed-out.json");
+
+const readFrom = (path: string) =>
   onFile(async () => {
     try {
       return await readFile(path, "utf8");
@@ -93,14 +105,26 @@ export const readAccount = (path: string) =>
     ),
   );
 
-/** Replaces the file at once, so that a crash leaves the old or the new one. */
+/** The account that belongs to `path`, if there is one, signed in or not. */
+export const readAccount = (path: string) =>
+  readFrom(path).pipe(
+    Effect.flatMap((account) =>
+      account === undefined ? readFrom(signedOutPath(path)) : Effect.succeed(account),
+    ),
+  );
+
+/** Replaces the account at once, so that a crash leaves the old or the new one. */
 export const writeAccount = (path: string, account: Account) =>
   onFile(async () => {
-    const draft = `${path}.${process.pid}.new`;
+    const isSignedIn = account.tokens !== undefined;
+    const target = isSignedIn ? path : signedOutPath(path);
+    const draft = `${target}.${process.pid}.new`;
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(draft, JSON.stringify(account), { mode: 0o600 });
     await chmod(draft, 0o600);
-    await rename(draft, path);
+    await rename(draft, target);
+    // Last, because the account with the tokens is the one that counts.
+    await rm(isSignedIn ? signedOutPath(path) : path, { force: true });
   });
 
 /** Lets one process at a time change the account: each renewal replaces the one before. */
@@ -144,7 +168,7 @@ export const requestTokens = Effect.fn("ChatGptAccount.requestTokens")(function*
   form: Record<string, string>,
 ) {
   const { body, ok, status } = yield* postForm(addresses.token, { ...form, resource: RESOURCE });
-  if (status >= 500) {
+  if (status >= 500 || status === 429) {
     return yield* unreachable;
   }
   if (!ok) {
@@ -152,10 +176,7 @@ export const requestTokens = Effect.fn("ChatGptAccount.requestTokens")(function*
       Effect.orElseSucceed(() => ({ error: "unknown" })),
     );
     // Its code is all that is passed on.
-    const code = /^[a-z_]{1,60}$/u.test(error) ? error : "unknown";
-    return yield* rejected(
-      `OpenAI ended the sign-in (${code}). Sign in again in Docket's settings, or with \`just sign-in\`.`,
-    );
+    return yield* refusedWith(/^[a-z_]{1,60}$/u.test(error) ? error : "unknown");
   }
   const answer = yield* Schema.decodeUnknownEffect(TokenAnswer)(body).pipe(
     Effect.mapError(() => rejected("OpenAI's answer to the sign-in can't be read.")),
@@ -201,12 +222,15 @@ export const accessToken = Effect.fn("ChatGptAccount.accessToken")(function* (
     }).pipe(
       Effect.tap((renewed) => writeAccount(path, { ...account, tokens: renewed.tokens })),
       Effect.map((renewed) => renewed.tokens),
-      Effect.catchTag("ProviderFailure", (failure) =>
+      Effect.catchTag("ProviderFailure", (failure) => {
+        if (failure.message === GRANT_ENDED.message) {
+          // Docket must not look signed in. Any other refusal may pass, and keeps the tokens.
+          const left: Account = { hostId: account.hostId, registration };
+          return writeAccount(path, left).pipe(Effect.andThen(Effect.fail(failure)));
+        }
         // A bad network is no reason to stop while the old token works.
-        failure.retryable && lastsUntil(tokens, now)
-          ? Effect.succeed(tokens)
-          : Effect.fail(failure),
-      ),
+        return lastsUntil(tokens, now) ? Effect.succeed(tokens) : Effect.fail(failure);
+      }),
     );
   });
   return Redacted.make((yield* alone(path, renew)).access);

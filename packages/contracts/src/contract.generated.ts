@@ -544,9 +544,15 @@ export const Usage = Schema.Struct({
     ),
 }).annotate({ description: "What a run consumed, when the provider says.", identifier: "Usage" });
 
-export type Completion = { readonly usage?: Usage | null };
+export type Completion = { readonly gaps?: Text4000 | null; readonly usage?: Usage | null };
 
 export const Completion = Schema.Struct({
+  gaps: Schema.optionalKey(
+    Schema.Union([Text4000, Schema.Null]).annotate({
+      description:
+        "What of the change was not analysed, in words. Without it, everything was that was sent.",
+    }),
+  ),
   usage: Schema.optionalKey(Schema.Union([Usage, Schema.Null])),
 }).annotate({ identifier: "Completion" });
 

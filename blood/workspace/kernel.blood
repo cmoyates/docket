@@ -238,6 +238,7 @@ fn Workspace.review_change(mut ws: Workspace, new: NewReview, now: domain.UnixMi
         decisions: []
         audit: [audit]
         pull_request: .None
+        instance: repository.instance()
         may_send: false
     })
 }
@@ -273,8 +274,10 @@ fn Workspace.open_review(mut ws: Workspace, id: domain.ReviewId, now: domain.Uni
     ws.close_review(now)
     let change = repo.LoadedSnapshot { snapshot: found.snapshot.clone(), sources: Map.new() }
     let has_sources = false
+    let instance: Option<domain.ContentDigest> = .None
     let repository = try repo.Repository.open(found.review.repository_path)
     if repository is .Ok(readable) {
+        instance = readable.instance()
         let start = std.sys.Clock.now()
         let loaded = try readable.snapshot_between(found.snapshot.base, found.snapshot.head, now)
         ws.log_duration("git.snapshot", start)
@@ -296,6 +299,7 @@ fn Workspace.open_review(mut ws: Workspace, id: domain.ReviewId, now: domain.Uni
         decisions: found.decisions.clone()
         audit: found.audit.clone()
         pull_request: .None
+        instance: move instance
         may_send: false
     })
     ws.recover_interrupted_run(now)?
@@ -404,18 +408,26 @@ fn Workspace.load_new_version(mut ws: Workspace, now: domain.UnixMillis)
     ws.open[0].review.status = status
     ws.open[0].change = move change
     ws.open[0].has_sources = true
+    ws.open[0].instance = repository.instance()
+    ws.recall_consent()
     ws.open[0].runs.clear()
     ws.noted(audit)
     ws.start_reading()
 }
 
+/// The status that an analysis of the open review would bring, or why there can be none.
+fn Workspace.check_startable(ws: Workspace) -> domain.ReviewStatus fails { WorkspaceError } {
+    if ws.open.is_empty() { fail .NothingOpen }
+    let status = step(ws.open[0].review.status, .AnalysisStarted)?
+    if !ws.open[0].has_sources { fail .SourceMissing }
+    status
+}
+
 fn Workspace.start_analysis(mut ws: Workspace, now: domain.UnixMillis)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env }
     fails { WorkspaceError } {
-    if ws.open.is_empty() { fail .NothingOpen }
+    let status = ws.check_startable()?
     if ws.needs_consent() { fail .ConsentNeeded }
-    let status = step(ws.open[0].review.status, .AnalysisStarted)?
-    if !ws.open[0].has_sources { fail .SourceMissing }
     let review_id = ws.open[0].review.id.clone()
     // The log only grows, so its length makes this unique within the review.
     let digest = domain.ContentDigest.of_fields([review_id.as_str().to_owned(), "${ws.open[0].audit.len()}", "${now.value}"])
@@ -516,7 +528,7 @@ priv fn Workspace.end(mut ws: Workspace, move active: ActiveRun, move status: do
     fails { WorkspaceError } {
     ws.retire_session(now)
     let kind: store.AuditKind = match status {
-        .Completed(_) => .AnalysisCompleted
+        .Completed { .. } => .AnalysisCompleted
         .Cancelled => .AnalysisCancelled
         _ => .AnalysisFailed
     }
@@ -587,7 +599,7 @@ priv fn Workspace.finish(mut ws: Workspace, record: store.RunRecord, status: dom
     needs { std.sys.Fs }
     fails { WorkspaceError } {
     let event: domain.ReviewEvent = match status {
-        .Completed(_) => .AnalysisSucceeded
+        .Completed { .. } => .AnalysisSucceeded
         .Cancelled => .AnalysisCancelled
         _ => .AnalysisFailed
     }
